@@ -9,12 +9,18 @@ import (
 	"testing"
 )
 
-// Model a process stopping after two of the four same-volume replacements.
+// Model a process stopping after two of the same-volume replacements.
 func interruptedUpdate(t *testing.T, e *Engine, committed bool) (transaction, map[string][]byte) {
 	t.Helper()
 	tx := transaction{Schema: Schema, ID: strings.Repeat("a", 24), Committed: committed}
 	original := map[string][]byte{}
-	for _, target := range []string{e.Layout.Bin, e.Layout.Manager, e.Layout.Entry, e.Layout.Manifest} {
+	targets := e.Layout.installFiles()
+	if e.Layout.Platform != "linux" {
+		if _, err := os.Stat(e.Layout.Entry); err == nil {
+			targets = append(targets, e.Layout.Entry)
+		}
+	}
+	for _, target := range append(targets, e.Layout.Manifest) {
 		b, err := os.ReadFile(target)
 		if err != nil {
 			t.Fatal(err)

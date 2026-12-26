@@ -46,7 +46,7 @@ func (e *Engine) loadManifest() (*Manifest, error) {
 		return nil, errors.New("安装 ID 无效")
 	}
 	allowed := map[string]bool{e.Layout.Bin: true, e.Layout.Manager: true, e.Layout.Entry: true}
-	if len(m.Files) != 3 {
+	if len(m.Files) != len(e.Layout.installFiles()) && len(m.Files) != 3 {
 		return nil, errors.New("安装文件清单不完整")
 	}
 	for _, f := range m.Files {
@@ -56,6 +56,11 @@ func (e *Engine) loadManifest() (*Manifest, error) {
 		delete(allowed, f.Path)
 		if err = safePath(e.Layout.Home, f.Path); err != nil {
 			return nil, err
+		}
+	}
+	for _, path := range e.Layout.installFiles() {
+		if allowed[path] {
+			return nil, errors.New("安装文件清单不完整")
 		}
 	}
 	if err = e.validatePathEdit(m.Path, m.ID); err != nil {

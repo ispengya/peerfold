@@ -38,7 +38,7 @@ func TestShellWrappersForwardArgumentsAndWorkWithoutGoForMaintenance(t *testing.
 	if err := os.MkdirAll(bin, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"sh", "dirname", "mktemp", "cp", "chmod", "rm", "rmdir"} {
+	for _, name := range []string{"sh", "uname", "dirname", "mktemp", "cp", "chmod", "rm", "rmdir"} {
 		path, err := exec.LookPath(name)
 		if err != nil {
 			t.Fatal(err)

@@ -15,6 +15,16 @@ type Layout struct {
 	Home, Bin, Manager, Entry, State, Manifest, Platform string
 }
 
+// installFiles includes a script entry only on Linux. Layout.Entry retains the
+// legacy desktop path so old manifests can still be validated and uninstalled.
+func (l Layout) installFiles() []string {
+	files := []string{l.Bin, l.Manager}
+	if l.Platform == "linux" {
+		files = append(files, l.Entry)
+	}
+	return files
+}
+
 func UserLayout(home, localAppData, stateHome, platform string) (Layout, error) {
 	if !filepath.IsAbs(home) {
 		return Layout{}, errors.New("用户目录必须为绝对路径")

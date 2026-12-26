@@ -71,7 +71,7 @@ func copyFile(src, dst string, mode os.FileMode) error {
 }
 
 func (e *Engine) checkTransaction(t *transaction) error {
-	if t.Schema != Schema || len(t.ID) != 24 || len(t.Files) != 4 {
+	if t.Schema != Schema || len(t.ID) != 24 || (len(t.Files) != len(e.Layout.installFiles())+1 && len(t.Files) != 4) {
 		return errors.New("无法恢复未知安装事务")
 	}
 	if _, err := hex.DecodeString(t.ID); err != nil {
@@ -87,6 +87,11 @@ func (e *Engine) checkTransaction(t *transaction) error {
 			if err := safePath(e.Layout.Home, p); err != nil {
 				return err
 			}
+		}
+	}
+	for _, path := range append(e.Layout.installFiles(), e.Layout.Manifest) {
+		if allowed[path] {
+			return errors.New("安装事务文件清单不完整")
 		}
 	}
 	return nil
@@ -276,11 +281,22 @@ func (e *Engine) Install(ctx context.Context, approved *Plan, out io.Writer) err
 	if plannedPath.Kind == "" || !plannedPath.Added {
 		plannedPath, pathErr = e.system.PathRegistration(e.Layout, m.ID)
 	}
-	entry := filepath.Join(tmp, "cleanup"+filepath.Ext(e.Layout.Entry))
-	if err = os.WriteFile(entry, []byte(installedEntry(e.GOOS)), 0o755); err != nil {
-		return err
+	inputs := []struct{ src, dst string }{{bin, e.Layout.Bin}, {manager, e.Layout.Manager}}
+	if e.Layout.Platform == "linux" {
+		entry := filepath.Join(tmp, "cleanup.sh")
+		if err = os.WriteFile(entry, []byte(installedEntry()), 0o755); err != nil {
+			return err
+		}
+		inputs = append(inputs, struct{ src, dst string }{entry, e.Layout.Entry})
+	} else if fresh.manifest != nil {
+		// Retain ownership of an old script without generating or replacing it.
+		// A later uninstall can then remove the verified legacy file as well.
+		for _, f := range fresh.manifest.Files {
+			if f.Path == e.Layout.Entry {
+				m.Files = append(m.Files, f)
+			}
+		}
 	}
-	inputs := []struct{ src, dst string }{{bin, e.Layout.Bin}, {manager, e.Layout.Manager}, {entry, e.Layout.Entry}}
 	t := transaction{Schema: Schema, ID: id}
 	for _, input := range inputs {
 		d, er := digest(input.src)
@@ -374,7 +390,7 @@ func (e *Engine) Install(ctx context.Context, approved *Plan, out io.Writer) err
 			pathErr = writeJSON(e.Layout.Manifest, m)
 		}
 	}
-	fmt.Fprintf(out, "\n✓ Peerfold 安装完成（%s）\n  程序位置：%s\n  维护与卸载：%s\n", version, e.Layout.Bin, e.Layout.Entry)
+	fmt.Fprintf(out, "\n✓ Peerfold 安装完成（%s）\n  程序位置：%s\n  维护与卸载：打开 peerfold，选择「维护与卸载」（管理工具：%s）\n", version, e.Layout.Bin, e.Layout.Manager)
 	fmt.Fprintln(out, "已有设置和登录凭据会继续使用。新开终端后输入 peerfold 即可开始设置。")
 	fmt.Fprintln(out, "查看命令行帮助：peerfold --help")
 	if pathErr != nil {
@@ -416,33 +432,7 @@ func (e *Engine) idle() error {
 	return nil
 }
 
-func installedEntry(platform string) string {
-	if platform == "windows" {
-		return `@echo off
-setlocal DisableDelayedExpansion
-chcp 65001 >nul
-set "PEERFOLD_PAUSE=1"
-if /i "%~dp0"=="%PEERFOLD_MAINTENANCE_DIR%\" goto detached
-set "peerfold_attempts=0"
-:temporary
-set /a peerfold_attempts+=1 >nul
-if %peerfold_attempts% gtr 10 exit /b 1
-set "peerfold_temp=%TEMP%\peerfold-maintain-%RANDOM%-%RANDOM%"
-mkdir "%peerfold_temp%" >nul 2>nul
-if errorlevel 1 goto temporary
-copy /b "%~dp0peerfold-manage.exe" "%peerfold_temp%\peerfold-manage.exe" >nul
-if errorlevel 1 exit /b 1
-copy /b "%~f0" "%peerfold_temp%\cleanup.bat" >nul
-if errorlevel 1 exit /b 1
-set "PEERFOLD_MAINTENANCE_DIR=%peerfold_temp%"
-rem Transfer batch execution, without CALL, before deleting the original entry.
-rem The copies are left for the operating system's temporary cleanup.
-"%peerfold_temp%\cleanup.bat" %*
-:detached
-"%~dp0peerfold-manage.exe" maintain %*
-exit /b %errorlevel%
-`
-	}
+func installedEntry() string {
 	return `#!/bin/sh
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit 1
 exec "$script_dir/peerfold-manage" maintain "$@"

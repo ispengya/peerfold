@@ -23,12 +23,12 @@ env = dict(os.environ, GOOS=system, GOARCH=arch)
 flags = ["-trimpath", "-ldflags", "-s -w -X main.version=" + args.version]
 if system == "windows":
     env["CGO_ENABLED"] = "0"
-    binary, installer, fmt = "peerfold.exe", "install.bat", "zip"
+    binary, fmt = "peerfold.exe", "zip"
 else:
     if host != system and not os.environ.get("CC"):
         parser.error("use a native build or supply a cross-compiler via CC and target FUSE headers")
     env["CGO_ENABLED"] = "1"
-    binary, installer, fmt = "peerfold", "install.sh", "gztar"
+    binary, fmt = "peerfold", "gztar"
     if system == "linux":
         flags.append("-tags=fuse3")
 
@@ -44,13 +44,8 @@ with tempfile.TemporaryDirectory() as tmp:
     manager_env = dict(env, CGO_ENABLED="0")
     subprocess.run(["go", "build", "-trimpath", "-o", str(bundle / manager), "./tools/manage"],
                    env=manager_env, check=True)
-    shutil.copy2(root / "packaging" / installer, bundle)
     shutil.copy2(root / "packaging" / "使用说明.txt", bundle)
-    if system == "windows":
-        shutil.copy2(root / "packaging" / "start.bat", bundle / "启动 Peerfold.bat")
-    else:
-        launch = "启动 Peerfold.command" if system == "darwin" else "start.sh"
-        shutil.copy2(root / "packaging" / "start.sh", bundle / launch)
-        if system == "darwin":
-            shutil.copy2(root / "packaging" / "install.command", bundle / "安装 Peerfold.command")
+    if system == "linux":
+        for script in ("install.sh", "start.sh"):
+            shutil.copy2(root / "packaging" / script, bundle)
     print(shutil.make_archive(str(out / name), fmt, tmp, name))

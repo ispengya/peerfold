@@ -118,13 +118,13 @@ server 的握手与请求处理仍可在包内进一步拆成会话和 handler�
 
 ### 目标与范围
 
-预编译包和源码共用 `tools/manage` 与 `internal/installer`。解压后执行 `install.sh` 或 `install.bat`，
+预编译包和源码共用 `tools/manage` 与 `internal/installer`。Linux 解压后执行 `install.sh`，其他平台 CLI 自动化直接执行管理工具，
 管理工具通过 `install --bundle` 从包内读取主程序和管理工具，检查 Go 构建信息和程序身份。
 两种安装方式共用计划、确认、文件替换、回滚、PATH 和卸载记录。
 再次运行安装入口即更新。维护入口负责清日志、重置设置和卸载，不重复实现业务启动逻辑。
 
-共用的是行为和 Go 实现；操作系统保留各自能直接执行的薄入口。Windows 不需要 PowerShell
-执行策略或 Git Bash，Linux/macOS 不需要理解 Windows 脚本。默认用户级安装，不要求管理员。
+共用的是行为和 Go 实现；用户脚本入口仅保留 Linux，macOS、Windows 的日常使用入口统一向桌面端收敛。
+当前桌面端为 Mac 预览版，Windows 桌面安装包尚待完善。CLI 和底层维护工具继续支持三平台。默认用户级安装，不要求管理员。
 修改系统驱动等需要提权的步骤，由用户通过系统安装工具完成。
 
 发布目标包括 macOS、Linux 和 Windows，各提供 amd64 和 arm64 包。驱动检查安排在挂载时，环境诊断也会报告缺少的挂载依赖。
@@ -132,10 +132,10 @@ server 的握手与请求处理仍可在包内进一步拆成会话和 handler�
 ### 普通用户入口
 
 ```text
-setup.bat                 Windows 安装/更新，可双击
-setup.sh                  Linux/macOS 安装/更新，使用 sh ./setup.sh
-cleanup.bat               Windows 维护菜单，可双击
-cleanup.sh                Linux/macOS 维护菜单，使用 sh ./cleanup.sh
+setup.sh                  Linux 源码安装/更新，使用 sh ./setup.sh
+cleanup.sh                Linux 维护菜单，使用 sh ./cleanup.sh
+packaging/install.sh      Linux 预编译包安装
+packaging/start.sh        Linux 预编译包启动
 ```
 
 从源码安装需要 Go 和完整源码，Go 最低版本以 `go.mod` 为准，不要求手动执行编译命令。
@@ -144,10 +144,10 @@ cleanup.sh                Linux/macOS 维护菜单，使用 sh ./cleanup.sh
 
 薄入口只做四件事：定位脚本所在仓库、检查 Go、编译临时管理工具、原样转发参数并返回退出码。
 通过临时可执行文件调用管理工具，避免 `go run` 把非零退出码统一折叠；路径带空格、中文和
-从其他工作目录启动都必须支持。Windows 使用 `pushd` 定位并配对 `popd`，不拼接用户参数执行。
-自动化使用 `--no-pause`；默认 Windows 包装入口在结束时按键停留，避免双击后看不到结果。
+从其他工作目录启动都必须支持。Linux 脚本检查系统后原样转发参数。
+CLI 菜单直接执行管理工具；Windows 先复制管理工具到临时目录，并等待原菜单进程退出，以便维护工具替换或删除已安装程序。
 
-安装成功时保留一份已编译的管理工具。以后 cleanup 优先直接调用这份工具，因此卸载和清理
+安装成功时保留一份已编译的管理工具。Linux 的 cleanup 优先直接调用这份工具，因此卸载和清理
 不依赖 Go、网络或构建缓存；未安装时才回退到源码构建。两端版本不一致时以安装记录对应的
 管理工具为准，不把新源码中的删除逻辑直接用于未知格式的旧记录。
 
@@ -197,13 +197,15 @@ Peerfold 安装
 | 主程序 | `%LOCALAPPDATA%\Programs\Peerfold\peerfold.exe` | `~/.local/bin/peerfold` | `~/.local/bin/peerfold` |
 | 管理工具 | 同目录 `peerfold-manage.exe` | `~/.local/lib/peerfold/peerfold-manage` | `~/.local/lib/peerfold/peerfold-manage` |
 | 安装记录 | `%LOCALAPPDATA%\Peerfold\install.json` | `${XDG_STATE_HOME:-~/.local/state}/peerfold/install.json` | `~/Library/Application Support/Peerfold/install.json` |
-| 管理入口 | 安装目录中的 `cleanup.bat` | 管理工具同目录 `cleanup.sh` | 管理工具同目录 `cleanup.sh` |
+| CLI 管理入口 | 直接调用管理工具 | 管理工具同目录 `cleanup.sh` | 直接调用管理工具 |
 
 配置与角色日志继续在现有 `~/peerfold-server/`、`~/peerfold-client-<名字>/`、
 `~/peerfold-mount/` 中；分享目录保持原位置。当前 CLI 没有持久化文件内容缓存，
 “清缓存”第一版只涵盖管理工具自身有记录的暂存文件，不捏造可清理的业务缓存。
 
-安装记录包含：格式版本、安装 ID、系统/CPU、主程序构建信息、主程序/管理工具/辅助入口的路径与摘要，
+新安装只在 Linux 生成维护脚本。旧版 macOS、Windows 的脚本仍按原安装记录核对，更新时保留其所有权，卸载时一并移除；不再生成或替换这些脚本。旧版四文件安装事务继续支持恢复。
+
+安装记录包含：格式版本、安装 ID、系统/CPU、主程序构建信息、主程序/管理工具及 Linux 辅助入口的路径与摘要，
 以及实际添加成功的 PATH 登记；角色配置位置按现有 CLI 布局发现。`peerfold --version` 源码构建默认输出
 `v1`，发布包使用版本标签，因此更新识别同时记录 Go 构建信息和源码修订状态，不仅比较这个显示字符串。
 记录中不保存登录码、token 或证书私钥，日志不打印这些内容。

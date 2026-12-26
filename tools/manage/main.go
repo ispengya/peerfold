@@ -52,7 +52,7 @@ func parse(args []string, errout io.Writer) (arguments, error) {
 	fs.BoolVar(&a.yes, "yes", false, "确认已明确作用域的操作")
 	fs.BoolVar(&a.dry, "dry-run", false, "只显示计划，不修改文件")
 	fs.BoolVar(&a.purge, "purge", false, "卸载时同时删除明确选定的设置")
-	fs.BoolVar(&a.pause, "pause", a.pause, "结束时等待回车（Windows 包装入口）")
+	fs.BoolVar(&a.pause, "pause", a.pause, "结束时等待回车")
 	fs.BoolVar(&a.noPause, "no-pause", false, "结束时不等待回车")
 	fs.Usage = func() {
 		fmt.Fprintln(errout, "用法：peerfold-manage install|maintain|clean|reset|uninstall|doctor [选项]")
@@ -76,7 +76,7 @@ func parse(args []string, errout io.Writer) (arguments, error) {
 		a.source = a.bundle
 	}
 	if a.action == "install" && a.source == "" {
-		return a, fmt.Errorf("安装需要 --source；请运行 setup 脚本")
+		return a, fmt.Errorf("安装需要 --source 或 --bundle；Linux 可运行 setup.sh")
 	}
 	if a.purge && a.action != "uninstall" {
 		return a, fmt.Errorf("--purge 仅用于 uninstall")

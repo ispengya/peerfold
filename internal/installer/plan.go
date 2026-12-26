@@ -56,7 +56,7 @@ func (e *Engine) Plan(action string, opts Options) (*Plan, error) {
 		p.Components = components
 	}
 	if action == "install" {
-		for _, path := range []string{e.Layout.Bin, e.Layout.Manager, e.Layout.Entry} {
+		for _, path := range e.Layout.installFiles() {
 			if err = safePath(e.Layout.Home, path); err != nil {
 				return nil, err
 			}
@@ -78,7 +78,7 @@ func (e *Engine) Plan(action string, opts Options) (*Plan, error) {
 		return p, nil
 	}
 	if action == "uninstall" && m == nil {
-		return nil, errors.New("没有可验证的安装记录；保留现有程序。旧安装请先运行 setup 导入")
+		return nil, errors.New("没有可验证的安装记录；保留现有程序。旧安装请先通过管理工具 install 导入")
 	}
 	if action == "uninstall" {
 		for _, f := range m.Files {

@@ -39,6 +39,8 @@
 
 ## 快速开始
 
+macOS、Windows 的日常使用入口统一向桌面端收敛，用户安装、启动和维护脚本仅保留 Linux。当前桌面端为 [Mac 预览版](./desktop/README.md)，Windows 桌面安装包尚待完善。下面的发布压缩包为 CLI 包，继续供服务器部署、开发和自动化使用。
+
 **[下载最新版](https://github.com/ispengya/peerfold/releases/latest)**。在发布页展开 **Assets**，下载对应的压缩包并完整解压。预编译包自带主程序和维护工具，无需 Go 或编译器。运行服务端、共享文件夹、用命令行访问文件都可以直接使用。只有负责挂载的电脑需要驱动。
 
 | 系统 | Intel / AMD（x86_64） | ARM64（含 Apple 芯片） |
@@ -49,10 +51,10 @@
 
 ### 打开程序并完成首次设置
 
-- macOS 双击「启动 Peerfold.command」，安装到电脑可双击「安装 Peerfold.command」。
-- Windows 双击「启动 Peerfold.bat」，安装到电脑可双击 install.bat。
-- Linux 在解压目录运行 sh ./start.sh，安装到电脑可运行 sh ./install.sh。
-- 安装完成可立即进入设置，以后输入 peerfold 打开中文菜单。包内「使用说明.txt」列出环境要求和维护入口。
+- Linux 在解压目录运行 `sh ./start.sh`，安装到电脑可运行 `sh ./install.sh`。
+- macOS 桌面预览版打开 `Peerfold.app`；构建和使用方式见 [桌面端说明](./desktop/README.md)。
+- 开发和自动化需要 CLI 时，macOS 在终端运行 `./peerfold`，Windows 运行 `.\peerfold.exe`。这两个平台的 CLI 包不再附带安装或启动脚本。
+- Linux 安装完成后输入 `peerfold` 打开中文菜单。CLI 包内「使用说明.txt」列出环境要求和维护入口。
 
 首次设置先选择创建新网络或加入已有网络，也可以进入维护与卸载。创建网络的电脑作为服务端，使用期间需要保持在线。
 
@@ -93,16 +95,16 @@ brew install --cask macfuse
 ```sh
 git clone https://github.com/ispengya/peerfold.git
 cd peerfold
-sh ./setup.sh             # Linux / macOS
-.\setup.bat               # Windows
+sh ./setup.sh             # 仅 Linux
 ```
 
-本地打包示例：`python3 packaging/build.py darwin-arm64`。输出目录是 `.artifacts/release/`。GitHub Actions 中的 **Release packages** 可以手动构建，推送版本标签（如 `v1.2.0`）后会发布六个平台包和 `SHA256SUMS`。
+macOS 桌面端构建见 [desktop/README.md](./desktop/README.md)；其他平台的 CLI 可按下文「手工编译」构建。
+
+CLI 本地打包示例：`python3 packaging/build.py darwin-arm64`。输出目录是 `.artifacts/release/`。GitHub Actions 中的 **Release packages** 可以手动构建，推送版本标签（如 `v1.2.0`）后会发布六个平台包和 `SHA256SUMS`。
 
 </details>
 
-安装器先展示计划，确认后安装主程序和维护工具，再询问是否立即打开设置。再次安装可更新程序，原有设置和设备凭据会继续使用。
-安装位置为 Windows 的 %LOCALAPPDATA%\Programs\Peerfold\，Linux 和 macOS 的 ~/.local/bin/peerfold，维护工具位于 ~/.local/lib/peerfold/。
+Linux 安装脚本先展示计划，确认后安装主程序和维护工具，再询问是否立即打开设置。再次安装可更新程序，原有设置和设备凭据会继续使用。程序位于 `~/.local/bin/peerfold`，维护工具位于 `~/.local/lib/peerfold/`。macOS 桌面预览版的移除方式见桌面端说明。
 
 以下角色命令供需要分别控制功能的用户使用。
 
@@ -317,12 +319,10 @@ Windows 上是 `C:\Users\你\Peerfold\server\log.txt` 这种形式。日志记�
 打开 peerfold，在主菜单选择「维护与卸载」，可清理日志、重置设置、卸载或检查环境。菜单会先提示停止本机功能。也可直接运行维护工具，每次变更前会列出具体路径并确认。
 
 ```sh
-sh ./cleanup.sh       # Linux / macOS，源码目录内
-.\cleanup.bat         # Windows，也可双击
+sh ./cleanup.sh       # 仅 Linux，源码目录内
 ```
 
-安装目录也保留了维护入口：Windows `%LOCALAPPDATA%\Programs\Peerfold\cleanup.bat`，
-Linux / macOS `sh ~/.local/lib/peerfold/cleanup.sh`。已安装的维护工具不需要 Go、源码或网络。
+Linux 安装目录也保留了 `sh ~/.local/lib/peerfold/cleanup.sh`。macOS、Windows 的 CLI 菜单直接调用维护工具，不再生成脚本入口。已安装的维护工具不需要 Go、源码或网络。桌面端的清理和重置从设置页进入，移除应用请参照桌面端说明。
 
 | 操作 | 影响 |
 | --- | --- |
@@ -335,18 +335,18 @@ Linux / macOS `sh ~/.local/lib/peerfold/cleanup.sh`。已安装的维护工具�
 重置 server 会使证书和登录码重新生成，其他设备需要重新登记；重置 client/mount 只影响选中的角色。
 手动配置的 systemd 服务需要自行停用；自启动清理涵盖 CLI 创建且能确认归属的注册表/XDG 项。
 
-自动化可以明确指定操作，先用 `--dry-run` 查看计划；Windows 示例：
+Linux 自动化可以明确指定操作，先用 `--dry-run` 查看计划：
 
-```bat
-setup.bat --dry-run --no-pause
-setup.bat --yes --no-pause
-cleanup.bat clean --component client:alice --dry-run --no-pause
-cleanup.bat reset --component client:alice --yes --no-pause
-cleanup.bat uninstall --yes --no-pause
-cleanup.bat uninstall --purge --component all --yes --no-pause
+```sh
+sh ./setup.sh --dry-run
+sh ./setup.sh --yes
+sh ./cleanup.sh clean --component client:alice --dry-run
+sh ./cleanup.sh reset --component client:alice --yes
+sh ./cleanup.sh uninstall --yes
+sh ./cleanup.sh uninstall --purge --component all --yes
 ```
 
-Linux 和 macOS 将入口替换为 `sh ./setup.sh` 或 `sh ./cleanup.sh`，参数相同。
+跨平台 CLI 自动化可直接调用 `peerfold-manage`（Windows 为 `peerfold-manage.exe`），例如 `peerfold-manage install --bundle <解压目录> --dry-run`。
 `--yes` 不会默认重置全部角色；未指定作用域时退出。遇到中断的安装事务会先展示恢复计划。
 退出码：`0` 完成，`1` 失败，`2` 参数错误，`3` 环境不满足，`4` 部分完成，`5` 取消，`6` 运行实例或安装锁占用。
 

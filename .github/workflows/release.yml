@@ -58,8 +58,13 @@ jobs:
           export HOME="$(mktemp -d "$(cd "$RUNNER_TEMP" && pwd -P)/home.XXXXXX")"
           export SHELL=/bin/sh PATH=/usr/bin:/bin
           unset XDG_STATE_HOME
-          sh ./install.sh --yes
-          sh ./install.sh --yes
+          if [ "$RUNNER_OS" = Linux ]; then
+            sh ./install.sh --yes
+            sh ./install.sh --yes
+          else
+            ./peerfold-manage install --bundle . --yes
+            ./peerfold-manage install --bundle . --yes
+          fi
           "$HOME/.local/bin/peerfold" --version
           "$HOME/.local/lib/peerfold/peerfold-manage" uninstall --yes
           test ! -e "$HOME/.local/bin/peerfold"
@@ -74,7 +79,8 @@ jobs:
           Expand-Archive .artifacts/release/peerfold-windows-amd64.zip -DestinationPath $env:RUNNER_TEMP
           & "$env:RUNNER_TEMP/peerfold-windows-amd64/peerfold.exe" --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & "$env:RUNNER_TEMP/peerfold-windows-amd64/install.bat" --dry-run --no-pause
+          & "$env:RUNNER_TEMP/peerfold-windows-amd64/peerfold-manage.exe" install --bundle "$env:RUNNER_TEMP/peerfold-windows-amd64" --dry-run
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.target }}

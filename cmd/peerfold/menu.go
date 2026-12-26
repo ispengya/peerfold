@@ -471,20 +471,20 @@ func (u console) maintenance() error {
 	if err != nil {
 		return err
 	}
-	if _, err := os.Stat(e.Layout.Entry); os.IsNotExist(err) {
+	if _, err := os.Stat(e.Layout.Manager); os.IsNotExist(err) {
 		fmt.Fprintln(u.out, "未找到安装记录。若只解压使用，请先停止本机全部服务并关闭登录自启，再删除解压文件夹。设置和共享文件会保留。")
 		return nil
 	} else if err != nil {
 		return err
 	}
-	fmt.Fprintln(u.out, "维护入口：", e.Layout.Entry)
+	fmt.Fprintln(u.out, "维护入口：", e.Layout.Manager)
 	fmt.Fprintln(u.out, "卸载程序默认保留设置、登录凭据和日志。共享文件始终保留。")
 
 	yes, err := u.confirm("关闭此菜单并进入维护工具吗？")
 	if err != nil || !yes {
 		return err
 	}
-	if err := launchMaintenance(e.Layout.Entry); err != nil {
+	if err := launchMaintenance(e.Layout.Manager); err != nil {
 		return err
 	}
 	return io.EOF
