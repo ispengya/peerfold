@@ -176,6 +176,11 @@ func runMount(args []string, stdout, stderr io.Writer) int {
 	if mountName == "" {
 		mountName = defaultClientName()
 	}
+	if err := mount.CheckDriver(); err != nil {
+		fmt.Fprintf(stderr, "mount: %v\n", err)
+		return 1
+	}
+
 	v, err := viewer.DialMountWithConfig(server, mountName, mountPoint, dialCfg)
 	if err != nil {
 		fmt.Fprintf(stderr, "mount: %v\n", err)
@@ -436,14 +441,13 @@ Mounts the federated tree as a directory, so files can be opened, edited and
 saved with ordinary programs. Reading is what the mount is for by default;
 writes go back to the client that owns the file.
 
-The mount point defaults to ~/peerfold on Linux and D:\peerfold on Windows,
-falling back to the user profile when D: is absent. With no --server the
-address in the config file is used, and --mount, --buffer and --buffer-total all
+The mount point defaults to "Peerfold Drive" in your home directory.
+With no --server the address in the config file is used, and --mount, --buffer and --buffer-total all
 fall back to the config before the built-in default.
 
 flags:
   --server ADDR         server to dial (config: server)
-  --mount PATH          where to mount (config: mount_point; default: ~/peerfold, D:\peerfold on Windows)
+  --mount PATH          where to mount (config: mount_point; default: Peerfold Drive in your home directory)
   --buffer SIZE         read cache per open file (config: buffer_limit; default: 64MiB)
   --buffer-total SIZE   read cache across all open files (config: buffer_total; default: 256MiB)
   --chunk SIZE          read unit base (config: chunk_size; default: 512KiB, adapted 256KiB-1MiB)

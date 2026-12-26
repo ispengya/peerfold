@@ -44,6 +44,7 @@ func (w *watch) reconcile() error {
 	// Pending metadata predates this scan. Replaying it afterwards could undo
 	// the newer snapshot; queued kernel events will be restatted by handle.
 	clear(w.pending)
+	clear(w.created)
 	w.order = w.order[:0]
 	if w.timer != nil {
 		w.timer.Stop()

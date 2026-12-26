@@ -4,7 +4,7 @@
 
 <p align="center">
   <strong>把多台机器上的目录，挂成一个普通文件夹。</strong><br>
-  文件不搬家；Linux 与 Windows 可以混布；默认 TLS 1.3，首次连接粘贴一次登录码。
+  文件不搬家；Linux、macOS 与 Windows 可以混布；默认 TLS 1.3，首次连接粘贴一次登录码。
 </p>
 
 ---
@@ -18,7 +18,7 @@
 - **一个挂载点看全部**：每台机器把自己的目录共享出来，挂载端看到的是一棵完整的树。
 - **读写像本地目录**：`ls`、`cat`、`put`、`mkdir`、`rm`、`mv` 都是普通文件和目录操作。
 - **文件不搬家**：文件始终留在原来的机器上，server 只保存索引、转发请求。
-- **跨平台混布**：server、client、mount 可以任意放在 Linux 或 Windows 上。
+- **跨平台混布**：server、client、mount 可以任意放在 Linux、macOS 或 Windows 上。
 - **默认加密，一次登记**：server 启动时打印一个登录码，client/mount 首次粘贴后各自拿到本机 token，之后自动连接。
 
 ## 它是怎么工作的
@@ -39,33 +39,51 @@
 
 ## 快速开始
 
-源码安装需要 **Go 1.27+** 和完整仓库。支持 Windows amd64、Linux amd64/arm64；macOS 尚未开放安装。
-先从 [Go 官网](https://go.dev/dl/) 安装工具链；Windows 安装 [WinFsp](https://winfsp.dev/)，Linux 安装 FUSE3 和 C 编译器：
+**[下载最新版](https://github.com/ispengya/peerfold/releases/latest)**。在发布页展开 **Assets**，下载对应的压缩包并完整解压。预编译包自带主程序和维护工具，无需 Go 或编译器。运行服务端、共享文件夹、用命令行访问文件都可以直接使用。只有负责挂载的电脑需要驱动。
 
-```sh
-# Debian / Ubuntu
-sudo apt install gcc libfuse3-dev fuse3
-# Fedora / RHEL 系
-sudo dnf install gcc fuse3-devel fuse3
-```
+| 系统 | Intel / AMD（x86_64） | ARM64（含 Apple 芯片） |
+| --- | --- | --- |
+| macOS | `peerfold-darwin-amd64.tar.gz` | `peerfold-darwin-arm64.tar.gz` |
+| Windows | `peerfold-windows-amd64.zip` | `peerfold-windows-arm64.zip` |
+| Linux | `peerfold-linux-amd64.tar.gz` | `peerfold-linux-arm64.tar.gz` |
 
 ### 安装一次，选择角色启动
 
-在每台需要使用 peerfold 的机器上：
+- macOS / Linux：在解压后的目录里打开终端，执行 `sh ./install.sh`。
+- Windows：解压后双击 `install.bat`，也可以在终端执行 `.\install.bat`。
+- 只想试用时，可在解压目录直接运行 `./peerfold --help` 或 `.\peerfold.exe --help`，后面的命令也带上路径。
+
+<details>
+<summary>从源码安装或构建发布包</summary>
+
+源码安装需要 **Go 1.27+** 和完整仓库。Windows 使用纯 Go 构建。macOS 需要 Xcode 命令行工具和 macFUSE 头文件。Linux 需要 C 编译器和 FUSE3 开发包。
+
+```sh
+# Debian / Ubuntu
+sudo apt install gcc libfuse3-dev
+# Fedora / RHEL
+sudo dnf install gcc fuse3-devel
+# macOS
+xcode-select --install
+brew install --cask macfuse
+```
 
 ```sh
 git clone https://github.com/ispengya/peerfold.git
 cd peerfold
-
-sh ./setup.sh             # Linux
-.\setup.bat               # Windows，也可双击
+sh ./setup.sh             # Linux / macOS
+.\setup.bat               # Windows
 ```
 
-安装器先展示计划，确认后构建并安装同一个程序；再次运行即更新，保留原有设置和设备凭据。
+本地打包示例：`python3 packaging/build.py darwin-arm64`。输出目录是 `.artifacts/release/`。GitHub Actions 中的 **Release packages** 可以手动构建，推送版本标签（如 `v1.2.0`）后会发布六个平台包和 `SHA256SUMS`。
+
+</details>
+
+安装器先展示计划，确认后安装主程序和维护工具；再次运行即更新，保留原有设置和设备凭据。
 缺少依赖会给出安装说明并退出，不自动运行包管理器。安装完成后重新打开终端，再用
 `peerfold server`、`peerfold client` 或 `peerfold mount` 启动角色。Windows 不需要 PowerShell 脚本或 Git Bash。
 
-安装位置：Windows `%LOCALAPPDATA%\Programs\Peerfold\`；Linux 主程序在 `~/.local/bin/peerfold`，
+安装位置：Windows `%LOCALAPPDATA%\Programs\Peerfold\`；Linux 和 macOS 主程序在 `~/.local/bin/peerfold`，
 维护工具在 `~/.local/lib/peerfold/`。安装不会自动启动服务或重新生成密钥。
 
 ### 启动 server
@@ -95,11 +113,17 @@ server 默认监听 `0.0.0.0:7000`，这样局域网里的其他机器才能连�
 peerfold client
 ```
 
-首次运行会询问登录码、client 名字、server 地址和要共享的目录。粘贴 server 打印的那行即可；名字会成为聚合树的顶层目录，默认是主机名。默认建议的分享目录是 Linux `~/peerfold-shares/<名字>`、Windows `D:\peerfold-shares\<名字>`（D 盘不存在时回退到用户目录），直接回车接受即可。连接成功后，配置里保存的是这台机器自己的 token，之后再启动不会询问登录码。
+首次运行会询问登录码、client 名字、server 地址和要共享的目录。粘贴 server 打印的那行即可；名字会成为聚合树的顶层目录，默认是主机名。默认建议的分享目录是 Linux / macOS `~/peerfold-shares/<名字>`、Windows `D:\peerfold-shares\<名字>`（D 盘不存在时回退到用户目录），直接回车接受即可。连接成功后，配置里保存的是这台机器自己的 token，之后再启动不会询问登录码。
 
 可以重复 `--share NAME=PATH` 共享多个目录，用 `--exclude PATH` 跳过 `node_modules`、`.git`、`dist` 等目录。
 
 ### 挂载聚合树
+
+首次挂载时，程序会检查本机驱动。缺少驱动时，按提示安装后重新运行 `peerfold mount`，已保存的配置会继续使用。
+
+- macOS：安装 [macFUSE](https://macfuse.github.io/)，按系统提示授权。
+- Windows：安装 [WinFsp](https://winfsp.dev/)。
+- Linux：安装 FUSE 3（Debian / Ubuntu 可运行 `sudo apt install fuse3`），确认可以访问 `/dev/fuse`。
 
 在要挂载的机器上安装后执行：
 
@@ -107,7 +131,7 @@ peerfold client
 peerfold mount
 ```
 
-首次运行询问登录码、server 地址和挂载点；之后从 `~/peerfold-mount/config.json` 读取。默认挂载点是 Linux `~/peerfold`、Windows `D:\peerfold`（D 盘不存在时回退到用户目录）。Linux 上挂载点不存在会自动创建，已存在时必须为空；Windows 上由 WinFsp 创建目录。
+首次运行询问登录码、server 地址和挂载点；之后从 `~/peerfold-mount/config.json` 读取。新配置默认挂载到用户主目录下的 `Peerfold Drive`，已有配置沿用保存的路径。Linux 和 macOS 上挂载点不存在会自动创建，已存在时必须为空；Windows 上由 WinFsp 创建目录。
 
 client 和 mount 各自独立启动：一个只负责共享本地目录，一个只负责挂载聚合树。
 
@@ -128,7 +152,7 @@ peerfold client --server 192.168.1.10:7000 --name alice \
 peerfold mount --server 192.168.1.10:7000 --mount ~/peerfold
 ```
 
-Linux 上挂载点不存在会自动创建，已存在时必须为空；Windows 上由 WinFsp 创建目录。
+Linux 和 macOS 上挂载点不存在会自动创建，已存在时必须为空；Windows 上由 WinFsp 创建目录。
 
 <details>
 <summary>手工编译（不用 setup 脚本）</summary>
@@ -172,12 +196,12 @@ go build -tags=fuse3 -o peerfold ./cmd/peerfold
 | `peerfold status` | 查看本机进程和连到 server 的 client/mount |
 | `peerfold stop server` | 停止服务端 |
 | `peerfold stop client alice` | 停止指定 client |
-| `peerfold stop mount` | 停止挂载（Linux 先落盘再卸载） |
+| `peerfold stop mount` | 停止挂载（Linux 和 macOS 先落盘再卸载） |
 | `peerfold stop all` | 全部停止 |
 | `peerfold restart server` | 后台重启 |
 | `peerfold ls` / `cat` / `put` / `mkdir` / `rm` / `mv` | 直接操作聚合树 |
 
-`peerfold mount` 运行期间会记录自己的 PID 和实际使用的 server / 挂载点，所以从另一个终端也能用 `peerfold status` 看到它；`peerfold stop mount` 会先落盘再卸载（Linux 通过 SIGTERM 触发正常退出，Windows 上是强制结束进程）。
+`peerfold mount` 运行期间会记录自己的 PID 和实际使用的 server / 挂载点，所以从另一个终端也能用 `peerfold status` 看到它；`peerfold stop mount` 会先落盘再卸载（Linux 和 macOS 通过 SIGTERM 触发正常退出，Windows 上是强制结束进程）。
 
 ### status 能看到整个联邦
 
@@ -210,11 +234,11 @@ mount 在握手时声明主机名和挂载点，client 握手时声明名称，s
 | 事项 | 说明 |
 | --- | --- |
 | 认证 | 默认 TLS 1.3；登录码登记一次，之后用本机 token |
-| 默认目录 | 共享：Linux `~/peerfold-shares/<名字>`，Windows `D:\peerfold-shares\<名字>`；挂载：Linux `~/peerfold`，Windows `D:\peerfold` |
+| 默认目录 | 共享：Linux / macOS `~/peerfold-shares/<名字>`，Windows `D:\peerfold-shares\<名字>`；挂载：用户主目录下的 `Peerfold Drive` |
 | 路径 | wire 上统一 `/`；本地路径用各平台的分隔符 |
-| 主机名 | client 默认名：Windows 用 `COMPUTERNAME`，Linux 用 `hostname` |
-| 挂载点 | Windows 由 WinFsp 创建目录；Linux 会自动创建，已存在时必须为空 |
-| 挂载依赖 | Windows 要 WinFsp；Linux 要 fuse3（`sudo apt install fuse3`） |
+| 主机名 | client 默认名：Windows 用 `COMPUTERNAME`，Linux 和 macOS 用 `hostname` |
+| 挂载点 | Windows 由 WinFsp 创建目录；Linux 和 macOS 会自动创建，已存在时必须为空 |
+| 挂载依赖 | macOS 要 macFUSE；Windows 要 WinFsp；Linux 要 fuse3（`sudo apt install fuse3`） |
 | 下线语义 | client 断开 → 挂载里对应子树消失；最后一个 owner 下线 → 挂载点释放 |
 | 远程连接 | mount/client 在握手时登记；已登记的机器可以从 `status` 看到，未登记连不上（默认安全模式） |
 
@@ -223,6 +247,7 @@ mount 在握手时声明主机名和挂载点，client 握手时声明名称，s
 交互式选 **Background** 时可以启用自启：
 
 - **Windows**：写入 HKCU `...\CurrentVersion\Run`
+- **macOS**：服务端写入 `~/Library/LaunchAgents/com.peerfold.server.plist`，下次登录时启动。
 - **桌面 Linux**：写入 `~/.config/autostart/peerfold-*.desktop`（XDG）
 - **无桌面 Linux**：用 systemd user unit
 
@@ -272,12 +297,12 @@ Windows 上是 `C:\Users\你\peerfold-server\log.txt` 这种形式。日志记�
 运行维护菜单，选择清理日志、重置设置、卸载或环境检查；每次变更前都会列出具体路径并确认：
 
 ```sh
-sh ./cleanup.sh       # Linux，源码目录内
+sh ./cleanup.sh       # Linux / macOS，源码目录内
 .\cleanup.bat         # Windows，也可双击
 ```
 
 安装目录也保留了维护入口：Windows `%LOCALAPPDATA%\Programs\Peerfold\cleanup.bat`，
-Linux `sh ~/.local/lib/peerfold/cleanup.sh`。已安装的维护工具不需要 Go、源码或网络。
+Linux / macOS `sh ~/.local/lib/peerfold/cleanup.sh`。已安装的维护工具不需要 Go、源码或网络。
 
 | 操作 | 影响 |
 | --- | --- |
@@ -286,7 +311,7 @@ Linux `sh ~/.local/lib/peerfold/cleanup.sh`。已安装的维护工具不需要 
 | 卸载 | 删除受管理程序及安装器新增的 PATH/自启动项，默认保留设置和日志 |
 
 更新、重置和卸载前需要先正常退出运行实例，安装器不会强制结束进程。
-分享内容、未知文件、源码、项目构建产物和 WinFsp/FUSE 均保留。
+分享内容、未知文件、源码、项目构建产物和系统挂载驱动均保留。
 重置 server 会使证书和登录码重新生成，其他设备需要重新登记；重置 client/mount 只影响选中的角色。
 手动配置的 systemd 服务需要自行停用；自启动清理涵盖 CLI 创建且能确认归属的注册表/XDG 项。
 
@@ -301,7 +326,7 @@ cleanup.bat uninstall --yes --no-pause
 cleanup.bat uninstall --purge --component all --yes --no-pause
 ```
 
-Linux 将入口替换为 `sh ./setup.sh` 或 `sh ./cleanup.sh`，参数相同。
+Linux 和 macOS 将入口替换为 `sh ./setup.sh` 或 `sh ./cleanup.sh`，参数相同。
 `--yes` 不会默认重置全部角色；未指定作用域时退出。遇到中断的安装事务会先展示恢复计划。
 退出码：`0` 完成，`1` 失败，`2` 参数错误，`3` 环境不满足，`4` 部分完成，`5` 取消，`6` 运行实例或安装锁占用。
 

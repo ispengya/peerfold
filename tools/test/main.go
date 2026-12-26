@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -131,6 +132,15 @@ func runWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 		args = []string{"./..."}
 	}
 	command := exec.Command("go", append([]string{"test", "-overlay=" + f.Name()}, args...)...)
+	// Darwin's default /var/folders is a symlink. Exercise installer path
+	// checks with a real temporary root, keeping symlink rejection intact.
+	if runtime.GOOS == "darwin" {
+		tmp, err := filepath.EvalSymlinks(os.TempDir())
+		if err != nil {
+			return err
+		}
+		command.Env = append(os.Environ(), "TMPDIR="+tmp)
+	}
 	command.Dir = root
 	command.Stdin, command.Stdout, command.Stderr = stdin, stdout, stderr
 	fmt.Fprintf(stderr, "Running %d test files from tests/ using Go's build overlay.\n", len(o.Replace))

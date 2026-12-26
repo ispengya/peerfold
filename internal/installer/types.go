@@ -80,6 +80,7 @@ type system interface {
 }
 type builder func(context.Context, string, string, string, io.Writer) error
 type Engine struct {
+	Precompiled          bool
 	Layout               Layout
 	Source, GOOS, GOARCH string
 	system               system

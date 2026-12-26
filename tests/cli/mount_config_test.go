@@ -205,7 +205,7 @@ func TestMountUsesTheDefaultMountPointWhenNothingSaysOtherwise(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mountOptionsFrom: %v", err)
 	}
-	if !strings.HasSuffix(point, "peerfold") {
+	if point != filepath.Join(home, "Peerfold Drive") {
 		t.Errorf("mount point = %q, want it to fall back to the platform default", point)
 	}
 	if !filepath.IsAbs(point) {

@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 )
 
@@ -15,6 +16,20 @@ func (e *Engine) buildPrograms(ctx context.Context, source, bin, manager string,
 		return failure(3, "%s", strings.Join(issues, "\n"))
 	}
 	for _, target := range []struct{ path, pkg string }{{bin, "./cmd/peerfold"}, {manager, "./tools/manage"}} {
+		if e.Precompiled {
+			src := filepath.Join(source, filepath.Base(target.path))
+			if err := copyFile(src, target.path, 0755); err != nil {
+				return fmt.Errorf("读取预编译包 %s：%w", src, err)
+			}
+			info, err := buildinfo.ReadFile(target.path)
+			if err != nil {
+				return fmt.Errorf("读取构建信息 %s：%w", src, err)
+			}
+			if info.Main.Path != "github.com/ispengya/peerfold" || info.Path != info.Main.Path+strings.TrimPrefix(target.pkg, ".") {
+				return fmt.Errorf("预编译程序与预期组件 %s 不符：%s", target.pkg, src)
+			}
+			continue
+		}
 		args := []string{"build", "-o", target.path}
 		if e.GOOS == "linux" {
 			args = append(args, "-tags=fuse3")
@@ -46,7 +61,7 @@ func buildEnvironment(goos, arch string) []string {
 		env = append(env, v)
 	}
 	cgo := "0"
-	if goos == "linux" {
+	if goos == "linux" || goos == "darwin" {
 		cgo = "1"
 	}
 	return append(env, "GOOS="+goos, "GOARCH="+arch, "CGO_ENABLED="+cgo, "GOFLAGS=")

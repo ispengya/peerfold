@@ -19,9 +19,6 @@ func TestRealWindowsInstallAndNoGoUninstall(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds real executables")
 	}
-	if !winfspAvailable() {
-		t.Skip("real source installation requires the WinFsp runtime")
-	}
 	home := t.TempDir()
 	l, err := UserLayout(home, filepath.Join(home, "App Data"), "", "windows")
 	if err != nil {

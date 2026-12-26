@@ -208,3 +208,18 @@ func TestMountUsesTheConfiguredServer(t *testing.T) {
 		t.Errorf("mount point = %q, want the configured %q", gotPoint, point)
 	}
 }
+
+func TestMissingDriverStopsBeforeDial(t *testing.T) {
+	err := mount.CheckDriver()
+	if err == nil {
+		t.Skip("mount dependencies available")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	var stdout, stderr bytes.Buffer
+	code := runMount([]string{"--server", "127.0.0.1:1"}, &stdout, &stderr)
+	if code != 1 || !strings.Contains(stderr.String(), err.Error()) {
+		t.Fatalf("expected local driver instructions before dialing, got %d: %s", code, &stderr)
+	}
+}

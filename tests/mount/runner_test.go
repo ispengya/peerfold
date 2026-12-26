@@ -9,22 +9,13 @@ import (
 	"time"
 )
 
-// TestDefaultMountPointIsAbsoluteAndNamedPeerfold pins the one thing every
-// platform agrees on: the default is an absolute directory called peerfold.
-// Windows prefers D:\peerfold when that drive exists and falls back to the
-// user profile otherwise; Linux keeps it under the user's home.
-func TestDefaultMountPointIsAbsoluteAndNamedPeerfold(t *testing.T) {
+func TestDefaultMountPointInHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	p, err := DefaultMountPoint()
-	if err != nil {
-		t.Fatalf("DefaultMountPoint: %v", err)
-	}
-	if !strings.HasSuffix(p, "peerfold") {
-		t.Errorf("DefaultMountPoint = %q, want it to end in peerfold", p)
-	}
-	// It must be absolute. A relative mount point depends on the process's
-	// working directory, which is not a thing any operator expects a mount to do.
-	if !filepath.IsAbs(p) {
-		t.Errorf("DefaultMountPoint = %q, want an absolute path", p)
+	if err != nil || p != filepath.Join(home, "Peerfold Drive") {
+		t.Fatalf("DefaultMountPoint() = %q, %v", p, err)
 	}
 }
 

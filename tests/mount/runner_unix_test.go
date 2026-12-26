@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux || darwin
 
 package mount
 
@@ -8,9 +8,9 @@ import (
 	"testing"
 )
 
-// TestPrepareMountPointCreatesThePath is the Linux half of the divergence.
+// TestPrepareMountPointCreatesThePath is the Unix half of the divergence.
 //
-// Linux mounts a filesystem on top of an existing directory, so the directory has
+// Unix mounts a filesystem on top of an existing directory, so the directory has
 // to be there. A mount point that does not exist cannot be mounted on at all.
 func TestPrepareMountPointCreatesThePath(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "made", "for", "this")
@@ -19,7 +19,7 @@ func TestPrepareMountPointCreatesThePath(t *testing.T) {
 		t.Fatalf("prepareMountPoint: %v", err)
 	}
 	if cleanup != nil {
-		t.Errorf("prepareMountPoint returned a cleanup for a Linux mount point; the " +
+		t.Errorf("prepareMountPoint returned a cleanup for a Unix mount point; the " +
 			"directory is meant to survive an unmount")
 	}
 	info, statErr := os.Stat(p)
@@ -32,7 +32,7 @@ func TestPrepareMountPointCreatesThePath(t *testing.T) {
 }
 
 // TestPrepareMountPointAcceptsAnExistingEmptyDirectory is the normal case on this
-// platform: an operator made ~/peerfold and it is empty.
+// platform: an operator made ~/Peerfold Drive and it is empty.
 func TestPrepareMountPointAcceptsAnExistingEmptyDirectory(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "mp")
 	if err := os.MkdirAll(p, 0o755); err != nil {

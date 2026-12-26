@@ -6,9 +6,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
-	"strconv"
-	"strings"
 	"syscall"
 )
 
@@ -24,38 +21,6 @@ func multipleLinks(p string) bool {
 func replaceFile(from, to string) error { return os.Rename(from, to) }
 func winfspAvailable() bool             { return false }
 
-func platformProcesses(paths []string) ([]string, error) {
-	var found []string
-	if runtime.GOOS == "darwin" {
-		return nil, errors.New("macOS 进程管理尚未开放")
-	}
-	entries, err := os.ReadDir("/proc")
-	if err != nil {
-		return nil, err
-	}
-	for _, entry := range entries {
-		pid, e := strconv.Atoi(entry.Name())
-		if e != nil {
-			continue
-		}
-		exe, e := os.Readlink(filepath.Join("/proc", entry.Name(), "exe"))
-		if e != nil {
-			continue
-		}
-		exe = strings.TrimSuffix(exe, " (deleted)")
-		matched := false
-		for _, p := range paths {
-			if samePath(exe, p) {
-				matched = true
-				break
-			}
-		}
-		if matched || (filepath.Base(exe) == "peerfold" && peerfoldBinary(exe)) {
-			found = append(found, processLabel(pid, exe))
-		}
-	}
-	return found, nil
-}
 func platformPath(l Layout, id string) (PathEdit, error) {
 	p := PathEdit{Kind: "profile", Entry: filepath.Dir(l.Bin)}
 	for _, entry := range filepath.SplitList(os.Getenv("PATH")) {
@@ -86,34 +51,6 @@ func platformPath(l Layout, id string) (PathEdit, error) {
 }
 func platformApplyPath(p PathEdit, add bool) error { return applyProfile(p, add) }
 
-func platformStartups(l Layout, components []Component) ([]Startup, error) {
-	var out []Startup
-	for _, c := range components {
-		name := strings.Replace(c.Name, "client:", "client-", 1)
-		p := filepath.Join(l.Home, ".config", "autostart", "peerfold-"+name+".desktop")
-		if err := safePath(l.Home, p); err != nil {
-			return nil, err
-		}
-		b, err := os.ReadFile(p)
-		if os.IsNotExist(err) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		matched := false
-		for _, line := range strings.Split(string(b), "\n") {
-			if strings.HasPrefix(line, "Exec=") {
-				matched = startupMatches(strings.TrimPrefix(line, "Exec="), l.Bin, c.Name)
-			}
-		}
-		if !matched {
-			return nil, errors.New("自启动项无法确认归属，已保留：" + p)
-		}
-		out = append(out, Startup{Name: c.Name, Path: p, Value: string(b)})
-	}
-	return out, nil
-}
 func platformRemoveStartup(s Startup) error {
 	b, err := os.ReadFile(s.Path)
 	if os.IsNotExist(err) {

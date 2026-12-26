@@ -220,7 +220,7 @@ func (e *Engine) Install(ctx context.Context, approved *Plan, out io.Writer) err
 	if err := e.idle(); err != nil {
 		return err
 	}
-	fmt.Fprintln(out, "[1/4] 检查环境与构建")
+	fmt.Fprintln(out, "[1/4] 检查环境与准备程序")
 	tmp, err := os.MkdirTemp("", "peerfold-build-*")
 	if err != nil {
 		return err
@@ -388,10 +388,7 @@ func sameManifest(a, b *Manifest) bool {
 	return string(x) == string(y)
 }
 func platformSupported(goos, arch string) string {
-	if goos == "darwin" {
-		return "macOS 完整运行支持尚未完成；暂不安装"
-	}
-	if (goos == "windows" && arch == "amd64") || (goos == "linux" && (arch == "amd64" || arch == "arm64")) {
+	if (goos == "windows" || goos == "linux" || goos == "darwin") && (arch == "amd64" || arch == "arm64") {
 		return ""
 	}
 	return "不支持当前系统或 CPU"

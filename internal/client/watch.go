@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -182,6 +183,9 @@ type watch struct {
 	// from being applied before it.
 	//
 	// Both are touched only by the watcher's own goroutine.
+	// On macOS the write may precede registration of a new file with kqueue.
+	// Remember creations until flush so we can report the completed write.
+	created map[string]string
 	pending map[string]node.Node
 	order   []string
 	timer   *time.Timer
@@ -436,6 +440,12 @@ func (w *watch) handle(ev fsnotify.Event) {
 		return
 	}
 
+	if runtime.GOOS == "darwin" && ev.Has(fsnotify.Create) {
+		if w.created == nil {
+			w.created = make(map[string]string)
+		}
+		w.created[rel] = ev.Name
+	}
 	w.enqueue([]node.Node{{
 		Path:  rel,
 		Kind:  node.KindFile,
@@ -493,6 +503,18 @@ func (w *watch) flush() {
 		w.order = w.order[:0]
 		return
 	}
+
+	for rel, path := range w.created {
+		n := w.pending[rel]
+		if n.Kind != node.KindFile {
+			continue
+		}
+		if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() {
+			n.Size, n.Mode, n.Mtime = info.Size(), uint32(info.Mode()), info.ModTime().UnixNano()
+			w.pending[rel] = n
+		}
+	}
+	clear(w.created)
 
 	seen := make(map[string]struct{}, len(w.pending))
 	reverse := make([]node.Node, 0, len(w.pending))

@@ -91,14 +91,9 @@ server 的广播队列、失败计数和订阅状态由 `eventHub` 持有独立�
 
 ## 平台扩展
 
-目前正式支持 Windows 和 Linux。通用 Unix 进程操作可以复用，但 Linux 的 XDG
-自启动单独放在 `autostart_linux.go`，Windows 注册表实现单独放置。
-macOS 自启动目前明确返回“不支持”，不会写入无效的 `.desktop` 文件；挂载同样有显式边界。
+挂载层在 Linux 和 macOS 上共享空目录检查，macOS 为 macFUSE 设置卷名。Windows 由 WinFsp 创建目录。新挂载点统一位于用户主目录的 `Peerfold Drive`。CLI 拨号前先检查本地挂载依赖，嵌入式调用由 Runner 在创建驱动前复查。
 
-接入 macOS 时，应实现挂载点与驱动参数、launchd 集成，并验证 Finder、扩展属性、
-大小写及 Unicode 文件名、权限和保存行为。现有宿主适配器保留了 Windows 所需的
-权限放宽和部分元数据操作无操作成功策略，尚未把这些当作 macOS 语义。
-通过 Darwin 核心交叉编译不代表已经支持或验证真实 macOS 挂载。
+macOS 使用 LaunchAgent 在登录时启动服务端。维护工具只移除内容与当前安装匹配的条目。真实挂载仍需在安装 macFUSE 的机器上验证 Finder 读写、卸载、扩展属性和 Unicode 文件名。
 
 ## 验证
 
@@ -123,17 +118,16 @@ server 的握手与请求处理仍可在包内进一步拆成会话和 handler�
 
 ### 目标与范围
 
-本阶段交付源码安装脚本，不引入桌面界面或安装包。用户运行一次安装入口，就能安装同一个
-`peerfold` 程序，再用现有 `peerfold server`、`peerfold client`、`peerfold mount` 选择角色。
+预编译包和源码共用 `tools/manage` 与 `internal/installer`。解压后执行 `install.sh` 或 `install.bat`，
+管理工具通过 `install --bundle` 从包内读取主程序和管理工具，检查 Go 构建信息和程序身份。
+两种安装方式共用计划、确认、文件替换、回滚、PATH 和卸载记录。
 再次运行安装入口即更新。维护入口负责清日志、重置设置和卸载，不重复实现业务启动逻辑。
 
 共用的是行为和 Go 实现；操作系统保留各自能直接执行的薄入口。Windows 不需要 PowerShell
 执行策略或 Git Bash，Linux/macOS 不需要理解 Windows 脚本。默认用户级安装，不要求管理员。
 修改系统驱动等需要提权的步骤，由用户通过系统安装工具完成。
 
-第一版正式支持 Windows amd64 和 Linux amd64/arm64；构建前检查依赖并验证新程序可执行。
-macOS 的检测、路径规划和平台接口纳入设计，安装入口明确提示“完整运行支持尚未完成”并退出，
-不在用户机器上留下一个声称可用、实际无法挂载的安装。以后通过平台验收再启用，不复制安装逻辑。
+发布目标包括 macOS、Linux 和 Windows，各提供 amd64 和 arm64 包。驱动检查安排在挂载时，环境诊断也会报告缺少的挂载依赖。
 
 ### 普通用户入口
 
@@ -144,7 +138,7 @@ cleanup.bat               Windows 维护菜单，可双击
 cleanup.sh                Linux/macOS 维护菜单，使用 sh ./cleanup.sh
 ```
 
-首次安装需要 Go 和完整源码，Go 最低版本以 `go.mod` 为准，不要求手动执行编译命令。
+从源码安装需要 Go 和完整源码，Go 最低版本以 `go.mod` 为准，不要求手动执行编译命令。
 脚本发现没有 Go 时，说明下一步如何安装，给出官方地址，明确退出；不自动安装系统软件或修改权限。
 这项限制写在 README 快速开始里，不把“源码脚本安装”描述成“下载即用”。
 
@@ -178,11 +172,10 @@ Peerfold 安装
 
 具体顺序：
 
-1. 校验系统、CPU、源码根目录和工具链；生成只读安装计划，检查目标位置是否由本工具管理。
-2. 检查依赖。Windows CLI 使用 `CGO_ENABLED=0` 构建，单独检查 WinFsp 运行时；
-   Linux 使用 `CGO_ENABLED=1` 和 `-tags=fuse3`，检查 C 编译器、FUSE3 头文件及运行库。
-   缺失时给出对应系统的准确安装说明，安装器不执行包管理器，也不静默回退到 FUSE2。
-3. 在暂存目录编译主程序和管理工具，用暂存主程序执行 `--version`、`--help`。
+1. 检查系统、CPU 和安装位置，生成只读计划。
+2. 预编译安装直接使用包内程序。源码安装检查 Go 及编译依赖，Windows 使用纯 Go，
+   Linux 使用 FUSE3 头文件和 `-tags=fuse3`，macOS 使用 macFUSE 头文件。
+3. 在临时目录准备主程序和管理工具，验证管理工具的帮助输出和主程序的版本、帮助信息。
    编译/验证失败只删除本次临时文件，已安装程序、PATH 和配置保持原样。
 4. 更新前重新检查运行实例。只处理程序路径及实例身份可验证的本次安装；有实例正在运行时，
    列出角色并提示先停止后重试。本阶段安装器不调用现有可能强杀进程的 `service.Stop`，
@@ -195,11 +188,11 @@ Peerfold 安装
 
 安装过程不生成新证书、不重新登记、不启用自启动、不顺带启动角色；原有配置及凭据保留。
 更新旧版本时也不迁移配置布局。当前统一 CLI 包含 FUSE，因此仅运行 server/client 的用户
-在 Linux 源码构建阶段仍需 FUSE 编译依赖；按角色免驱动构建属于另一项工作。
+从源码构建时需要 Linux 或 macOS 对应的 FUSE 编译依赖。安装预编译包时可跳过这些检查。
 
 ### 文件布局与所有权
 
-| 项目 | Windows | Linux | macOS（预留） |
+| 项目 | Windows | Linux | macOS |
 |---|---|---|---|
 | 主程序 | `%LOCALAPPDATA%\Programs\Peerfold\peerfold.exe` | `~/.local/bin/peerfold` | `~/.local/bin/peerfold` |
 | 管理工具 | 同目录 `peerfold-manage.exe` | `~/.local/lib/peerfold/peerfold-manage` | `~/.local/lib/peerfold/peerfold-manage` |
@@ -211,8 +204,8 @@ Peerfold 安装
 “清缓存”第一版只涵盖管理工具自身有记录的暂存文件，不捏造可清理的业务缓存。
 
 安装记录包含：格式版本、安装 ID、系统/CPU、主程序构建信息、主程序/管理工具/辅助入口的路径与摘要，
-以及实际添加成功的 PATH 登记；角色配置位置按现有 CLI 布局发现。`peerfold --version` 目前只输出
-`v1`，因此更新识别同时记录 Go 构建信息和源码修订状态，不仅比较这个显示字符串。
+以及实际添加成功的 PATH 登记；角色配置位置按现有 CLI 布局发现。`peerfold --version` 源码构建默认输出
+`v1`，发布包使用版本标签，因此更新识别同时记录 Go 构建信息和源码修订状态，不仅比较这个显示字符串。
 记录中不保存登录码、token 或证书私钥，日志不打印这些内容。
 
 记录是变更依据，不是任意删除授权。每次执行都重新检查路径属于预期用户目录、记录格式受支持、
@@ -293,7 +286,8 @@ internal/installer/
   maintenance.go           日志清理、配置重置及卸载
   platform_windows.go      PATH、文件占用及程序身份
   platform.go              PATH 片段校验、自启动命令归属
-  platform_unix.go          Unix 锁、Linux 进程/XDG 自启动和 shell PATH
+  platform_unix.go          Unix 锁、shell PATH 和自启动项移除
+  platform_darwin.go        macOS 进程检查和 LaunchAgent 归属检查
 tests/installer/           路径、计划、事务、系统适配测试
 tests/manage/              菜单、参数、输出和退出码测试
 ```
@@ -315,13 +309,13 @@ setup 包装 `install`，cleanup 无参数包装 `maintain`；cleanup 的首参�
 
 `tests/installer/` 覆盖安装/更新/卸载、失败回退、中断恢复、作用域、分享目录、未知文件、
 PATH 所有权和部分失败、锁、硬链接/符号链接保护；`tests/manage/` 覆盖菜单退出、EOF、参数与只读计划。
-Windows 原生集成测试需要 WinFsp，使用真实 Go 构建、临时用户目录和替代的 PATH 接口；
+Windows 原生集成测试使用真实 Go 构建、临时用户目录和替代的 PATH 接口；
 实际运行含空格/中文路径的入口、无 Go 维护及卸载，并验证退出码，不写开发者的用户 PATH。
 Windows junction 保护另有独立测试。
 
 Linux 核心测试和 shell 包装测试可在 WSL 执行；包装测试隔离 PATH，以工具替身验证缺少 Go、
 原样转发参数、退出码和优先调用已安装管理工具。WSL 没有 FUSE 构建依赖，因此这些检查
-不代表完整 Linux 源码安装或真实挂载已验收。macOS 仅预留路径和可编译接口，完整安装仍明确拒绝。
+不代表完整 Linux 源码安装或真实挂载已验收。macOS 使用临时用户目录验证预编译包的安装、更新和卸载。
 
 用户安装目录必须位于实际用户 home 内，拒绝其中的 symlink/junction；当前也拒绝 home 外的
 `LOCALAPPDATA`/`XDG_STATE_HOME` 重定向。进程扫描以预定路径和常见可执行文件名为范围，

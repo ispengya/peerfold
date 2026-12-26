@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -44,9 +45,13 @@ func replaceFile(from, to string) error {
 	return windows.MoveFileEx(a, b, windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH)
 }
 func winfspAvailable() bool {
+	dll := "winfsp-x64.dll"
+	if runtime.GOARCH == "arm64" {
+		dll = "winfsp-a64.dll"
+	}
 	for _, base := range []string{os.Getenv("ProgramFiles(x86)"), os.Getenv("ProgramFiles")} {
 		if base != "" {
-			if _, e := os.Stat(filepath.Join(base, "WinFsp", "bin", "winfsp-x64.dll")); e == nil {
+			if _, e := os.Stat(filepath.Join(base, "WinFsp", "bin", dll)); e == nil {
 				return true
 			}
 		}

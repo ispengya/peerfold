@@ -59,6 +59,9 @@ func (r *Runner) Run(ctx context.Context) error {
 	if cleanup != nil {
 		defer cleanup()
 	}
+	if err := CheckDriver(); err != nil {
+		return err
+	}
 	ready := make(chan struct{})
 	host, m := newHost(r.Caller, r.Opts, func() { close(ready) })
 	return r.runDriver(ctx, host, m, ready)

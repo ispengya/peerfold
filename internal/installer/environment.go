@@ -34,16 +34,19 @@ func Current(source string) (*Engine, error) {
 func (e *Engine) Doctor(ctx context.Context, build bool) []string {
 	e.defaults()
 	var issues []string
-	if e.GOOS == "darwin" {
-		issues = append(issues, "macOS 完整运行支持尚未完成；暂不安装。")
+	if issue := platformSupported(e.GOOS, e.GOARCH); issue != "" {
+		issues = append(issues, issue)
 	}
-	if (e.GOOS != "linux" && e.GOOS != "windows") || (e.GOARCH != "amd64" && !(e.GOOS == "linux" && e.GOARCH == "arm64")) {
-		issues = append(issues, "当前系统/CPU 暂无安装支持。")
+	// Only a runtime diagnostic checks optional mount dependencies.
+	if !build && e.GOOS == "darwin" {
+		if _, err := os.Stat("/usr/local/lib/libfuse.2.dylib"); err != nil {
+			issues = append(issues, "挂载需要 macFUSE（https://macfuse.github.io/）；仅共享文件或运行服务端可跳过。")
+		}
 	}
-	if e.GOOS == "windows" && !winfspAvailable() {
+	if !build && e.GOOS == "windows" && !winfspAvailable() {
 		issues = append(issues, "未检测到 WinFsp 运行时。请从 https://winfsp.dev/ 安装后重试。")
 	}
-	if e.GOOS == "linux" {
+	if !build && e.GOOS == "linux" {
 		if _, err := exec.LookPath("fusermount3"); err != nil {
 			issues = append(issues, "未找到 fusermount3；请安装 fuse3 运行时。")
 		}
@@ -56,7 +59,7 @@ func (e *Engine) Doctor(ctx context.Context, build bool) []string {
 	} else if err = e.checkFiles(m); err != nil {
 		issues = append(issues, err.Error())
 	}
-	if !build {
+	if !build || e.Precompiled {
 		return issues
 	}
 	b, err := os.ReadFile(filepath.Join(e.Source, "go.mod"))
@@ -73,15 +76,29 @@ func (e *Engine) Doctor(ctx context.Context, build bool) []string {
 	if out, err := c.CombinedOutput(); err != nil {
 		issues = append(issues, fmt.Sprintf("Go 工具链不可用：%s", strings.TrimSpace(string(out))))
 	}
+	if e.GOOS == "darwin" {
+		if err := exec.CommandContext(ctx, "xcrun", "--find", "clang").Run(); err != nil {
+			issues = append(issues, "缺少 Xcode 命令行工具，请执行 xcode-select --install")
+		}
+	}
 	if e.GOOS == "linux" {
 		if _, err := exec.LookPath("cc"); err != nil {
 			if _, err = exec.LookPath("gcc"); err != nil {
 				issues = append(issues, "缺少 C 编译器。Debian/Ubuntu: sudo apt install gcc libfuse3-dev fuse3；Fedora: sudo dnf install gcc fuse3-devel fuse3")
 			}
 		}
-		probe := exec.CommandContext(ctx, "sh", "-c", "printf '#include <fuse.h>\\n' | ${CC:-cc} -E -x c -I/usr/include/fuse3 - >/dev/null")
+	}
+	if e.GOOS == "linux" || e.GOOS == "darwin" {
+		includes := "-DFUSE_USE_VERSION=39 -I/usr/include/fuse3"
+		hint := "未检测到 FUSE3 头文件；安装 libfuse3-dev（Debian/Ubuntu）或 fuse3-devel（Fedora）。"
+		if e.GOOS == "darwin" {
+			includes = "-DFUSE_USE_VERSION=28 -I/usr/local/include/fuse -I/usr/local/include/osxfuse/fuse"
+			hint = "源码构建需要 macFUSE 头文件，请安装 macFUSE 或使用预编译包。"
+		}
+		probe := exec.CommandContext(ctx, "sh", "-c", "${CC:-cc} ${CGO_CFLAGS:-} -D_FILE_OFFSET_BITS=64 -E -x c "+includes+" -")
+		probe.Stdin = strings.NewReader("#include <fuse.h>\n")
 		if err := probe.Run(); err != nil {
-			issues = append(issues, "未检测到 FUSE3 头文件；安装 libfuse3-dev（Debian/Ubuntu）或 fuse3-devel（Fedora）。")
+			issues = append(issues, hint)
 		}
 	}
 	return issues

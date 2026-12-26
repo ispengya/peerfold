@@ -1,0 +1,103 @@
+name: Release packages
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: darwin-arm64, runner: macos-15}
+          - {target: darwin-amd64, runner: macos-15}
+          - {target: linux-amd64, runner: ubuntu-22.04}
+          - {target: linux-arm64, runner: ubuntu-24.04-arm}
+          - {target: windows-amd64, runner: windows-latest}
+          - {target: windows-arm64, runner: windows-latest}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install Linux headers
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfuse3-dev
+      - name: Extract macFUSE headers without installing a driver
+        if: runner.os == 'macOS'
+        run: |
+          brew fetch --cask macfuse
+          disk="$RUNNER_TEMP/macfuse"
+          hdiutil attach -readonly -nobrowse -mountpoint "$disk" "$(brew --cache --cask macfuse)"
+          trap 'hdiutil detach "$disk"' EXIT
+          pkgutil --expand-full "$disk/Install macFUSE.pkg" "$RUNNER_TEMP/pkg"
+          headers="$RUNNER_TEMP/pkg/Core.pkg/Payload/usr/local/include/fuse"
+          test -f "$headers/fuse.h"
+          echo "CGO_CFLAGS=-I$headers" >> "$GITHUB_ENV"
+      - name: Build archive
+        env:
+          VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'dev' }}
+        run: python packaging/build.py ${{ matrix.target }} --version "$VERSION"
+        shell: bash
+      - name: Check Unix archive without mounting
+        if: runner.os != 'Windows' && matrix.target != 'darwin-amd64'
+        run: |
+          tar -xzf .artifacts/release/peerfold-*.tar.gz -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/peerfold-${{ matrix.target }}"
+          # Exercise the real installer with an isolated profile and no Go.
+          export HOME="$(mktemp -d "$(cd "$RUNNER_TEMP" && pwd -P)/home.XXXXXX")"
+          export SHELL=/bin/sh PATH=/usr/bin:/bin
+          unset XDG_STATE_HOME
+          sh ./install.sh --yes
+          sh ./install.sh --yes
+          "$HOME/.local/bin/peerfold" --version
+          "$HOME/.local/lib/peerfold/peerfold-manage" uninstall --yes
+          test ! -e "$HOME/.local/bin/peerfold"
+          ./peerfold --version
+          ./peerfold --help
+          if ./peerfold mount --server 127.0.0.1:1 2>err; then exit 1; fi
+          grep '^mount: ' err
+          if grep 'panic:' err; then exit 1; fi
+      - name: Check Windows archive
+        if: matrix.target == 'windows-amd64'
+        run: |
+          Expand-Archive .artifacts/release/peerfold-windows-amd64.zip -DestinationPath $env:RUNNER_TEMP
+          & "$env:RUNNER_TEMP/peerfold-windows-amd64/peerfold.exe" --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "$env:RUNNER_TEMP/peerfold-windows-amd64/install.bat" --dry-run --no-pause
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: .artifacts/release/peerfold-*
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+          path: packages
+      - name: Create release with checksums
+        working-directory: packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          sha256sum peerfold-* > SHA256SUMS
+          gh release create "$TAG" --verify-tag --generate-notes peerfold-* SHA256SUMS

@@ -1,6 +1,7 @@
 package installer
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -48,5 +49,36 @@ func TestUnsupportedManifestCannotAuthorizeDeletion(t *testing.T) {
 	os.WriteFile(e.Layout.Manifest, []byte(`{"schema":999,"files":[]}`), 0o600)
 	if _, err := e.Plan("uninstall", Options{}); err == nil {
 		t.Fatal("accepted unknown manifest version")
+	}
+}
+
+func TestPackageInstallRequiresNeitherCompilerNorMountRuntime(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	for _, platform := range []string{"darwin", "linux", "windows"} {
+		for _, arch := range []string{"amd64", "arm64"} {
+			e := testEngine(t)
+			e.GOOS, e.GOARCH, e.Precompiled = platform, arch, true
+			if issues := e.Doctor(t.Context(), true); len(issues) > 0 {
+				t.Errorf("%s/%s: %v", platform, arch, issues)
+			}
+		}
+	}
+}
+
+func TestBundleRejectsInvalidBinaryBeforeReplacement(t *testing.T) {
+	e := testEngine(t)
+	e.Precompiled = true
+	if err := os.WriteFile(filepath.Join(e.Source, "peerfold"), []byte("invalid"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := e.Plan("install", Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = e.Install(t.Context(), plan, io.Discard); err == nil {
+		t.Fatal("accepted invalid binary")
+	}
+	if _, err := os.Lstat(e.Layout.Bin); !os.IsNotExist(err) {
+		t.Fatalf("installer changed binary: %v", err)
 	}
 }

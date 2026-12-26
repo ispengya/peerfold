@@ -31,9 +31,12 @@ func TestWatcherOverflowReconcilesMissedCreatesAndDeletes(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "new.txt"), []byte("new"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// The backend owns and closes Errors asynchronously. Inject the overflow
+	// through a test-owned channel so the send cannot race with its close.
+	inner.Errors = make(chan error, 1)
+	inner.Errors <- fsnotify.ErrEventOverflow
 	w.start()
 	defer w.Close()
-	inner.Errors <- fsnotify.ErrEventOverflow
 	want := map[string]node.Kind{"S/new.txt": node.KindFile, "S/gone.txt": node.KindDeleted}
 	timer := time.NewTimer(2 * time.Second)
 	defer timer.Stop()

@@ -16,8 +16,8 @@ import (
 func main() { os.Exit(run(context.Background(), os.Args[1:], os.Stdin, os.Stdout, os.Stderr)) }
 
 type arguments struct {
-	action, source, component       string
-	yes, dry, purge, pause, noPause bool
+	action, source, bundle, component string
+	yes, dry, purge, pause, noPause   bool
 }
 
 func parse(args []string, errout io.Writer) (arguments, error) {
@@ -32,6 +32,7 @@ func parse(args []string, errout io.Writer) (arguments, error) {
 	}
 	fs := flag.NewFlagSet("peerfold-manage", flag.ContinueOnError)
 	fs.SetOutput(errout)
+	fs.StringVar(&a.bundle, "bundle", "", "解压后的预编译包目录")
 	fs.StringVar(&a.source, "source", "", "完整源码目录（setup 自动传入）")
 	fs.StringVar(&a.component, "component", "", "server、client:<name>、mount 或 all")
 	fs.BoolVar(&a.yes, "yes", false, "确认已明确作用域的操作")
@@ -53,6 +54,12 @@ func parse(args []string, errout io.Writer) (arguments, error) {
 	case "install", "maintain", "clean", "reset", "uninstall", "doctor":
 	default:
 		return a, fmt.Errorf("未知操作：%s", a.action)
+	}
+	if a.bundle != "" {
+		if a.source != "" || a.action != "install" {
+			return a, fmt.Errorf("--bundle 只用于预编译安装，不能同时使用 --source")
+		}
+		a.source = a.bundle
 	}
 	if a.action == "install" && a.source == "" {
 		return a, fmt.Errorf("安装需要 --source；请运行 setup 脚本")
@@ -84,6 +91,7 @@ func run(ctx context.Context, args []string, in io.Reader, out, errout io.Writer
 		fmt.Fprintln(errout, err)
 		return 3
 	}
+	e.Precompiled = a.bundle != ""
 	if a.action == "maintain" {
 		if a.yes {
 			fmt.Fprintln(errout, "自动化请明确指定 clean/reset/uninstall/doctor，不默认执行维护菜单。")

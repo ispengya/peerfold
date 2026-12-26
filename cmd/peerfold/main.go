@@ -6,6 +6,8 @@ import (
 	"os"
 )
 
+var version = "v1"
+
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
@@ -35,7 +37,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		usage(stdout)
 		return 0
 	case "--version", "-v", "version":
-		fmt.Fprintln(stdout, "peerfold v1")
+		fmt.Fprintln(stdout, "peerfold", version)
 		return 0
 	}
 
