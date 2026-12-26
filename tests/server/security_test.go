@@ -108,6 +108,14 @@ func TestServerDropsEventsWithInvalidPaths(t *testing.T) {
 	vraw, _ := hello(t, addr, "viewer", proto.RoleViewer, false)
 	defer vraw.Close()
 	vconn := proto.NewConn(vraw)
+	// A normal request is processed after watcher registration. Wait for its
+	// reply before another connection can broadcast the supplier's join event.
+	if err := vconn.Send(proto.Envelope{ID: 2, Kind: proto.KindList, Body: json.RawMessage(`{"client":"missing","path":""}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := vconn.Recv(); err != nil {
+		t.Fatal(err)
+	}
 
 	eraw, _ := hello(t, addr, "evil", proto.RoleClient, false)
 	defer eraw.Close()

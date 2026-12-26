@@ -37,7 +37,9 @@ func fsFixture(t *testing.T) (*client.FS, string) {
 	if err != nil {
 		t.Fatalf("NewShares: %v", err)
 	}
-	return client.NewFS(sh), "Documents"
+	files := client.NewFS(sh)
+	t.Cleanup(func() { _ = files.Close() })
+	return files, "Documents"
 }
 
 // wantRange is the fixture's expected bytes: byte i of known.bin is i%256.

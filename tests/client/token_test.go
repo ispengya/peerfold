@@ -85,6 +85,7 @@ func TestFSOperationsTagTheirErrors(t *testing.T) {
 		t.Fatalf("NewShares: %v", err)
 	}
 	fs := NewFS(sh)
+	t.Cleanup(func() { _ = fs.Close() })
 
 	if err := os.WriteFile(filepath.Join(root, "file.txt"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)

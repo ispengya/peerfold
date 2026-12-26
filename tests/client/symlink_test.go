@@ -163,7 +163,9 @@ func symlinkEscapeFixture(t *testing.T) (*client.FS, string, string, string) {
 	if err != nil {
 		t.Fatalf("NewShares: %v", err)
 	}
-	return client.NewFS(sh), "S", root, outside
+	files := client.NewFS(sh)
+	t.Cleanup(func() { _ = files.Close() })
+	return files, "S", root, outside
 }
 
 // A symlink that is the last component is followed by a read, so the file it

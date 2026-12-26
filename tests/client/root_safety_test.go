@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -38,6 +39,10 @@ func TestRootReplacementIsNotAuthorizedByTheSavedPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.Rename(root, root+"-selected"); err != nil {
+		if runtime.GOOS == "windows" && errors.Is(err, os.ErrPermission) {
+			t.Log("Windows prevents replacing the pinned root")
+			return
+		}
 		t.Fatal(err)
 	}
 	if err := os.Symlink(outside, root); err != nil {
@@ -100,6 +105,9 @@ func TestStreamedWritePinsItsParentForPublishAndCleanup(t *testing.T) {
 					t.Fatal("missing upload temporary file")
 				}
 				if err := os.Rename(dir, filepath.Join(root, "held")); err != nil {
+					if runtime.GOOS == "windows" && errors.Is(err, os.ErrPermission) {
+						t.Skip("Windows prevents replacing the pinned parent")
+					}
 					t.Fatal(err)
 				}
 				if err := os.Symlink(outside, dir); err != nil {
@@ -158,6 +166,9 @@ func TestFailedCreateDoesNotDeleteThroughAReplacedParent(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := os.Rename(dir, filepath.Join(root, "held")); err != nil {
+			if runtime.GOOS == "windows" && errors.Is(err, os.ErrPermission) {
+				t.Skip("Windows prevents replacing the pinned parent")
+			}
 			t.Fatal(err)
 		}
 		if err := os.Symlink(outside, dir); err != nil {

@@ -34,7 +34,9 @@ func fsWriteFixture(t *testing.T) (*client.FS, string, string) {
 	if err != nil {
 		t.Fatalf("NewShares: %v", err)
 	}
-	return client.NewFS(sh), "Documents", root
+	files := client.NewFS(sh)
+	t.Cleanup(func() { _ = files.Close() })
+	return files, "Documents", root
 }
 
 // readFile fails the test if the file cannot be read, so an assertion about
@@ -343,6 +345,7 @@ func TestFSLocalPathRefusesTheEmptyPath(t *testing.T) {
 		t.Fatalf("NewShares: %v", err)
 	}
 	es := client.NewFS(empties)
+	t.Cleanup(func() { _ = es.Close() })
 	if err := es.Remove(share+"2", ""); err == nil {
 		t.Errorf("Remove(\"\") on an empty share = nil error, want a refusal: it would delete the share root")
 	}

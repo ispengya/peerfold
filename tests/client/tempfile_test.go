@@ -33,6 +33,7 @@ func TestWriteDoesNotFollowAPredictableTempSymlink(t *testing.T) {
 		t.Fatalf("NewShares: %v", err)
 	}
 	fs := client.NewFS(sh)
+	t.Cleanup(func() { _ = fs.Close() })
 	if _, err := fs.WriteAll("S", "a.txt", strings.NewReader("payload")); err != nil {
 		t.Fatalf("WriteAll: %v", err)
 	}
@@ -60,6 +61,7 @@ func TestConcurrentWritesToTheSameNameDoNotMix(t *testing.T) {
 		t.Fatalf("NewShares: %v", err)
 	}
 	fs := client.NewFS(sh)
+	t.Cleanup(func() { _ = fs.Close() })
 
 	payloads := [][]byte{
 		bytes.Repeat([]byte("A"), 64<<10),
