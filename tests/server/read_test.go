@@ -22,6 +22,14 @@ import (
 // presence of one cannot work.
 func serveReads(t *testing.T, conn *proto.Conn, content []byte, fail string) {
 	t.Helper()
+	// The hello reply can arrive before the supplier's routing link is
+	// attached. An acknowledged batch proves its serve loop is ready.
+	if err := conn.Send(proto.Envelope{ID: 999, Kind: proto.KindTreeBatch, Body: json.RawMessage(`{"nodes":[]}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if env, err := conn.Recv(); err != nil || env.Err != "" {
+		t.Fatalf("supplier readiness: %+v, %v", env, err)
+	}
 	go func() {
 		for {
 			env, err := conn.Recv()
