@@ -10,14 +10,10 @@ package mount
 
 import (
 	"fmt"
-	"io"
 	"sync"
 	"time"
 
 	"github.com/winfsp/cgofuse/fuse"
-
-	"github.com/ispengya/peerfold/internal/node"
-	"github.com/ispengya/peerfold/internal/viewer"
 )
 
 // Lock_t is the byte-lock shape cgofuse uses for its optional Lock callback.
@@ -45,7 +41,8 @@ type Lock_t struct {
 // mount actually serves, plus Getxattr, which refuses for a different reason.
 type cgofuseHost struct {
 	fuse.FileSystemBase
-	m *Mount
+	m       *Mount
+	onReady func()
 	// host is needed by the mount's invalidation hook, which tells the kernel to
 	// forget a cached entry. Without the back reference the hook cannot call
 	// Notify, and a write can create a file that Windows continues to report as
@@ -95,11 +92,9 @@ var _ fuse.FileSystemInterface = (*cgofuseHost)(nil)
 // fact; reporting the modification time for all three is what a filesystem with no
 // atime support reports.
 func intToStat(in *Stat) fuse.Stat_t {
-	// Mtime is SECONDS since the epoch, not nanoseconds. Building it with
-	// time.Unix(0, mtime) would be off by a factor of a billion and date every file
-	// to 1970, which is the kind of mistake a test that only checks the field is
-	// non-zero would not catch -- so the test checks the value.
-	t := fuse.NewTimespec(time.Unix(in.Mtime, 0))
+	// Node and Stat both carry Unix nanoseconds. Only the driver adapter
+	// converts that representation into a platform timespec.
+	t := fuse.NewTimespec(time.Unix(0, in.Mtime))
 	mode := in.Mode
 	if mode&modeTypeMask == modeDir {
 		// The mount's namespace is writable through the owning client; the
@@ -140,9 +135,13 @@ func intToStat(in *Stat) fuse.Stat_t {
 // the host would have to build a second Mount to do either, and that second Mount
 // would not be the one the kernel is talking to.
 func NewHost(caller Caller, opts Options) (*fuse.FileSystemHost, *Mount) {
+	return newHost(caller, opts, nil)
+}
+
+func newHost(caller Caller, opts Options, onReady func()) (*fuse.FileSystemHost, *Mount) {
 	traceCall("NewHost", "enter", "")
 	m := New(caller, opts)
-	h := &cgofuseHost{m: m}
+	h := &cgofuseHost{m: m, onReady: onReady}
 	host := fuse.NewFileSystemHost(h)
 	h.host = host
 
@@ -173,125 +172,9 @@ func NewHost(caller Caller, opts Options) (*fuse.FileSystemHost, *Mount) {
 	// is reported rather than dropped: the core counts the refusals across a whole
 	// refresh and logs one line, because a refused notification means the kernel
 	// goes on serving an attribute the mount knows to be wrong.
-	m.invalidatePath = func(p string) bool {
-		return host.Notify(p, fuse.NOTIFY_CREATE|fuse.NOTIFY_UNLINK)
-	}
+	m.SetHooks(Hooks{InvalidatePath: func(p string) bool { return host.Notify(p, fuse.NOTIFY_CREATE|fuse.NOTIFY_UNLINK) }, GiveUp: func() { host.Unmount() }})
 
 	return host, m
-}
-
-// viewerCaller adapts a *viewer.Viewer to the Caller interface this package is
-// written against.
-//
-// The adaptation is almost entirely mechanical. The one part that is not is
-// Watch: the viewer publishes batches of events as it receives them, and the core
-// wants the event's own explanation of a sequence gap, so the channel is
-// translated rather than reinterpreted.
-type viewerCaller struct {
-	v *viewer.Viewer
-	// pool carries reads and writes over extra viewer connections. It is nil
-	// for a caller built on a single connection, which is what the tests and
-	// the small command-line viewers use.
-	pool *viewer.ConnPool
-
-	// watchOnce makes the translation start exactly once, so a second call to
-	// Watch returns the same channel instead of a second consumer racing the
-	// first for the same batches.
-	watchOnce sync.Once
-	batches   chan Batch
-}
-
-// CloseableCaller is a Caller that owns the connections behind it.
-type CloseableCaller interface {
-	Caller
-	Close() error
-}
-
-// NewViewerCaller wraps a viewer so the mount can be built over a real
-// connection.
-func NewViewerCaller(v *viewer.Viewer) Caller { return &viewerCaller{v: v} }
-
-// NewPooledViewerCaller wraps a viewer and opens up to readers extra
-// connections for reads and writes. The primary stays the only watcher, so one
-// update is not delivered to a connection nobody is listening on.
-func NewPooledViewerCaller(v *viewer.Viewer, readers int) CloseableCaller {
-	return &viewerCaller{v: v, pool: viewer.NewConnPool(v, readers)}
-}
-
-// Close releases the pool and the primary connection. It is safe to call after
-// a reconnect replaced this caller: the mount closes the caller it swapped out.
-func (c *viewerCaller) Close() error {
-	if c.pool != nil {
-		_ = c.pool.Close()
-	}
-	return c.v.Close()
-}
-
-func (c *viewerCaller) List(path string) ([]node.Node, error) {
-	if c.pool != nil {
-		return c.pool.List(toIndexPath(path))
-	}
-	return c.v.List(toIndexPath(path))
-}
-
-func (c *viewerCaller) Read(path string, off int64, n int) ([]byte, error) {
-	if c.pool != nil {
-		return c.pool.Read(toIndexPath(path), off, n)
-	}
-	return c.v.Read(toIndexPath(path), off, n)
-}
-
-func (c *viewerCaller) Put(path string, r io.Reader, durable bool) error {
-	if c.pool != nil {
-		return c.pool.Put(toIndexPath(path), r, durable)
-	}
-	return c.v.PutWithDurability(toIndexPath(path), r, durable)
-}
-
-func (c *viewerCaller) Mkdir(path string) error {
-	if c.pool != nil {
-		return c.pool.Mkdir(toIndexPath(path))
-	}
-	return c.v.Mkdir(toIndexPath(path))
-}
-
-func (c *viewerCaller) Remove(path string) error {
-	if c.pool != nil {
-		return c.pool.Remove(toIndexPath(path))
-	}
-	return c.v.Remove(toIndexPath(path))
-}
-
-func (c *viewerCaller) Rename(oldPath, newPath string) error {
-	if c.pool != nil {
-		return c.pool.Rename(toIndexPath(oldPath), toIndexPath(newPath))
-	}
-	return c.v.Rename(toIndexPath(oldPath), toIndexPath(newPath))
-}
-
-// Watch translates the viewer's event channel into the core's batch channel.
-//
-// viewer's Event and this package's Batch carry the same two things, and they are
-// deliberately separate types: node.Node is the filesystem document, and a
-// sequence number is transport metadata that has no business in it. The
-// translation is therefore a copy of the number and a pass-through of the nodes.
-//
-// The goroutine ends when the viewer's channel closes, which it does when the
-// viewer is closed. Nothing here closes the viewer's channel -- that lifetime
-// belongs to the viewer -- and a channel closed by its owner is what lets a
-// ranging consumer leave rather than sit on a channel nobody will ever send to.
-func (c *viewerCaller) Watch() <-chan Batch {
-	c.watchOnce.Do(func() {
-		events := c.v.Watch()
-		c.batches = make(chan Batch, cap(events))
-		go func() {
-			defer close(c.batches)
-			for e := range events {
-				c.batches <- Batch{Seq: e.Seq, Nodes: e.Nodes}
-			}
-		}()
-	})
-	return c.batches
 }
 
 // Init is the mount coming up, which is when the watch loop starts.
@@ -300,7 +183,10 @@ func (c *viewerCaller) Watch() <-chan Batch {
 // has nothing to watch, and a watch loop started before Mount() would consume the
 // connection's pushed updates into a table no kernel can see.
 func (h *cgofuseHost) Init() {
-	h.m.startWatch()
+	h.m.StartWatch()
+	if h.onReady != nil {
+		h.onReady()
+	}
 }
 
 // Destroy is the mount going away, by unmount or by signal.
@@ -311,26 +197,12 @@ func (h *cgofuseHost) Init() {
 // walking the handles, and then the flush runs while the connection is still
 // usable.
 func (h *cgofuseHost) Destroy() {
-	h.m.stopWatch()
-	h.m.flushAllHandles()
+	h.m.StopWatch()
+	h.m.FlushAll()
 }
 
 func (h *cgofuseHost) Getattr(path string, st *fuse.Stat_t, fh uint64) int {
 	h.trace("Getattr", path, "enter")
-	if h.m.pendingCreate(path) {
-		// A newly created or currently open file is not always in the server's
-		// index yet: Create has only opened the operation handle, while Put
-		// happens later at flush/release. WinFsp asks for attributes immediately
-		// after Create, so answering ENOENT there makes the whole open appear not
-		// to exist even though Create succeeded. The index is authoritative
-		// everywhere else, so this answers the immediate pending window only.
-		var core Stat
-		if code := h.m.pendingStat(path, fh, &core); code == 0 {
-			*st = intToStat(&core)
-			h.trace("Getattr", path, "pending=1")
-			return 0
-		}
-	}
 	var core Stat
 	if code := h.m.Getattr(path, &core, fh); code != 0 {
 		h.trace("Getattr", path, fmt.Sprintf("status=%d", code))
@@ -404,15 +276,6 @@ func (h *cgofuseHost) Open(path string, flags int) (int, uint64) {
 
 func (h *cgofuseHost) Opendir(path string) (int, uint64) {
 	h.trace("Opendir", path, "enter")
-	if h.m.pendingDirectory(path) {
-		// A newly created directory is not in the server's index yet: the wire
-		// learns about it through the client's watcher. WinFsp opens it
-		// immediately after Mkdir, so answering ENOENT there makes the create
-		// appear to fail even though the operation core accepted it.
-		h.trace("Opendir", path, "pending=1")
-		handle, code := h.m.newPendingDirectoryHandle(path)
-		return code, failureHandle(code, handle)
-	}
 	handle, code := h.m.Opendir(path)
 	h.trace("Opendir", path, fmt.Sprintf("status=%d handle=%d", code, failureHandle(code, handle)))
 	return code, failureHandle(code, handle)

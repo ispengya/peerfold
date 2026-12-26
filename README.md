@@ -147,7 +147,7 @@ go build -tags=fuse3 -o peerfold ./cmd/peerfold
 - **端到端加密**：TLS 只保护传输；server 能看到所有文件名和转发的文件内容。
 - **自动化证书轮换**：轮换需要删除证书并重新分发登录码。
 
-如果要在公网或多租户环境使用，请先二次开发上述模块，并配合防火墙、反向代理和访问审计。当前实现只按可信局域网设计，细节和残余风险见 [SECURITY_TODO.md](./SECURITY_TODO.md)。
+如果要在公网或多租户环境使用，请先二次开发上述模块，并配合防火墙、反向代理和访问审计。当前实现只按可信局域网设计。
 
 ## 日常使用
 
@@ -261,6 +261,18 @@ cleanup 脚本会**先停掉正在运行的前台/后台进程**（mount 会正�
 ```
 
 清理后 server 会重新生成证书和登记密钥，登录码随之改变；client/mount 需要重新登记。
+
+## 开发与测试
+
+源码职责与跨平台扩展说明见 [ARCHITECTURE.md](./ARCHITECTURE.md)。
+所有测试统一存放在 `tests/<模块>/`，从仓库根目录执行：
+
+```sh
+go run ./tools/test -count=1 -timeout=120s ./...
+```
+
+Linux 完整测试需要 FUSE3 编译依赖，并附加 `-tags=fuse3`。
+测试入口、筛选方式与外置测试的说明见 [tests/README.md](./tests/README.md)。
 
 ## License
 

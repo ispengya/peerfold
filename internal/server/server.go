@@ -10,7 +10,6 @@ import (
 	"io"
 	"net"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/ispengya/peerfold/internal/identity"
@@ -74,26 +73,9 @@ type Server struct {
 	reg    *Registry
 	router *Router
 
-	mu    sync.Mutex
-	conns map[net.Conn]struct{}
-	// watchers is every live viewer connection, which is what an index update
-	// is pushed to. It is separate from conns because conns is all peers and
-	// this is only the ones that want to be told.
-	watchers map[*proto.Conn]struct{}
-	// watchFails counts each watcher's consecutive send timeouts, so retirement
-	// is based on a streak rather than on a single slow moment. It is keyed
-	// separately from watchers because it has to survive individual failures,
-	// and it is cleared both on a successful send and when a watcher leaves.
-	watchFails map[*proto.Conn]int
-	// watchQueues is the ordered outbound path for each registered watcher.
-	//
-	// Broadcast used to start one goroutine per watcher per update, and those
-	// goroutines could reach the connection in any order: two index updates
-	// reported one after the other could arrive with the second first, leaving
-	// a mount that applied both describing the older state. A queue per
-	// watcher keeps the order the updates were produced in while still letting
-	// broadcast return without waiting for a slow peer.
-	watchQueues map[*proto.Conn]*watchQueue
+	mu     sync.Mutex
+	conns  map[net.Conn]struct{}
+	events *eventHub
 	// viewers is every connected mount, keyed by its connection. A mount is a
 	// viewer that declared a mount point in its hello; plain viewers (ls, cat,
 	// the status query itself) are not recorded, because they are transient
@@ -106,23 +88,6 @@ type Server struct {
 	closing     bool
 	closed      bool
 	wg          sync.WaitGroup
-
-	// broadcastTimeout bounds one push to one watcher. It is a field rather than
-	// the constant so a test can drive the timeout path without waiting five
-	// seconds per attempt; New sets it to DefaultEventBroadcastTimeout.
-	broadcastTimeout time.Duration
-
-	// fanout counts the per-watcher send attempts broadcast has started and not yet
-	// finished, including the bookkeeping each one does on the way out.
-	//
-	// It is not bookkeeping of its own: it is what lets a test observe the outcome of
-	// a broadcast deterministically. broadcast returns as soon as it has spawned the
-	// goroutines -- it must, or one slow watcher would hold up the reporting client
-	// -- so without a join there is nothing to wait on, and a test that polled the
-	// counters would race them rather than wait for them. Done is deferred before the
-	// state change runs and therefore fires after it, so a join fences the whole
-	// attempt rather than just the send.
-	fanout sync.WaitGroup
 
 	// tokensPath is the server's credential file. Empty means authentication is
 	// off, which is the explicit insecure mode. A non-empty path requires TLS:
@@ -166,18 +131,15 @@ func New(listen string) *Server {
 // report it as a startup error; Addr is nil in that case.
 func NewWithOptions(listen string, opt Options) *Server {
 	s := &Server{
-		ix:               &index.Index{},
-		reg:              &Registry{},
-		conns:            make(map[net.Conn]struct{}),
-		watchers:         make(map[*proto.Conn]struct{}),
-		watchFails:       make(map[*proto.Conn]int),
-		watchQueues:      make(map[*proto.Conn]*watchQueue),
-		viewers:          make(map[*proto.Conn]proto.ViewerInfo),
-		clientInfos:      make(map[*proto.Conn]proto.ClientInfo),
-		router:           &Router{clients: make(map[string]*clientLink)},
-		broadcastTimeout: DefaultEventBroadcastTimeout,
-		tokensPath:       opt.TokensPath,
-		enrollSecret:     opt.EnrollSecret,
+		events:       newEventHub(),
+		ix:           &index.Index{},
+		reg:          &Registry{},
+		conns:        make(map[net.Conn]struct{}),
+		viewers:      make(map[*proto.Conn]proto.ViewerInfo),
+		clientInfos:  make(map[*proto.Conn]proto.ClientInfo),
+		router:       &Router{clients: make(map[string]*clientLink)},
+		tokensPath:   opt.TokensPath,
+		enrollSecret: opt.EnrollSecret,
 	}
 	if opt.TokensPath != "" && opt.TLSConfig == nil {
 		s.lnErr = errors.New("server: token authentication requires TLS")
@@ -859,106 +821,6 @@ func fromNodeJSON(in []proto.NodeJSON) []node.Node {
 	return out
 }
 
-// broadcast sends one envelope to every watcher.
-//
-// A watcher that has gone is dropped rather than reported: nothing was asked of
-// it, so its absence is not an error, and it must not stop the update reaching
-// the watchers that are still there.
-//
-// Each target is written to in its own goroutine, and that is not an
-// optimisation — it is what keeps one watcher from stalling the others and from
-// stalling the client that reported the change. SendWithin's bound only starts
-// once it holds the connection's write lock, so a watcher whose socket is
-// already blocked mid-reply (a reply it is not reading: a suspended process, a
-// peer that stopped reading an 8 MB read) parks the sender on that lock. Written
-// serially, as this was, that parking happened in the reporting client's own
-// serving loop: every later change that client reported went unread and never
-// reached the index, and no other watcher was told anything. The identical
-// goroutine also means a genuinely wedged watcher cannot push the rest of the
-// fan-out past its own deadline, because it never shares their turn.
-func (s *Server) broadcast(env proto.Envelope) {
-	type target struct {
-		conn *proto.Conn
-		q    *watchQueue
-	}
-	s.mu.Lock()
-	targets := make([]target, 0, len(s.watchers))
-	for c := range s.watchers {
-		targets = append(targets, target{conn: c, q: s.watchQueues[c]})
-	}
-	s.mu.Unlock()
-
-	logging.Infof("server: broadcast to %d watcher(s)", len(targets))
-
-	for _, t := range targets {
-		if t.q != nil {
-			// The queue preserves the order updates were produced in. A full
-			// queue means this watcher has stopped reading; dropping the batch
-			// is visible to it as a sequence gap, which is exactly the signal
-			// it already knows how to handle.
-			if !t.q.enqueue(env) {
-				// Sample the report: a queue that stays full would otherwise
-				// write one line per update while the watcher is stuck.
-				if n := t.q.dropped.Add(1); n == 1 || n%256 == 0 {
-					logging.Errorf("server: a watcher's outbound queue is full; "+
-						"dropped %d update batch(es) so far (the mount will see a "+
-						"sequence gap)", n)
-				}
-			}
-			continue
-		}
-		// A watcher registered without a queue exists only in tests that place
-		// one directly in the map. Keep the original per-attempt goroutine for
-		// that case so the retirement policy remains directly observable.
-		c := t.conn
-		s.fanout.Add(1)
-		go func(c *proto.Conn) {
-			// The deferred Done runs last, after the state change below has been
-			// applied -- so a caller that joins on the wait group has fenced the
-			// whole attempt and can read the result of it. Returning early on a
-			// successful send is expressed as a flag rather than as a return,
-			// because a return would run the other defers first and let the join
-			// complete before the counter was cleared.
-			defer s.fanout.Done()
-			sent := c.SendWithin(env, s.broadcastTimeout) == nil
-
-			s.mu.Lock()
-			defer s.mu.Unlock()
-			if sent {
-				// A watcher that answered is a watcher that is keeping up, so the
-				// count of consecutive failures goes back to zero. Without this
-				// reset the count would be a total rather than a streak, and a
-				// connection that hiccuped once an hour would be dropped after
-				// three hours of otherwise perfect service.
-				delete(s.watchFails, c)
-				return
-			}
-			// One failure is a scheduling hiccup: the watcher's socket may simply
-			// have been busy for a moment, and a client that is briefly slow is
-			// not a client that has gone away. Removing it on the first failure
-			// -- which this did -- silently and permanently stopped its updates
-			// while leaving the connection serving List and Read, so the watcher
-			// kept being answered from a tree that had stopped changing and had
-			// no way to tell.
-			s.watchFails[c]++
-			if s.watchFails[c] < watchFailThreshold {
-				return
-			}
-			// Three in a row is a pattern rather than a hiccup. The removal is
-			// still not free: the watcher keeps its connection and its List and
-			// Read, so it goes on being served from a tree that will now drift
-			// without bound. Logging it is the minimum -- and peerfold's own
-			// mount layer notices the silence for itself, because the sequence
-			// numbers stop advancing (mount.watchLoop).
-			logging.Errorf("server: dropping watcher after %d consecutive send "+
-				"timeouts; it keeps its connection but will receive no further "+
-				"updates", s.watchFails[c])
-			delete(s.watchFails, c)
-			delete(s.watchers, c)
-		}(c)
-	}
-}
-
 // broadcastOwnerGone tells every watcher that an owner's client tree has been
 // withdrawn.
 //
@@ -1027,111 +889,6 @@ func marshalOwnerPresent(name string) proto.Envelope {
 		return proto.Envelope{}
 	}
 	return proto.Envelope{Kind: proto.KindEvent, Body: body}
-}
-
-// watchQueue is one watcher's ordered outbound path.
-//
-// The queue is bounded so a watcher that stops reading cannot make the server
-// hold updates for it for ever. A full queue drops the update rather than
-// blocking the client that reported the change; the dropped batch leaves a hole
-// in the mount's sequence numbers, and the mount already treats a hole as
-// "cached state is suspect" and refreshes.
-type watchQueue struct {
-	conn *proto.Conn
-	ch   chan proto.Envelope
-	done chan struct{}
-	once sync.Once
-	// dropped counts updates a full queue refused. It is sampled when logging:
-	// a watcher that has stopped reading would otherwise produce one error line
-	// per broadcast, which turns one peer's problem into a log flood.
-	dropped atomic.Int64
-}
-
-func newWatchQueue(c *proto.Conn) *watchQueue {
-	return &watchQueue{
-		conn: c,
-		ch:   make(chan proto.Envelope, 1024),
-		done: make(chan struct{}),
-	}
-}
-
-// enqueue offers one update without waiting. It reports whether the queue took
-// it.
-func (q *watchQueue) enqueue(env proto.Envelope) bool {
-	select {
-	case <-q.done:
-		return false
-	default:
-	}
-	select {
-	case q.ch <- env:
-		return true
-	default:
-		return false
-	}
-}
-
-// stop releases the queue's goroutine. It is idempotent.
-func (q *watchQueue) stop() {
-	q.once.Do(func() { close(q.done) })
-}
-
-// run delivers queued updates in order, keeping the same consecutive-failure
-// retirement policy the fan-out goroutines used.
-func (q *watchQueue) run(s *Server) {
-	for {
-		select {
-		case <-q.done:
-			return
-		case env := <-q.ch:
-			sent := q.conn.SendWithin(env, s.broadcastTimeout) == nil
-
-			s.mu.Lock()
-			if sent {
-				delete(s.watchFails, q.conn)
-				s.mu.Unlock()
-				continue
-			}
-			s.watchFails[q.conn]++
-			retire := s.watchFails[q.conn] >= watchFailThreshold
-			if retire {
-				logging.Errorf("server: dropping watcher after %d consecutive send "+
-					"timeouts; it keeps its connection but will receive no further "+
-					"updates", s.watchFails[q.conn])
-				delete(s.watchFails, q.conn)
-				delete(s.watchers, q.conn)
-				delete(s.watchQueues, q.conn)
-			}
-			s.mu.Unlock()
-			if retire {
-				q.stop()
-				return
-			}
-		}
-	}
-}
-
-// watch starts recording a viewer connection as a watcher, and returns the
-// function that stops.
-//
-// The queue is installed in the same lock hold as the watcher entry, so a
-// broadcast never sees a watcher it cannot enqueue to.
-func (s *Server) watch(c *proto.Conn) (unwatch func()) {
-	q := newWatchQueue(c)
-	s.mu.Lock()
-	s.watchers[c] = struct{}{}
-	s.watchQueues[c] = q
-	s.mu.Unlock()
-	go q.run(s)
-
-	return func() {
-		s.mu.Lock()
-		delete(s.watchers, c)
-		delete(s.watchFails, c)
-		delete(s.watchQueues, c)
-		s.mu.Unlock()
-		q.stop()
-	}
 }
 
 // replyList answers one listing request.

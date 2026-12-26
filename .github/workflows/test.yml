@@ -1,0 +1,41 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Install FUSE3 build dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y gcc libfuse3-dev fuse3
+      - name: Test, vet and build on Linux
+        if: runner.os == 'Linux'
+        env:
+          GOFLAGS: -tags=fuse3
+        run: |
+          go run ./tools/test -race -count=1 -timeout=180s ./...
+          go vet ./...
+          go build ./...
+      - name: Test, vet and build on Windows
+        if: runner.os == 'Windows'
+        env:
+          CGO_ENABLED: 0
+        run: |
+          go run ./tools/test -count=1 -timeout=180s ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go vet ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go build ./...

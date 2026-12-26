@@ -5,11 +5,9 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/ispengya/peerfold/internal/config"
@@ -27,128 +25,6 @@ const statusQueryTimeout = 2 * time.Second
 // is alive and how a process is launched live in proc_windows.go / proc_unix.go.
 
 // pidFilePath returns the PID file for a component ("server" or "client-<name>").
-func pidFilePath(component string) (string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	dir := "peerfold-" + component
-	return filepath.Join(home, dir, component+".pid"), nil
-}
-
-// writePID records the process ID of a running component.
-func writePID(component string, pid int) error {
-	path, err := pidFilePath(component)
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(path, []byte(strconv.Itoa(pid)), 0o644)
-}
-
-// readPID returns the recorded PID and whether it is alive.
-func readPID(component string) (int, bool, error) {
-	path, err := pidFilePath(component)
-	if err != nil {
-		return 0, false, err
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return 0, false, nil
-		}
-		return 0, false, err
-	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-	if err != nil {
-		return 0, false, err
-	}
-	return pid, isProcessAlive(pid), nil
-}
-
-// clearPID removes the PID file.
-func clearPID(component string) error {
-	path, err := pidFilePath(component)
-	if err != nil {
-		return err
-	}
-	return os.Remove(path)
-}
-
-// killProcess terminates a process, first gracefully then forcefully.
-//
-// SIGTERM is deliverable on Unix. Windows has no equivalent: os.Process.Signal
-// only implements Kill there, so a non-Kill signal fails instead of being
-// delivered. That failure is used as the signal that there is no grace to wait
-// for, rather than sleeping out the deadline and then killing anyway.
-//
-// The grace is long enough for a client to finish the request it was serving
-// and wait for the server's goodbye acknowledgement. It is still bounded: a
-// process that ignores the signal is killed rather than allowed to make the
-// stop command hang.
-func killProcess(pid int) error {
-	if !isProcessAlive(pid) {
-		return nil
-	}
-	proc, err := os.FindProcess(pid)
-	if err != nil {
-		return err
-	}
-	// Try graceful first.
-	if err := proc.Signal(syscall.SIGTERM); err != nil {
-		if !isProcessAlive(pid) {
-			return nil
-		}
-		return proc.Kill()
-	}
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		if !isProcessAlive(pid) {
-			return nil
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	// Force kill
-	return proc.Kill()
-}
-
-// ── Background process launch ──────────────────────────────
-
-// launchBackground starts this executable in the background and returns its PID.
-func launchBackground(args []string) (int, error) {
-	exe, err := os.Executable()
-	if err != nil {
-		return 0, err
-	}
-	cmd := exec.Command(exe, args...)
-	cmd.SysProcAttr = backgroundSysProcAttr()
-	// Redirect output to log file
-	component := "peerfold"
-	if len(args) > 0 {
-		component = args[0]
-	}
-	home, err := os.UserHomeDir()
-	if err == nil {
-		logDir := filepath.Join(home, "peerfold-"+component)
-		os.MkdirAll(logDir, 0o700)
-		logFile := filepath.Join(logDir, component+".log")
-		if f, err := os.OpenFile(logFile, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
-			// The server prints its login code to stdout, which lands in this
-			// file, so the log is a credential-bearing artifact.
-			_ = f.Chmod(0o600)
-			cmd.Stdout = f
-			cmd.Stderr = f
-			defer f.Close()
-		}
-	}
-	if err := cmd.Start(); err != nil {
-		return 0, err
-	}
-	return cmd.Process.Pid, nil
-}
-
 // ── Interactive prompts ────────────────────────────────────
 //
 // The prompts share one *bufio.Reader for the whole interactive session. A

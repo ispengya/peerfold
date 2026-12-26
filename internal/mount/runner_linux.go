@@ -3,6 +3,7 @@
 package mount
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 )
@@ -39,16 +40,16 @@ func DefaultMountPoint() (string, error) {
 // no benefit, since the next mount would just make it again.
 func prepareMountPoint(path string) (cleanup func(), err error) {
 	if err := os.MkdirAll(path, 0o755); err != nil {
-		return nil, errStr("mount: could not create the mount point " + path +
+		return nil, errors.New("mount: could not create the mount point " + path +
 			": " + err.Error())
 	}
 	entries, err := os.ReadDir(path)
 	if err != nil {
-		return nil, errStr("mount: could not read the mount point " + path +
+		return nil, errors.New("mount: could not read the mount point " + path +
 			": " + err.Error())
 	}
 	if len(entries) != 0 {
-		return nil, errStr("mount: " + path + " exists and is not empty; " +
+		return nil, errors.New("mount: " + path + " exists and is not empty; " +
 			"mounting here would hide its contents without warning")
 	}
 	return nil, nil

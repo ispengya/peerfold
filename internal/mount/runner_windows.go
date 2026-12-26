@@ -3,6 +3,7 @@
 package mount
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 )
@@ -68,7 +69,7 @@ func prepareMountPoint(path string) (cleanup func(), err error) {
 			// The normal case: WinFsp will create it.
 			return nil, nil
 		}
-		return nil, errStr("mount: " + path + " cannot be used as a mount point: " +
+		return nil, errors.New("mount: " + path + " cannot be used as a mount point: " +
 			statErr.Error())
 	}
 
@@ -76,23 +77,23 @@ func prepareMountPoint(path string) (cleanup func(), err error) {
 	// removed, whatever WinFsp would make of it; only a directory can be the empty
 	// leftover this function exists to clear.
 	if !info.IsDir() {
-		return nil, errStr("mount: " + path + " is not a directory, so it cannot " +
+		return nil, errors.New("mount: " + path + " is not a directory, so it cannot " +
 			"be a mount point")
 	}
 
 	entries, readErr := os.ReadDir(path)
 	if readErr != nil {
-		return nil, errStr("mount: could not read " + path + ": " + readErr.Error())
+		return nil, errors.New("mount: could not read " + path + ": " + readErr.Error())
 	}
 	if len(entries) != 0 {
-		return nil, errStr("mount: " + path + " exists and is not empty; " +
+		return nil, errors.New("mount: " + path + " exists and is not empty; " +
 			"it is either a stale mount point or a real directory, and neither " +
 			"should be removed automatically")
 	}
 
 	// Empty. WinFsp needs it gone, so remove it and let WinFsp do the creating.
 	if removeErr := os.Remove(path); removeErr != nil {
-		return nil, errStr("mount: " + path + " is an empty directory that " +
+		return nil, errors.New("mount: " + path + " is an empty directory that " +
 			"could not be removed, and WinFsp needs it to be absent: " +
 			removeErr.Error())
 	}

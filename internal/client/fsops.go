@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/ispengya/peerfold/internal/errtoken"
 	"github.com/ispengya/peerfold/internal/node"
@@ -17,7 +18,10 @@ import (
 // client. It holds the share map, so every path it is asked about is resolved
 // through a declared share rather than taken at face value.
 type FS struct {
-	shares Shares
+	// File bodies are prepared independently; only publication is serialized.
+	// Windows cannot reliably replace one name with simultaneous renames.
+	publishMu sync.Mutex
+	shares    Shares
 	// realRoots is each share root with symbolic links resolved, computed once
 	// when the FS is built. Roots are guaranteed to exist and not to be links
 	// themselves, but their parents may be, and every containment check has to
@@ -398,7 +402,10 @@ func (f *FS) replaceAtomically(share, rel string, sink func(io.Writer) error, ve
 		_ = os.Remove(tmp)
 		return fmt.Errorf("client: closing %q: %w", rel, err)
 	}
-	if err := os.Rename(tmp, full); err != nil {
+	f.publishMu.Lock()
+	err = os.Rename(tmp, full)
+	f.publishMu.Unlock()
+	if err != nil {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("client: replacing %q: %w", rel, err)
 	}

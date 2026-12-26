@@ -197,31 +197,12 @@ func cmdClient(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
-	if err := c.UploadTree(); err != nil {
-		fmt.Fprintf(stderr, "%v\n", err)
+	watcher, err := c.StartSync()
+	if err != nil {
+		fmt.Fprintf(stderr, "client: start directory synchronization: %v\n", err)
 		return 1
 	}
-
-	// The upload is a snapshot: it says what the shares hold at this instant.
-	// Without a watcher the tree then never changes again, which is the whole
-	// feature — a client that does not watch is a client that lied about what is
-	// on its disk the moment anything moved. So this is started here, after the
-	// snapshot, for the same reason the scanner runs before the watcher: the
-	// events from here on describe what changed *since* the scan.
-	//
-	// A watcher that fails to start is reported and stepped over rather than
-	// fatal. The snapshot is still indexed and still readable; what is lost is
-	// liveness, and a client that connects read-only is more useful than one that
-	// refuses to connect. Closing it before the client keeps the order the other
-	// way round: the watcher writes on this connection, so it must stop first.
-	watcher, err := c.Watch()
-	if err != nil {
-		fmt.Fprintf(stderr, "client: watching for changes: %v\n", err)
-		fmt.Fprintln(stderr, "client: the tree is indexed but will not follow changes on disk")
-		watcher = nil
-	} else {
-		defer watcher.Close()
-	}
+	defer watcher.Close()
 
 	role := "client"
 	if c.Aggregate() {

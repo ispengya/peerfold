@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/ispengya/peerfold/internal/config"
 	"github.com/ispengya/peerfold/internal/mount"
@@ -116,10 +118,8 @@ func cmdMount(args []string, stdout, stderr io.Writer) int {
 // runMount parses the command line, dials the server and runs the mount until
 // the filesystem goes away.
 //
-// The context is context.Background because this command does not stop on a
-// context: SIGINT is handled inside mount.Runner, which flushes before
-// unmounting. A second signal path here would be a second place to get that
-// order wrong.
+// Signals are translated into context cancellation here. Runner owns the
+// flush/unmount order, and can also be stopped by non-CLI hosts the same way.
 func runMount(args []string, stdout, stderr io.Writer) int {
 	opts, server, mountPoint, cfgPath, err := mountOptionsFrom(args)
 	if errors.Is(err, flag.ErrHelp) {
@@ -217,8 +217,8 @@ func runMount(args []string, stdout, stderr io.Writer) int {
 	// returns an error and never a nil viewer with a nil error: the mount would
 	// install that nil caller and every later operation would panic somewhere far
 	// from the cause.
-	reconnect := func() (mount.Caller, error) {
-		fresh, err := viewer.DialMountWithConfig(server, mountName, mountPoint, dialCfg)
+	reconnect := func(ctx context.Context) (mount.Caller, error) {
+		fresh, err := viewer.DialMountContext(ctx, server, mountName, mountPoint, dialCfg)
 		if err != nil {
 			return nil, err
 		}
@@ -226,14 +226,16 @@ func runMount(args []string, stdout, stderr io.Writer) int {
 	}
 
 	r := &mount.Runner{
-		Mount:     mountPoint,
-		Caller:    caller,
-		Opts:      opts,
-		Reconnect: reconnect,
+		Mount:            mountPoint,
+		Caller:           caller,
+		Opts:             opts,
+		ReconnectContext: reconnect,
 	}
 
 	fmt.Fprintf(stdout, "mounted; press Ctrl-C to unmount\n")
-	if err := r.Run(context.Background()); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := r.Run(ctx); err != nil {
 		fmt.Fprintf(stderr, "mount: %v\n", err)
 		return 1
 	}

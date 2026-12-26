@@ -1,0 +1,52 @@
+package client
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/fsnotify/fsnotify"
+	"github.com/ispengya/peerfold/internal/node"
+)
+
+func TestWatcherOverflowReconcilesMissedCreatesAndDeletes(t *testing.T) {
+	root := t.TempDir()
+	sh, err := NewShares([]string{"S=" + root}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inner, err := fsnotify.NewWatcher()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(chan []node.Node, 16)
+	// There are no kernel watches yet, so these changes cannot be repaired by
+	// ordinary events. The overflow path must compare the real disk to known.
+	w := &watch{sh: sh, fsw: inner, done: make(chan struct{}), exited: make(chan struct{}),
+		pending: map[string]node.Node{}, known: map[string]node.Node{
+			"S":          {Path: "S", Kind: node.KindDir},
+			"S/gone.txt": {Path: "S/gone.txt", Kind: node.KindFile},
+		}, roots: []watchRoot{{name: "S", root: root}}, emit: func(nodes []node.Node) error { got <- nodes; return nil }}
+	if err := os.WriteFile(filepath.Join(root, "new.txt"), []byte("new"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	w.start()
+	defer w.Close()
+	inner.Errors <- fsnotify.ErrEventOverflow
+	want := map[string]node.Kind{"S/new.txt": node.KindFile, "S/gone.txt": node.KindDeleted}
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
+	for len(want) > 0 {
+		select {
+		case nodes := <-got:
+			for _, n := range nodes {
+				if kind, ok := want[n.Path]; ok && n.Kind == kind {
+					delete(want, n.Path)
+				}
+			}
+		case <-timer.C:
+			t.Fatalf("overflow left stale entries: %v", want)
+		}
+	}
+}

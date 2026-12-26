@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/fsnotify/fsnotify"
-
 	"github.com/ispengya/peerfold/internal/logging"
 	"github.com/ispengya/peerfold/internal/node"
 	"github.com/ispengya/peerfold/internal/proto"
@@ -28,34 +27,41 @@ import (
 // the upload answers "what is there now" once, and this answers "what just
 // changed" from then on.
 //
-// The returned Closer stops the watching. Closing the client also stops it. A
-// change that could not be sent is dropped rather than retried: the connection
-// is either up, in which case the next change gets through, or down, in which
-// case nothing will.
-func (c *Client) Watch() (io.Closer, error) {
-	// seq numbers the batches this client sends. It advances on every attempted
-	// send rather than every successful one, so a batch that fails to send leaves
-	// a hole: the next batch carries the number after the gap. Nothing below
-	// retries or reports a failed push -- a change that could not be sent is
-	// dropped by design -- so the hole is the only trace it leaves, and without it
-	// the aggregated tree would describe the state before that change with no way
-	// for anyone to know.
+// The caller owns the returned Closer and must stop it before closing Client.
+// A failed publication leaves known unchanged so reconciliation can retry it.
+func (c *Client) Watch() (io.Closer, error) { return Watch(c.shares, c.eventPublisher()) }
+
+func (c *Client) eventPublisher() func([]node.Node) error {
 	var seq uint64
-	return Watch(c.shares, func(nodes []node.Node) error {
+	return func(nodes []node.Node) error {
+		seq++
 		body, err := json.Marshal(proto.EventBody{Seq: seq, Nodes: toNodeJSON(nodes)})
 		if err != nil {
-			return fmt.Errorf("client: encode event: %w", err)
+			return err
 		}
-		seq++
-		// One line per batch, not per path: a build's batch can carry hundreds
-		// of nodes, and printing every path turns a diagnostic into a flood.
-		logging.Infof("client: push %d node(s) seq=%d", len(nodes), seq-1)
-		// Sent without a waiter, because an index update is not a question and
-		// the server sends nothing back for it. Registering a waiter would leave
-		// one entry in the waiting map for every change, for ever.
 		_, err = c.send(proto.KindEvent, body, false)
 		return err
-	})
+	}
+}
+
+// StartSync registers filesystem watches before uploading the initial tree.
+// A reconciliation repairs changes made during the upload before event delivery
+// starts. The returned watcher owns subsequent recovery and periodic checks.
+func (c *Client) StartSync() (io.Closer, error) {
+	w, err := newWatch(c.shares, c.eventPublisher())
+	if err != nil {
+		return nil, err
+	}
+	if err = c.uploadTree(func(nodes []node.Node) { w.remember(nodes) }); err != nil {
+		w.Close()
+		return nil, err
+	}
+	if err = w.reconcile(); err != nil {
+		w.Close()
+		return nil, err
+	}
+	w.start()
+	return w, nil
 }
 
 // Watch reports changes under every share as they happen, in batches.
@@ -72,6 +78,21 @@ func (c *Client) Watch() (io.Closer, error) {
 // The returned Closer stops the watcher and releases its handles. Closing it
 // twice is safe, and emit is not called after Close returns.
 func Watch(sh Shares, emit func(events []node.Node) error) (io.Closer, error) {
+	w, err := newWatch(sh, emit)
+	if err != nil {
+		return nil, err
+	}
+	snapshot, err := w.snapshot()
+	if err != nil {
+		w.Close()
+		return nil, err
+	}
+	w.known = snapshot
+	w.start()
+	return w, nil
+}
+
+func newWatch(sh Shares, emit func(events []node.Node) error) (*watch, error) {
 	if emit == nil {
 		return nil, errors.New("client: watch needs something to emit to")
 	}
@@ -85,6 +106,8 @@ func Watch(sh Shares, emit func(events []node.Node) error) (io.Closer, error) {
 		emit:    emit,
 		fsw:     inner,
 		done:    make(chan struct{}),
+		exited:  make(chan struct{}),
+		known:   make(map[string]node.Node),
 		pending: map[string]node.Node{},
 		roots:   make([]watchRoot, 0, len(sh.names)),
 	}
@@ -111,7 +134,6 @@ func Watch(sh Shares, emit func(events []node.Node) error) (io.Closer, error) {
 		return len(w.roots[i].root) > len(w.roots[j].root)
 	})
 
-	go w.run()
 	return w, nil
 }
 
@@ -140,9 +162,12 @@ const (
 
 // watch turns filesystem events into node updates.
 type watch struct {
-	sh   Shares
-	emit func([]node.Node) error
-	fsw  *fsnotify.Watcher
+	known   map[string]node.Node
+	exited  chan struct{}
+	started bool
+	sh      Shares
+	emit    func([]node.Node) error
+	fsw     *fsnotify.Watcher
 
 	mu     sync.Mutex
 	closed bool
@@ -168,14 +193,26 @@ type watch struct {
 }
 
 // Close stops the watcher and releases its handles. It is idempotent.
+func (w *watch) start() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.started || w.closed {
+		return
+	}
+	w.started = true
+	go w.run()
+}
+
 func (w *watch) Close() error {
-	w.once.Do(func() {
-		w.mu.Lock()
-		w.closed = true
-		w.mu.Unlock()
-		close(w.done)
-	})
-	return w.fsw.Close()
+	w.once.Do(func() { w.mu.Lock(); w.closed = true; w.mu.Unlock(); close(w.done) })
+	err := w.fsw.Close()
+	w.mu.Lock()
+	started := w.started
+	w.mu.Unlock()
+	if started {
+		<-w.exited
+	}
+	return err
 }
 
 // addTree registers a directory and everything beneath it.
@@ -290,6 +327,9 @@ func (w *watch) addAndEmitTree(dir string) {
 
 // run is the watcher's only reader of the fsnotify channels.
 func (w *watch) run() {
+	defer close(w.exited)
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
 	for {
 		select {
 		case <-w.done:
@@ -303,13 +343,16 @@ func (w *watch) run() {
 			// The coalescing window closed. timerC is nil unless a batch is
 			// open, so a quiet watcher parks on the fsnotify channels alone.
 			w.flush()
+		case <-ticker.C:
+			if err := w.reconcile(); err != nil {
+				logging.Errorf("client: reconcile: %v", err)
+			}
 		case _, ok := <-w.fsw.Errors:
-			// An overflow or a watch that could not be established arrives here.
-			// It is not fatal to the watcher, and there is nothing this code can
-			// do about it: the affected subtree simply stops reporting until
-			// something recreates it. The connection keeps running.
 			if !ok {
 				return
+			}
+			if err := w.reconcile(); err != nil {
+				logging.Errorf("client: recover watcher: %v", err)
 			}
 		}
 	}
@@ -469,17 +512,14 @@ func (w *watch) flush() {
 	w.order = w.order[:0]
 	nodes = dropUnderDeleted(nodes)
 
-	// A failed emit is not retried and is not fatal: the client keeps running,
-	// and the connection is still serving reads and writes. What it is not is
-	// repaired. There is no periodic rescan in v1 — the index is seeded once by
-	// the upload and then only ever moved by these events — so a batch that
-	// fails here leaves the server's tree describing the state before that
-	// change. The same is true of an fsnotify overflow, where the kernel drops
-	// events because the buffer filled. The mount's sequence-gap detection is
-	// what makes a lost send visible instead of silent.
 	if len(nodes) > 0 {
-		_ = w.emit(nodes)
+		if err := w.emit(nodes); err != nil {
+			logging.Errorf("client: publish changes: %v", err)
+		} else {
+			w.remember(nodes)
+		}
 	}
+
 }
 
 // dropUnderDeleted removes nodes whose ancestor is deleted in the same batch.

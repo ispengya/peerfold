@@ -1,0 +1,16 @@
+{
+  "cli": "cmd/peerfold",
+  "client": "internal/client",
+  "config": "internal/config",
+  "e2e": "internal/e2e",
+  "identity": "internal/identity",
+  "index": "internal/index",
+  "mount": "internal/mount",
+  "node": "internal/node",
+  "proto": "internal/proto",
+  "server": "internal/server",
+  "service": "internal/service",
+  "vfs": "internal/vfs",
+  "viewer": "internal/viewer",
+  "testcmd": "tools/test"
+}

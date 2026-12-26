@@ -17,7 +17,14 @@
 // matched that text would be unmaintable and wrong in every non-English locale.
 package errtoken
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+)
+
+// ErrCrossClient is shared by remote clients and filesystem adapters without
+// making the operation core depend on a particular network implementation.
+var ErrCrossClient = errors.New("viewer: rename across clients")
 
 // The tokens. Each is the lowercased name of the errno it stands for, so the
 // mapping back is mechanical, and each ends with the name of the condition
