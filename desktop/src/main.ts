@@ -1,6 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import "./style.css";
 
+const appIconURL = new URL("../src-tauri/icons/icon.png", import.meta.url).href;
+
 type Role = {
   ID: string;
   Kind: string;
@@ -81,6 +83,7 @@ let topologyError = "";
 let topologyRequest = 0;
 let setup: Setup | null = null;
 let editingRole: Role | null = null;
+let editingMount: { role: Role; point: string } | null = null;
 let modalResolve: ((value: boolean) => void) | null = null;
 function node<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -105,7 +108,6 @@ function icon(name: string) {
     check: "m5 12 4 4L19 6",
     refresh: "M20 8a8 8 0 1 0 0 8M20 3v5h-5",
     copy: "M8 8h12v13H8ZM4 16H2V2h12v2",
-    leaf: "M4 20C2 10 7 3 21 3c0 14-7 19-17 17ZM4 20 15 9",
     info: "M12 10v7M12 6h.01M22 12a10 10 0 1 0-20 0 10 10 0 0 0 20 0",
   };
   const holder = node("span", "", "svg");
@@ -114,6 +116,12 @@ function icon(name: string) {
     (paths[name] || paths.info) +
     '"/></svg>';
   return holder;
+}
+function appIcon() {
+  const image = node("img", "", "app-icon");
+  image.src = appIconURL;
+  image.alt = "Peerfold";
+  return image;
 }
 function button(label: string, action: () => void, style = "", glyph = "") {
   const b = node("button", label, style);
@@ -236,11 +244,13 @@ function changePage(next: string) {
     void refreshTopology();
   setup = null;
   editingRole = null;
+  editingMount = null;
   message = "";
   warning = "";
   render();
 }
 function startSetup(mode = "join", mountOnly = false) {
+  editingMount = null;
   setup = {
     mode,
     name: state?.Device || "我的 Mac",
@@ -293,6 +303,30 @@ async function remountDrive(r: Role) {
     message = "磁盘已重新挂载。";
   });
 }
+function editMountPoint(r: Role) {
+  editingMount = { role: r, point: r.MountPoint };
+  page = "mount";
+  message = "";
+  warning = "";
+  render();
+}
+async function saveMountPoint() {
+  const edit = editingMount!;
+  if (!(await confirmAction(
+    "修改挂载根目录？",
+    "新位置：" + edit.point + "。" +
+      (edit.role.Running
+        ? "请先保存并关闭磁盘中的文件，磁盘将卸载并在新位置重新挂载。"
+        : "保存后，下次恢复挂载将使用这个位置。"),
+    edit.role.Running ? "保存并重新挂载" : "保存位置",
+  ))) return;
+  await act(async () => {
+    await request({ Action: "mount_point", ID: edit.role.ID, MountPoint: edit.point, Confirm: true });
+    editingMount = null;
+    page = "overview";
+    message = edit.role.Running ? "挂载根目录已更新，磁盘已重新挂载。" : "挂载根目录已保存。";
+  });
+}
 function roleControl(r: Role) {
   return button(
     r.Running
@@ -312,7 +346,7 @@ function sidebar() {
   const aside = node("aside");
   const brand = node("div", "", "brand");
   const mark = node("div", "", "brand-mark");
-  mark.append(icon("leaf"));
+  mark.append(appIcon());
   brand.append(mark, node("strong", "Peerfold"));
   aside.append(brand);
   const nav = node("nav");
@@ -346,7 +380,7 @@ function sidebar() {
 function welcome() {
   const content = node("div", "", "welcome");
   const symbol = node("div", "", "welcome-symbol");
-  symbol.append(icon("leaf"));
+  symbol.append(appIcon());
   content.append(
     symbol,
     node("h1", "连接电脑，访问共享文件。"),
@@ -456,6 +490,8 @@ function overview(main: HTMLElement) {
   );
   main.append(connection);
   const driveActions = actions();
+  if (drive)
+    driveActions.append(button("修改位置", () => editMountPoint(drive)));
   if (drive?.Running && !drive.Waiting)
     driveActions.append(
       button("重新挂载", () => void remountDrive(drive)),
@@ -571,6 +607,46 @@ function input(
   field.oninput = () => onInput(field.value);
   group.append(field);
   return group;
+}
+function mountPointInput(value: string, onInput: (value: string) => void) {
+  const row = node("div", "", "input-action");
+  row.append(
+    input("挂载根目录", value, onInput, "输入完整路径，或选择空文件夹"),
+    button("选择文件夹", () => {
+      void invoke<string | null>("choose_folder")
+        .then((folder) => {
+          if (folder) {
+            onInput(folder);
+            render();
+          }
+        })
+        .catch((err) => {
+          warning = String(err);
+          render();
+        });
+    }),
+  );
+  return row;
+}
+function mountPointPage(main: HTMLElement) {
+  const edit = editingMount!;
+  edit.role = state?.Roles.find((role) => role.ID === edit.role.ID) || edit.role;
+  main.append(heading("修改挂载根目录", "设置这台 Mac 上网络磁盘的入口。", button("取消", () => changePage("overview"))));
+  const card = node("section", "", "panel setup-panel");
+  card.append(
+    node("h3", "网络磁盘"),
+    node("p", "当前位置：" + edit.role.MountPoint, "body-copy"),
+    mountPointInput(edit.point, (value) => (edit.point = value)),
+    node("p", "请选择空文件夹，也可以输入尚不存在的完整目录路径，挂载时会自动创建。", "small-copy"),
+    node("p", edit.role.Running ? "保存后会卸载磁盘并在新位置重新挂载，请先保存并关闭磁盘中的文件。" : "保存位置后保持当前停止状态，可在概览中恢复挂载。", "body-copy"),
+  );
+  const end = actions(
+    button("取消", () => changePage("overview")),
+    button(edit.role.Running ? "保存并重新挂载" : "保存位置", () => void saveMountPoint(), "primary"),
+  );
+  end.classList.add("right");
+  card.append(end);
+  main.append(card);
 }
 function networkPage(main: HTMLElement) {
   const server = state?.Roles.find((r) => r.Kind === "server");
@@ -1119,10 +1195,10 @@ function setupPage(main: HTMLElement) {
     const section = node("div", "", "form-section");
     section.append(
       node("h3", "网络磁盘"),
-      input("磁盘位置", s.mountPoint, (v) => (s.mountPoint = v)),
+      mountPointInput(s.mountPoint, (v) => (s.mountPoint = v)),
       node(
         "p",
-        "每个网络同时允许一台电脑挂载。缺少驱动时，共享功能可以继续运行。",
+        "请选择空文件夹，或输入挂载时自动创建的新目录。每个网络同时允许一台电脑挂载。缺少驱动时，共享功能可以继续运行。",
         "small-copy",
       ),
     );
@@ -1138,6 +1214,11 @@ function setupPage(main: HTMLElement) {
 }
 async function saveSetup() {
   const s = setup!;
+  if (editingRole && Object.hasOwn(editingRole.Shares || {}, s.shareName)) {
+    warning = "这个共享名称已存在，请使用其他名称。";
+    render();
+    return;
+  }
   if (
     !(await confirmAction(
       "保存并启动这些功能？",
@@ -1224,6 +1305,7 @@ function render() {
     main.append(notice);
   }
   if (page === "setup" && setup) setupPage(main);
+  else if (page === "mount" && editingMount) mountPointPage(main);
   else if (page === "shares") sharesPage(main);
   else if (page === "network") networkPage(main);
   else if (page === "settings") settingsPage(main);

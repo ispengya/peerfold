@@ -95,6 +95,89 @@ func TestDesktopUnknownActionAndMalformedRequest(t *testing.T) {
 	}
 }
 
+func TestDesktopMountPointPersistsWithoutStartingPausedMount(t *testing.T) {
+	home := guideHome(t)
+	path, _ := config.MountPath()
+	original := config.Config{Server: "127.0.0.1:1", AuthName: "laptop-mount", Token: "existing-token", TLSFingerprint: strings.Repeat("a", 64), MountPoint: filepath.Join(home, "old drive"), Paused: true}
+	if err := config.Save(path, original); err != nil {
+		t.Fatal(err)
+	}
+	reply := callDesktopForTest(t, desktopRequest{Action: "mount_point", ID: "mount", MountPoint: "~/new drive/../my drive", Confirm: true})
+	if !reply.OK {
+		t.Fatalf("%+v", reply)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := original
+	want.MountPoint = filepath.Join(home, "my drive")
+	gotJSON, _ := json.Marshal(cfg)
+	wantJSON, _ := json.Marshal(want)
+	if !bytes.Equal(gotJSON, wantJSON) {
+		t.Fatal("changing mount point changed other settings")
+	}
+	if reply.State == nil || len(reply.State.Roles) != 1 || reply.State.Roles[0].MountPoint != want.MountPoint || reply.State.Roles[0].Running {
+		t.Fatalf("unexpected state: %+v", reply.State)
+	}
+	if _, err := os.Stat(want.MountPoint); !os.IsNotExist(err) {
+		t.Fatal("saving a paused mount should not create its directory")
+	}
+}
+
+func TestDesktopMountPointRejectsInvalidWithoutChangingConfig(t *testing.T) {
+	home := guideHome(t)
+	path, _ := config.MountPath()
+	if err := config.Save(path, config.Config{MountPoint: filepath.Join(home, "old drive"), Paused: true}); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(path)
+	file := filepath.Join(home, "file.txt")
+	if err := os.WriteFile(file, []byte("keep me"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(home, "link")
+	if err := os.Symlink(home, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, point := range []string{"", "relative/path", home, file, link, filepath.Join(file, "child"), filepath.Join(home, "bad\x00path")} {
+		t.Run(point, func(t *testing.T) {
+			reply := callDesktopForTest(t, desktopRequest{Action: "mount_point", ID: "mount", MountPoint: point, Confirm: true})
+			if reply.OK {
+				t.Fatal("accepted invalid mount point")
+			}
+			after, _ := os.ReadFile(path)
+			if !bytes.Equal(before, after) {
+				t.Fatal("invalid mount point changed config")
+			}
+		})
+	}
+	contents, err := os.ReadFile(file)
+	if err != nil || string(contents) != "keep me" {
+		t.Fatal("validation changed existing files")
+	}
+}
+
+func TestDesktopMountPointRequiresConfirmationAndMountRole(t *testing.T) {
+	home := guideHome(t)
+	path, _ := config.MountPath()
+	if err := config.Save(path, config.Config{MountPoint: filepath.Join(home, "old drive"), Paused: true}); err != nil {
+		t.Fatal(err)
+	}
+	reply := callDesktopForTest(t, desktopRequest{Action: "mount_point", ID: "mount", MountPoint: filepath.Join(home, "new drive")})
+	if reply.OK || !strings.Contains(reply.Error, "确认") {
+		t.Fatalf("%+v", reply)
+	}
+	clientPath, _ := config.ClientPath("laptop")
+	if err := config.Save(clientPath, config.Config{ClientName: "laptop", Paused: true}); err != nil {
+		t.Fatal(err)
+	}
+	reply = callDesktopForTest(t, desktopRequest{Action: "mount_point", ID: "client-laptop", MountPoint: filepath.Join(home, "new drive"), Confirm: true})
+	if reply.OK || !strings.Contains(reply.Error, "没有挂载根目录") {
+		t.Fatalf("%+v", reply)
+	}
+}
+
 func TestDesktopTopologyUsesServerSnapshotWithoutClaimingMount(t *testing.T) {
 	guideHome(t)
 	serverPath, _ := config.ServerPath()

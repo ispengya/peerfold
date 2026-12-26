@@ -222,6 +222,46 @@ func desktopOperation(req desktopRequest) (desktopReply, error) {
 			return reply, errors.New("停止服务端将断开整个网络，请确认")
 		}
 		return reply, u.stop(*selected)
+	case "mount_point":
+		if selected.kind != "mount" {
+			return reply, errors.New("该功能没有挂载根目录")
+		}
+		if !req.Confirm {
+			return reply, errors.New("请确认修改挂载根目录，已挂载的磁盘将重新挂载")
+		}
+		point, err := desktopMountPoint(req.MountPoint)
+		if err != nil {
+			return reply, err
+		}
+		if point == selected.cfg.MountPoint {
+			return reply, nil
+		}
+		// Validate before stopping the current mount. Never hide local files.
+		if err := desktopValidateMountPoint(point); err != nil {
+			return reply, err
+		}
+		active := selected.running()
+		if active {
+			if err := u.stop(*selected); err != nil {
+				return reply, err
+			}
+		}
+		// Reload after stopping to preserve credentials and the paused state.
+		cfg, err := config.Load(selected.path)
+		if err != nil {
+			return reply, err
+		}
+		cfg.MountPoint = point
+		if err := config.Save(selected.path, cfg); err != nil {
+			return reply, err
+		}
+		if active {
+			selected.cfg = cfg
+			if err := desktopStart(*selected, &reply); err != nil {
+				return reply, fmt.Errorf("挂载根目录已保存，但重新挂载未完成，请在概览中恢复挂载：%w", err)
+			}
+		}
+		return reply, nil
 	case "shares":
 		if selected.kind != "client" {
 			return reply, errors.New("该功能没有共享目录")
@@ -291,6 +331,42 @@ func desktopValidateShares(shares map[string]string) error {
 	}
 	_, err := client.NewShares(shareArgs(shares), nil)
 	return err
+}
+
+func desktopMountPoint(point string) (string, error) {
+	point = strings.TrimSpace(point)
+	if strings.HasPrefix(point, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		point = filepath.Join(home, point[2:])
+	}
+	if !filepath.IsAbs(point) || strings.ContainsAny(point, "\x00\r\n") {
+		return "", errors.New("请输入完整的挂载根目录路径")
+	}
+	return filepath.Clean(point), nil
+}
+
+func desktopValidateMountPoint(point string) error {
+	info, err := os.Lstat(point)
+	if os.IsNotExist(err) {
+		return nil // The mount runner creates missing directories.
+	}
+	if err != nil {
+		return fmt.Errorf("无法访问挂载根目录：%w", err)
+	}
+	if !info.IsDir() {
+		return errors.New("挂载根目录必须是普通文件夹，不能是文件或符号链接")
+	}
+	entries, err := os.ReadDir(point)
+	if err != nil {
+		return fmt.Errorf("无法读取挂载根目录：%w", err)
+	}
+	if len(entries) != 0 {
+		return errors.New("挂载根目录必须为空，请选择空文件夹或输入新的目录路径")
+	}
+	return nil
 }
 
 func desktopConfigure(req desktopRequest) (desktopReply, error) {
@@ -371,8 +447,12 @@ func desktopConfigure(req desktopRequest) (desktopReply, error) {
 		if err != nil {
 			return reply, err
 		}
-		if !filepath.IsAbs(point) {
-			return reply, errors.New("请选择完整磁盘路径")
+		point, err = desktopMountPoint(point)
+		if err != nil {
+			return reply, err
+		}
+		if err := desktopValidateMountPoint(point); err != nil {
+			return reply, err
 		}
 		cfg := config.Default()
 		cfg.Server = address
