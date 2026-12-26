@@ -6,14 +6,28 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"github.com/ispengya/peerfold/internal/service"
 	"io"
 	"os"
+	"os/exec"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/ispengya/peerfold/internal/installer"
 )
 
-func main() { os.Exit(run(context.Background(), os.Args[1:], os.Stdin, os.Stdout, os.Stderr)) }
+func main() {
+	// Windows must release the menu executable before maintenance checks it.
+	if pid, err := strconv.Atoi(os.Getenv("PEERFOLD_WAIT_PARENT")); err == nil && pid > 0 {
+		_ = os.Unsetenv("PEERFOLD_WAIT_PARENT")
+		deadline := time.Now().Add(15 * time.Second)
+		for service.IsProcessAlive(pid) && time.Now().Before(deadline) {
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	os.Exit(run(context.Background(), os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+}
 
 type arguments struct {
 	action, source, bundle, component string
@@ -82,7 +96,7 @@ func run(ctx context.Context, args []string, in io.Reader, out, errout io.Writer
 		fmt.Fprintln(errout, err)
 		return 2
 	}
-	r := bufio.NewReader(in)
+	r := bufio.NewReader(lineInput{in})
 	if a.pause && !a.noPause {
 		defer func() { fmt.Fprint(out, "\n按回车关闭窗口…"); _, _ = r.ReadString('\n') }()
 	}
@@ -126,7 +140,7 @@ func run(ctx context.Context, args []string, in io.Reader, out, errout io.Writer
 		}
 		if !a.yes {
 			fmt.Fprint(out, "确认先恢复以上事务？[y/N] ")
-			if answer(r) != "y" {
+			if !confirmed(r) {
 				return 5
 			}
 		}
@@ -156,8 +170,8 @@ func run(ctx context.Context, args []string, in io.Reader, out, errout io.Writer
 		a.component = component
 	}
 	if a.action == "uninstall" && !a.purge && !a.yes && !a.dry {
-		fmt.Fprintln(out, "卸载默认保留设置。是否同时清除设置？[y/N]")
-		if answer(r) == "y" {
+		fmt.Fprintln(out, "卸载默认保留设置。是否同时清除设置？输入 y 确认，回车保留设置。")
+		if confirmed(r) {
 			a.purge = true
 			components, err := e.Components()
 			if err != nil {
@@ -181,14 +195,20 @@ func run(ctx context.Context, args []string, in io.Reader, out, errout io.Writer
 		fmt.Fprintln(errout, err)
 		return installer.ExitCode(err)
 	}
+	if a.action == "install" {
+		fmt.Fprintln(out, "欢迎使用 Peerfold")
+		if e.Precompiled {
+			fmt.Fprintln(out, "已包含主程序和维护工具，无需安装 Go。")
+		}
+	}
 	e.PrintPlan(p, out)
 	if a.dry {
 		fmt.Fprintln(out, "仅预览，未修改任何文件。")
 		return 0
 	}
 	if !a.yes {
-		fmt.Fprint(out, "确认执行以上操作？[y/N] ")
-		if answer(r) != "y" {
+		fmt.Fprint(out, "请输入 y 确认执行，直接回车取消 [y/N]：")
+		if !confirmed(r) {
 			fmt.Fprintln(out, "已取消，未修改文件。")
 			return 5
 		}
@@ -201,7 +221,27 @@ func run(ctx context.Context, args []string, in io.Reader, out, errout io.Writer
 	if err != nil {
 		fmt.Fprintln(errout, err)
 	}
+	if err == nil && a.action == "install" && !a.yes {
+		fmt.Fprint(out, "\n现在打开 Peerfold 吗？回车开始设置，输入 n 稍后再说 [Y/n]：")
+		value, readErr := r.ReadString('\n')
+		choice := strings.ToLower(strings.TrimSpace(value))
+		if readErr == nil && (choice == "" || choice == "y" || choice == "yes" || choice == "是") {
+			cmd := exec.CommandContext(ctx, e.Layout.Bin)
+			cmd.Stdin, cmd.Stdout, cmd.Stderr = in, out, errout
+			if err := cmd.Run(); err != nil {
+				fmt.Fprintf(errout, "已安装。未能完成首次设置：%v。请重新运行 peerfold。\n", err)
+			}
+		}
+	}
 	return installer.ExitCode(err)
+}
+
+func confirmed(r *bufio.Reader) bool {
+	switch answer(r) {
+	case "y", "yes", "是":
+		return true
+	}
+	return false
 }
 
 func answer(r *bufio.Reader) string {
@@ -210,4 +250,15 @@ func answer(r *bufio.Reader) string {
 		return ""
 	}
 	return strings.ToLower(strings.TrimSpace(s))
+}
+
+// Read only the current prompt. A later CLI process must receive its own input
+// directly from the terminal, without buffered answers or a blocked copy goroutine.
+type lineInput struct{ io.Reader }
+
+func (r lineInput) Read(p []byte) (int, error) {
+	if len(p) > 1 {
+		p = p[:1]
+	}
+	return r.Reader.Read(p)
 }

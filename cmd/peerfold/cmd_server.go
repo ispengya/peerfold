@@ -147,6 +147,7 @@ func cmdServerWith(args []string, stdout, stderr io.Writer, interrupt <-chan str
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- s.Serve() }()
 
+	signalReady(stdout)
 	if loginCode != "" {
 		fmt.Fprintf(stdout, "login code: %s\n", loginCode)
 		fmt.Fprintln(stdout, "paste this code once into `peerfold client` or `peerfold mount` on another machine")

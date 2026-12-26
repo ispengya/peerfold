@@ -131,7 +131,7 @@ func (e *Engine) Maintain(approved *Plan, out io.Writer) error {
 	}
 	var startups []Startup
 	if fresh.Action != "clean" {
-		startups, err = e.system.Startups(e.Layout, components)
+		startups, err = e.system.Startups(e.Layout, loginComponents(components, fresh.Action, fresh.options.Component))
 		if err != nil {
 			return err
 		}
@@ -202,7 +202,18 @@ func (e *Engine) Maintain(approved *Plan, out io.Writer) error {
 }
 
 func (e *Engine) PrintPlan(p *Plan, out io.Writer) {
-	fmt.Fprintln(out, "Peerfold —", p.Action)
+	titles := map[string]string{
+		"install": "安装或更新", "clean": "清理日志", "reset": "重置设置", "uninstall": "卸载程序", "doctor": "检查运行环境",
+	}
+	title := titles[p.Action]
+	if title == "" {
+		title = p.Action
+	}
+	fmt.Fprintln(out, "\nPeerfold · "+title)
+	if p.Action == "install" {
+		fmt.Fprintln(out, "仅为当前用户安装。只运行服务端或共享文件夹时无需安装挂载驱动。")
+	}
+	fmt.Fprintln(out, "请先核对下列变更。确认前不会修改文件。")
 	if len(p.Changes) == 0 {
 		fmt.Fprintln(out, "没有需要变更的文件。")
 	}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"github.com/ispengya/peerfold/internal/mount"
 	"io"
 	"os"
 )
@@ -9,7 +10,8 @@ import (
 var version = "v1"
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+	code := run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
+	os.Exit(code)
 }
 
 // commands are the words this program accepts, in the order usageText lists
@@ -26,13 +28,26 @@ var commands = []string{"server", "client", "mount", "status", "stop", "restart"
 // from a stream the test supplies.
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		usage(stdout)
-		return 0
+		return homeMenu(stdin, stdout, stderr)
 	}
 
 	cmd, rest := args[0], args[1:]
 
 	switch cmd {
+	case "__desktop":
+		return desktopCommand(stdin, stdout)
+	case "resume":
+		if len(rest) == 0 {
+			return resumeRoles(stdout, stderr)
+		}
+	case "__driver":
+		if err := mount.CheckDriver(); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		return 0
+	case "__role":
+		return backgroundRole(rest)
 	case "--help", "-h", "help", "-help":
 		usage(stdout)
 		return 0
@@ -102,7 +117,9 @@ func usage(w io.Writer) {
 
 const usageText = `peerfold — federated filesystem
 
-usage: peerfold <command> [args]
+usage: peerfold [command] [args]
+
+  peerfold     打开中文设置和管理菜单
 
 service:
   server      start the aggregation server (interactive without flags)

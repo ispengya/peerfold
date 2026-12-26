@@ -107,7 +107,7 @@ func (e *Engine) Plan(action string, opts Options) (*Plan, error) {
 		if action == "uninstall" {
 			startupComponents = components
 		}
-		items, err := e.system.Startups(e.Layout, startupComponents)
+		items, err := e.system.Startups(e.Layout, loginComponents(startupComponents, action, opts.Component))
 		if err != nil {
 			return nil, err
 		}
@@ -173,9 +173,9 @@ func (e *Engine) components() ([]Component, error) {
 		}
 		// Only recognized files are eligible. Never recursively remove a role
 		// directory; it may also contain user files or a configured share.
-		names := []string{strings.Replace(name, "client:", "client-", 1) + ".pid", "state.json"}
+		names := []string{strings.Replace(name, "client:", "client-", 1) + ".pid", "state.json", "status.txt"}
 		if name == "server" {
-			names = append(names, "tls.crt", "tls.key", "enroll.key", "tokens.json")
+			names = append(names, "tls.crt", "tls.key", "enroll.key", "tokens.json", "desktop-query.json")
 		}
 		for _, file := range names {
 			f := filepath.Join(p, file)
@@ -199,4 +199,13 @@ func (e *Engine) components() ([]Component, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
+}
+
+// A combined login entry belongs to the whole machine. Resetting a single
+// component must not disable login for the other components.
+func loginComponents(components []Component, action, scope string) []Component {
+	if action == "uninstall" || (action == "reset" && scope == "all") {
+		return append(components, Component{Name: "resume"})
+	}
+	return components
 }

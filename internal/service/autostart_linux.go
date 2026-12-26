@@ -38,7 +38,7 @@ func SetAutoStart(component, args string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	execLine := exe
+	execLine := quoteDesktopArg(exe)
 	for _, a := range strings.Fields(args) {
 		execLine += " " + quoteDesktopArg(a)
 	}

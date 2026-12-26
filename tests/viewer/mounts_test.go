@@ -3,9 +3,11 @@ package viewer_test
 import (
 	"encoding/json"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/ispengya/peerfold/internal/node"
 	"github.com/ispengya/peerfold/internal/proto"
 	"github.com/ispengya/peerfold/internal/server"
 	"github.com/ispengya/peerfold/internal/viewer"
@@ -158,5 +160,88 @@ func TestClosedMountDisappears(t *testing.T) {
 			t.Fatalf("closed mount still listed after 5s: %+v", mounts)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestOnlyOneConcurrentMountAndRelease(t *testing.T) {
+	s, addr := startServer(t)
+	type result struct {
+		v   *viewer.Viewer
+		err error
+	}
+	start := make(chan struct{})
+	results := make(chan result, 8)
+	for i := 0; i < cap(results); i++ {
+		go func() { <-start; v, err := viewer.DialMount(addr, "laptop", "/drive"); results <- result{v, err} }()
+	}
+	close(start)
+	var winner *viewer.Viewer
+	for i := 0; i < cap(results); i++ {
+		r := <-results
+		if r.err != nil {
+			if !strings.Contains(r.err.Error(), "mount busy") {
+				t.Error(r.err)
+			}
+			continue
+		}
+		if winner != nil {
+			r.v.Close()
+			t.Error("accepted two mounts")
+			continue
+		}
+		winner = r.v
+	}
+	if winner == nil {
+		t.Fatal("no mount accepted")
+	}
+	query, err := viewer.Dial(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer query.Close()
+	if m, err := query.ListMounts(); err != nil || len(m) != 1 {
+		t.Fatalf("%v: %v", m, err)
+	}
+	winner.Close()
+	deadline := time.Now().Add(2 * time.Second)
+	for len(s.Viewers()) > 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	next, err := viewer.DialMount(addr, "another", "/drive")
+	if err != nil {
+		t.Fatal(err)
+	}
+	next.Close()
+}
+
+func TestListingErrorsKeepTheirCategoryAcrossTheWire(t *testing.T) {
+	s, addr := startServer(t)
+	supplier, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer supplier.Close()
+	pc := proto.NewConn(supplier)
+	body, err := json.Marshal(proto.HelloBody{Name: "listing-owner", Role: proto.RoleClient})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pc.Send(proto.Envelope{ID: 1, Kind: proto.KindHello, Body: body}); err != nil {
+		t.Fatal(err)
+	}
+	if reply, err := pc.Recv(); err != nil || reply.Err != "" {
+		t.Fatalf("hello = %+v, %v", reply, err)
+	}
+	s.Index().Apply("listing-owner", []node.Node{{Path: "file.txt", Kind: node.KindFile}})
+	reader, err := viewer.Dial(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	for _, test := range []struct{ path, token string }{{"listing-owner/missing", "enoent: "}, {"listing-owner/file.txt", "enotdir: "}} {
+		_, err := reader.List(test.path)
+		if err == nil || !strings.Contains(err.Error(), test.token) {
+			t.Fatalf("List(%s) = %v, want %s", test.path, err, test.token)
+		}
 	}
 }

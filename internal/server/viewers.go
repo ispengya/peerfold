@@ -7,13 +7,16 @@ import (
 	"github.com/ispengya/peerfold/internal/proto"
 )
 
-// registerViewer records one mount connection. It is called from the hello
-// handler and undone on every path out of it, so the registry lasts exactly as
-// long as the connection does.
-func (s *Server) registerViewer(c *proto.Conn, info proto.ViewerInfo) {
+// claimMount reserves the network's only mount slot in the same critical
+// section as the check. Anonymous queries and pool connections never claim it.
+func (s *Server) claimMount(c *proto.Conn, info proto.ViewerInfo) (string, bool) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, active := range s.viewers {
+		return active.Name, false
+	}
 	s.viewers[c] = info
-	s.mu.Unlock()
+	return "", true
 }
 
 // unregisterViewer drops a mount that has disconnected.

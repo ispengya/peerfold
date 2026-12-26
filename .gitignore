@@ -29,3 +29,11 @@ zz_*.ps1
 commitmsg*
 nobom*
 .commitmsg*
+
+# Desktop build products
+/desktop/node_modules/
+/desktop/dist/
+/desktop/src-tauri/target/
+/desktop/src-tauri/resources/peerfold
+/desktop/src-tauri/resources/peerfold-manage
+/desktop/src-tauri/gen/

@@ -61,6 +61,13 @@ func (m *FS) listDirLogged(dir string, logAccess bool) (children []node.Node, ca
 
 	started := time.Now()
 	fetched, err := m.call().List(dir)
+	// The owner acknowledges Mkdir before its watcher updates the index.
+	// Only locally created directories may bridge that missing-index window.
+	if err != nil && errnoFor(err) == -ENOENT {
+		if pending, ok := m.pendingNode(dir); ok && pending.Kind == node.KindDir {
+			fetched, err = nil, nil
+		}
+	}
 	took := time.Since(started)
 	if err == nil {
 		// Rebuild each child's path from the directory being listed and the

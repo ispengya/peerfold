@@ -25,6 +25,15 @@ import (
 // server that happens to be down must not also discard what the user just
 // declared. Re-running the command later reconnects with the same settings.
 func cmdClient(args []string, stdout, stderr io.Writer) int {
+	for {
+		code := cmdClientOnce(args, stdout, stderr)
+		if code != 75 {
+			return code
+		}
+	}
+}
+
+func cmdClientOnce(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("client", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 
@@ -176,10 +185,23 @@ func cmdClient(args []string, stdout, stderr io.Writer) int {
 		dialOpts.TLSConfig = tlsCfg
 		dialOpts.Token = cfg.Token
 	}
-	c, err := client.Dial(dialOpts)
-	if err != nil {
-		fmt.Fprintf(stderr, "%v\n", err)
-		return 1
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sig)
+	var c *client.Client
+	for {
+		c, err = client.Dial(dialOpts)
+		if err == nil {
+			break
+		}
+		if !waitForNetwork(err, stdout) {
+			fmt.Fprintf(stderr, "%v\n", err)
+			return 1
+		}
+		log.Printf("client: waiting for server: %v", err)
+		if !pauseReconnect(stdout, sig) {
+			return 0
+		}
 	}
 	defer c.Close()
 
@@ -203,6 +225,7 @@ func cmdClient(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	defer watcher.Close()
+	signalReady(stdout)
 
 	role := "client"
 	if c.Aggregate() {
@@ -226,15 +249,11 @@ func cmdClient(args []string, stdout, stderr io.Writer) int {
 	// connection to end on its own, which is a failure and has to be reported.
 	// Waiting only for the interrupt would leave a process that looks healthy
 	// while the server has already withdrawn everything it published.
-	sig := make(chan os.Signal, 1)
 	// SIGTERM is what `peerfold stop client` sends. Without it the stop command
 	// waits out its grace and then kills the process, which drops an upload that
 	// was still in flight and gives the server no chance to answer the goodbye.
 	// Windows has no SIGTERM to deliver; Ctrl-C there takes the same path as
 	// SIGINT does here.
-	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
-	defer signal.Stop(sig)
-
 	select {
 	case <-sig:
 		// Stop producing changes before draining: a watcher event emitted while
@@ -248,6 +267,14 @@ func cmdClient(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, "disconnected")
 		return 0
 	case <-c.Done():
+		if isBackground(stdout) {
+			_ = watcher.Close()
+			_ = c.Close()
+			if pauseReconnect(stdout, sig) {
+				return 75
+			}
+			return 0
+		}
 		if err := c.Err(); err != nil {
 			fmt.Fprintf(stderr, "client: the connection ended: %v\n", err)
 		} else {

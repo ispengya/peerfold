@@ -45,4 +45,12 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(["go", "build", "-trimpath", "-o", str(bundle / manager), "./tools/manage"],
                    env=manager_env, check=True)
     shutil.copy2(root / "packaging" / installer, bundle)
+    shutil.copy2(root / "packaging" / "使用说明.txt", bundle)
+    if system == "windows":
+        shutil.copy2(root / "packaging" / "start.bat", bundle / "启动 Peerfold.bat")
+    else:
+        launch = "启动 Peerfold.command" if system == "darwin" else "start.sh"
+        shutil.copy2(root / "packaging" / "start.sh", bundle / launch)
+        if system == "darwin":
+            shutil.copy2(root / "packaging" / "install.command", bundle / "安装 Peerfold.command")
     print(shutil.make_archive(str(out / name), fmt, tmp, name))

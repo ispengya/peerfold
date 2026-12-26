@@ -68,3 +68,17 @@ func TestRunnerCancellationWaitsForDriverInitialization(t *testing.T) {
 		t.Fatal("runner leaked after initialization and cancellation")
 	}
 }
+
+type uninitializedDriver struct{}
+
+func (*uninitializedDriver) Mount(string, []string) bool { return true }
+func (*uninitializedDriver) Unmount() bool               { return true }
+
+func TestRunnerRejectsDriverExitBeforeInitialization(t *testing.T) {
+	m := newTestMount(t)
+	r := Runner{Mount: "unused", Caller: fakeOf(t, m), Opts: DefaultOptions()}
+	ready := make(chan struct{})
+	if err := r.runDriver(t.Context(), &uninitializedDriver{}, m, ready); err == nil {
+		t.Fatal("driver returned success without an initialized filesystem")
+	}
+}

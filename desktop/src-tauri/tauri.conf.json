@@ -1,0 +1,46 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Peerfold",
+  "version": "0.1.0",
+  "identifier": "com.peerfold.desktop",
+  "build": {
+    "beforeDevCommand": "sh scripts/prepare-core.sh && npm run dev",
+    "devUrl": "http://127.0.0.1:5173",
+    "beforeBuildCommand": "sh scripts/prepare-core.sh && npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Peerfold",
+        "width": 1120,
+        "height": 760,
+        "minWidth": 900,
+        "minHeight": 700,
+        "center": true,
+        "backgroundColor": "#F6F8F5"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' asset: data:; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "app"
+    ],
+    "resources": [
+      "resources/peerfold",
+      "resources/peerfold-manage"
+    ],
+    "macOS": {
+      "minimumSystemVersion": "12.0"
+    },
+    "icon": [
+      "icons/icon.icns",
+      "icons/icon.png"
+    ]
+  }
+}

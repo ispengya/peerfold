@@ -135,10 +135,10 @@ func intToStat(in *Stat) fuse.Stat_t {
 // the host would have to build a second Mount to do either, and that second Mount
 // would not be the one the kernel is talking to.
 func NewHost(caller Caller, opts Options) (*fuse.FileSystemHost, *Mount) {
-	return newHost(caller, opts, nil)
+	return newHost(caller, opts, nil, "")
 }
 
-func newHost(caller Caller, opts Options, onReady func()) (*fuse.FileSystemHost, *Mount) {
+func newHost(caller Caller, opts Options, onReady func(), mountPoint string) (*fuse.FileSystemHost, *Mount) {
 	traceCall("NewHost", "enter", "")
 	m := New(caller, opts)
 	h := &cgofuseHost{m: m, onReady: onReady}
@@ -172,7 +172,8 @@ func newHost(caller Caller, opts Options, onReady func()) (*fuse.FileSystemHost,
 	// is reported rather than dropped: the core counts the refusals across a whole
 	// refresh and logs one line, because a refused notification means the kernel
 	// goes on serving an attribute the mount knows to be wrong.
-	m.SetHooks(Hooks{InvalidatePath: func(p string) bool { return host.Notify(p, fuse.NOTIFY_CREATE|fuse.NOTIFY_UNLINK) }, GiveUp: func() { host.Unmount() }})
+	driver := platformDriver(host, mountPoint)
+	m.SetHooks(Hooks{InvalidatePath: func(p string) bool { return host.Notify(p, fuse.NOTIFY_CREATE|fuse.NOTIFY_UNLINK) }, GiveUp: func() { driver.Unmount() }})
 
 	return host, m
 }

@@ -374,8 +374,9 @@ func (e *Engine) Install(ctx context.Context, approved *Plan, out io.Writer) err
 			pathErr = writeJSON(e.Layout.Manifest, m)
 		}
 	}
-	fmt.Fprintf(out, "安装完成：%s\n程序：%s\n维护：%s\n设置和设备凭据已保留；未启动任何角色。\n", version, e.Layout.Bin, e.Layout.Entry)
-	fmt.Fprintln(out, "启动服务端：peerfold server\n共享本机目录：peerfold client\n挂载共享目录：peerfold mount\nPATH 如有更新，请重新打开终端。")
+	fmt.Fprintf(out, "\n✓ Peerfold 安装完成（%s）\n  程序位置：%s\n  维护与卸载：%s\n", version, e.Layout.Bin, e.Layout.Entry)
+	fmt.Fprintln(out, "已有设置和登录凭据会继续使用。新开终端后输入 peerfold 即可开始设置。")
+	fmt.Fprintln(out, "查看命令行帮助：peerfold --help")
 	if pathErr != nil {
 		return failure(4, "程序安装成功，PATH 未完成：%v；可使用完整程序路径", pathErr)
 	}

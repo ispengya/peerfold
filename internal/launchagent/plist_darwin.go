@@ -18,6 +18,10 @@ func Plist(exe, component, args string) string {
 		xml.EscapeText(&plist, []byte(arg))
 		plist.WriteString("</string>\n")
 	}
-	plist.WriteString("</array>\n<key>RunAtLoad</key><true/>\n</dict></plist>\n")
+	plist.WriteString("</array>\n<key>RunAtLoad</key><true/>\n")
+	if component == "resume" {
+		plist.WriteString("<key>AbandonProcessGroup</key><true/>\n")
+	}
+	plist.WriteString("</dict></plist>\n")
 	return plist.String()
 }

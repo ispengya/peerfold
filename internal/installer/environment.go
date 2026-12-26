@@ -40,7 +40,7 @@ func (e *Engine) Doctor(ctx context.Context, build bool) []string {
 	// Only a runtime diagnostic checks optional mount dependencies.
 	if !build && e.GOOS == "darwin" {
 		if _, err := os.Stat("/usr/local/lib/libfuse.2.dylib"); err != nil {
-			issues = append(issues, "挂载需要 macFUSE（https://macfuse.github.io/）；仅共享文件或运行服务端可跳过。")
+			issues = append(issues, "挂载需要最新版 macFUSE 和 macOS 15.4+，使用 FSKit 用户态后端；仅共享文件或运行服务端可跳过。")
 		}
 	}
 	if !build && e.GOOS == "windows" && !winfspAvailable() {

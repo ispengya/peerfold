@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ispengya/peerfold/internal/errtoken"
 	"github.com/ispengya/peerfold/internal/identity"
 	"github.com/ispengya/peerfold/internal/index"
 	"github.com/ispengya/peerfold/internal/logging"
@@ -316,6 +317,26 @@ func (s *Server) handleConn(conn net.Conn) {
 	// stores only its hash, and returns it once in the hello reply. The same
 	// answer is given for an unknown name, a wrong token, and a role mismatch,
 	// so the connection cannot be used to discover which names exist.
+	// Reserve only after authentication, before enrollment can rotate an
+	// existing mount's token. Release even on failed enrollment or hello.
+	claimed := false
+	claim := func() bool {
+		if hb.Role != proto.RoleViewer || hb.MountPoint == "" || claimed {
+			return true
+		}
+		owner, ok := s.claimMount(c, proto.ViewerInfo{Name: hb.Name, MountPoint: hb.MountPoint, RemoteAddr: conn.RemoteAddr().String(), Since: time.Now().Unix()})
+		if !ok {
+			_ = c.Send(proto.Envelope{ID: env.ID, Kind: proto.KindHello, Err: fmt.Sprintf("mount busy: %q 正在挂载，请先在该电脑上卸载磁盘", owner)})
+			return false
+		}
+		claimed = true
+		return true
+	}
+	defer func() {
+		if claimed {
+			s.unregisterViewer(c)
+		}
+	}()
 	issuedToken := ""
 	if s.tokensPath != "" {
 		if hb.Name == "" {
@@ -329,6 +350,23 @@ func (s *Server) handleConn(conn net.Conn) {
 			if err != nil || (exists && rec.Role != hb.Role) {
 				logging.Errorf("server: enrollment refused for %q as %s from %s", hb.Name, hb.Role, conn.RemoteAddr())
 				_ = c.Send(proto.Envelope{ID: env.ID, Kind: proto.KindHello, Err: "authentication failed"})
+				return
+			}
+			// A preflight query must not rotate the active mount's credential.
+			s.mu.Lock()
+			busy := false
+			for _, active := range s.viewers {
+				if active.Name == hb.Name && hb.Role == proto.RoleViewer {
+					busy = true
+					break
+				}
+			}
+			s.mu.Unlock()
+			if busy {
+				_ = c.Send(proto.Envelope{ID: env.ID, Kind: proto.KindHello, Err: "mount busy: this computer is already mounted"})
+				return
+			}
+			if !claim() {
 				return
 			}
 			token, err := identity.NewToken()
@@ -368,13 +406,9 @@ func (s *Server) handleConn(conn net.Conn) {
 		// as absent. If the answer then fails, the deferred unregister drops
 		// the entry on the way out.
 		if hb.MountPoint != "" {
-			s.registerViewer(c, proto.ViewerInfo{
-				Name:       hb.Name,
-				MountPoint: hb.MountPoint,
-				RemoteAddr: conn.RemoteAddr().String(),
-				Since:      time.Now().Unix(),
-			})
-			defer s.unregisterViewer(c)
+			if !claim() {
+				return
+			}
 			logging.Infof("server: mount %q at %q connected from %s (compression=%v)",
 				hb.Name, hb.MountPoint, conn.RemoteAddr(), compress)
 		}
@@ -905,6 +939,12 @@ func (s *Server) replyList(c *proto.Conn, env proto.Envelope) error {
 	started := time.Now()
 	nodes, err := s.Query().List(b.Client, b.Path)
 	if err != nil {
+		switch {
+		case errors.Is(err, index.ErrNotFound):
+			err = errtoken.With(errtoken.NotFound, err)
+		case errors.Is(err, index.ErrNotDir):
+			err = errtoken.With(errtoken.NotDir, err)
+		}
 		logging.Infof("server: list %s/%s took=%s failed: %v",
 			b.Client, b.Path, time.Since(started), err)
 		return c.Send(proto.Envelope{ID: env.ID, Kind: env.Kind, Err: err.Error()})

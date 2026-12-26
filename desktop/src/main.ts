@@ -1,0 +1,1282 @@
+import { invoke } from "@tauri-apps/api/core";
+import "./style.css";
+
+type Role = {
+  ID: string;
+  Kind: string;
+  Label: string;
+  Name: string;
+  Server: string;
+  Listen: string;
+  MountPoint: string;
+  Shares: Record<string, string> | null;
+  Running: boolean;
+  Paused: boolean;
+  Waiting: boolean;
+};
+type Snapshot = {
+  Version: string;
+  Device: string;
+  Home: string;
+  DefaultShare: string;
+  DefaultMount: string;
+  Roles: Role[];
+  Login: boolean;
+};
+type NetworkClient = {
+  Name: string;
+  RemoteAddr: string;
+  Since: string;
+  Aggregate: boolean;
+};
+type NetworkMount = {
+  Name: string;
+  RemoteAddr: string;
+  Since: string;
+  MountPoint: string;
+};
+type Topology = {
+  Address: string;
+  ServerName: string;
+  Reachable: boolean;
+  Error: string;
+  CheckedAt: string;
+  Clients: NetworkClient[];
+  Mounts: NetworkMount[];
+};
+type Reply = {
+  Topology: Topology | null;
+  OK: boolean;
+  Error: string;
+  Warnings: string[] | null;
+  State: Snapshot | null;
+  Invitations: string[] | null;
+  DriverReady: boolean | null;
+};
+type Setup = {
+  mode: string;
+  name: string;
+  connection: string;
+  address: string;
+  code: string;
+  manual: boolean;
+  share: boolean;
+  mount: boolean;
+  shareName: string;
+  folder: string;
+  mountPoint: string;
+  listen: string;
+};
+const app = document.querySelector<HTMLDivElement>("#app")!;
+let state: Snapshot | null = null;
+let page = "overview";
+let busy = false;
+let message = "";
+let warning = "";
+let driver: boolean | null = null;
+let invitations: string[] = [];
+let topology: Topology | null = null;
+let topologyLoading = false;
+let topologyError = "";
+let topologyRequest = 0;
+let setup: Setup | null = null;
+let editingRole: Role | null = null;
+let modalResolve: ((value: boolean) => void) | null = null;
+function node<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  text = "",
+  className = "",
+): HTMLElementTagNameMap[K] {
+  const element = document.createElement(tag);
+  element.textContent = text;
+  element.className = className;
+  return element;
+}
+function icon(name: string) {
+  const paths: Record<string, string> = {
+    home: "M3 10 12 3l9 7v10h-6v-7H9v7H3Z",
+    folder: "M3 7V4h6l3 3h9v13H3Z",
+    drive: "m5 4-3 12v4h20v-4L19 4ZM2 16h20M17 19h2",
+    network: "M12 8V3M5 21v-5h14v5M12 16v-4M9 8h6v4H9ZM2 21h6M16 21h6",
+    settings:
+      "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8ZM10 2h4l1 3 3 1 3 3-1 3 1 3-3 3-3 1-1 3h-4l-1-3-3-1-3-3 1-3-1-3 3-3 3-1Z",
+    arrow: "M5 12h14m-5-5 5 5-5 5",
+    plus: "M12 5v14M5 12h14",
+    check: "m5 12 4 4L19 6",
+    refresh: "M20 8a8 8 0 1 0 0 8M20 3v5h-5",
+    copy: "M8 8h12v13H8ZM4 16H2V2h12v2",
+    leaf: "M4 20C2 10 7 3 21 3c0 14-7 19-17 17ZM4 20 15 9",
+    info: "M12 10v7M12 6h.01M22 12a10 10 0 1 0-20 0 10 10 0 0 0 20 0",
+  };
+  const holder = node("span", "", "svg");
+  holder.innerHTML =
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="' +
+    (paths[name] || paths.info) +
+    '"/></svg>';
+  return holder;
+}
+function button(label: string, action: () => void, style = "", glyph = "") {
+  const b = node("button", label, style);
+  b.disabled = busy;
+  b.onclick = action;
+  if (glyph) b.prepend(icon(glyph));
+  return b;
+}
+function actions(...buttons: HTMLElement[]) {
+  const row = node("div", "", "actions");
+  row.append(...buttons);
+  return row;
+}
+function dot(active: boolean) {
+  return node("span", "", "status-dot" + (active ? " green" : ""));
+}
+function status(r: Role) {
+  return r.Waiting
+    ? "等待服务端连接"
+    : r.Running
+      ? r.Kind === "mount"
+        ? "已挂载"
+        : "运行中"
+      : r.Paused
+        ? "已暂停"
+        : "已停止";
+}
+function textGroup(title: string, detail: string) {
+  const group = node("div", "", "grow");
+  group.append(node("h2", title), node("p", detail));
+  return group;
+}
+function heading(title: string, subtitle: string, control?: HTMLElement) {
+  const h = node("header");
+  const group = node("div");
+  group.append(node("h1", title), node("p", subtitle));
+  h.append(group);
+  if (control) h.append(control);
+  return h;
+}
+function panel(
+  title: string,
+  detail: string,
+  glyph: string,
+  control?: HTMLElement,
+) {
+  const card = node("section", "", "panel");
+  const top = node("div", "", "panel-heading");
+  const mark = node("div", "", "feature-icon");
+  mark.append(icon(glyph));
+  top.append(mark, textGroup(title, detail));
+  if (control) top.append(control);
+  card.append(top);
+  return card;
+}
+async function request(
+  data: Record<string, unknown>,
+  quiet = false,
+): Promise<Reply> {
+  const reply = await invoke<Reply>("backend", { request: data });
+  if (reply.State) state = reply.State;
+  if (!reply.OK) throw new Error(reply.Error || "操作未完成");
+  if (!quiet && reply.Warnings?.length) warning = reply.Warnings.join("\n");
+  return reply;
+}
+async function act(work: () => Promise<void>) {
+  if (busy) return;
+  busy = true;
+  message = "";
+  warning = "";
+  render();
+  try {
+    await work();
+  } catch (err) {
+    warning = err instanceof Error ? err.message : String(err);
+  } finally {
+    busy = false;
+    render();
+  }
+}
+function confirmAction(
+  title: string,
+  detail: string,
+  label = "确认",
+  destructive = false,
+): Promise<boolean> {
+  const host = document.querySelector("#modal")!;
+  const backdrop = node("div", "", "backdrop");
+  const box = node("section", "", "modal");
+  box.role = "alertdialog";
+  box.setAttribute("aria-modal", "true");
+  const end = (yes: boolean) => {
+    host.replaceChildren();
+    modalResolve?.(yes);
+    modalResolve = null;
+  };
+  const cancel = button("取消", () => end(false));
+  cancel.disabled = false;
+  const yes = button(
+    label,
+    () => end(true),
+    destructive ? "danger" : "primary",
+  );
+  yes.disabled = false;
+  box.append(
+    icon("info"),
+    node("h2", title),
+    node("p", detail),
+    actions(cancel, yes),
+  );
+  backdrop.append(box);
+  host.append(backdrop);
+  cancel.focus();
+  return new Promise((resolve) => (modalResolve = resolve));
+}
+function changePage(next: string) {
+  if (busy) return;
+  page = next;
+  if (next === "network" && state?.Roles.some((r) => r.Kind === "server"))
+    void refreshTopology();
+  setup = null;
+  editingRole = null;
+  message = "";
+  warning = "";
+  render();
+}
+function startSetup(mode = "join", mountOnly = false) {
+  setup = {
+    mode,
+    name: state?.Device || "我的 Mac",
+    connection: "",
+    address: state?.Roles[0]?.Server || "",
+    code: "",
+    manual: false,
+    share: !mountOnly,
+    mount: mountOnly,
+    shareName: "工作资料",
+    folder: "",
+    mountPoint: state?.DefaultMount || "",
+    listen: "0.0.0.0:7000",
+  };
+  page = "setup";
+  render();
+}
+function addShare() {
+  const client = state?.Roles.find((r) => r.Kind === "client");
+  startSetup("add");
+  editingRole = client || null;
+  render();
+}
+async function toggleRole(r: Role) {
+  const action = r.Running ? "stop" : "start";
+  if (
+    (action === "start" && r.Paused) ||
+    (action === "stop" && r.Kind === "server")
+  ) {
+    const yes = await confirmAction(
+      action === "start" ? "恢复" + r.Label + "？" : "停止服务端？",
+      action === "start"
+        ? "使用已保存的设置重新检查并启动。"
+        : "整个网络将断开连接，其他电脑需要等待服务端恢复。",
+      action === "start" ? "确认恢复" : "停止服务端",
+      action === "stop",
+    );
+    if (!yes) return;
+  }
+  await act(async () => {
+    await request({ Action: action, ID: r.ID, Confirm: true });
+    message = action === "start" ? "功能已启动。" : "功能已暂停。";
+  });
+}
+async function remountDrive(r: Role) {
+  if (!(await confirmAction("重新挂载磁盘？", "请先保存并关闭磁盘中的文件。磁盘将短暂卸载，再连接同一个网络以重新载入内容。", "重新挂载", false))) return;
+  await act(async () => {
+    await request({ Action: "stop", ID: r.ID });
+    await request({ Action: "start", ID: r.ID, Confirm: true });
+    message = "磁盘已重新挂载。";
+  });
+}
+function roleControl(r: Role) {
+  return button(
+    r.Running
+      ? r.Kind === "mount"
+        ? "卸载磁盘"
+        : "暂停" + (r.Kind === "server" ? "服务端" : "共享")
+      : "恢复" +
+          (r.Kind === "mount"
+            ? "挂载"
+            : r.Kind === "server"
+              ? "服务端"
+              : "共享"),
+    () => void toggleRole(r),
+  );
+}
+function sidebar() {
+  const aside = node("aside");
+  const brand = node("div", "", "brand");
+  const mark = node("div", "", "brand-mark");
+  mark.append(icon("leaf"));
+  brand.append(mark, node("strong", "Peerfold"));
+  aside.append(brand);
+  const nav = node("nav");
+  for (const [id, glyph, label] of [
+    ["overview", "home", "概览"],
+    ["shares", "folder", "共享文件夹"],
+    ["network", "network", "网络连接"],
+  ])
+    nav.append(
+      button(
+        label,
+        () => changePage(id),
+        "nav-item" + (page === id ? " selected" : ""),
+        glyph,
+      ),
+    );
+  aside.append(nav);
+  const bottom = node("div", "", "sidebar-bottom");
+  bottom.append(
+    button(
+      "设置与维护",
+      () => changePage("settings"),
+      "nav-item" + (page === "settings" ? " selected" : ""),
+      "settings",
+    ),
+    node("div", "Mac 预览版  ·  0.1", "version"),
+  );
+  aside.append(bottom);
+  return aside;
+}
+function welcome() {
+  const content = node("div", "", "welcome");
+  const symbol = node("div", "", "welcome-symbol");
+  symbol.append(icon("leaf"));
+  content.append(
+    symbol,
+    node("h1", "连接电脑，访问共享文件。"),
+    node("p", "共享本机文件夹，或把网络共享挂载到这台 Mac。"),
+  );
+  const choices = node("div", "", "choices");
+  for (const [mode, glyph, title, detail] of [
+    [
+      "create",
+      "network",
+      "创建新网络",
+      "这台 Mac 作为服务端，使用期间保持在线",
+    ],
+    ["join", "folder", "加入已有网络", "粘贴一次连接信息，开始共享或访问文件"],
+  ]) {
+    const b = button("", () => startSetup(mode), "choice");
+    const mark = node("div", "", "choice-icon");
+    mark.append(icon(glyph));
+    b.append(mark, node("strong", title), node("span", detail), icon("arrow"));
+    choices.append(b);
+  }
+  const note = node("div", "", "welcome-note");
+  note.append(
+    icon("check"),
+    node("span", "主程序已包含，无需安装 Go"),
+    node("span", "挂载时再检查 macFUSE", "muted"),
+  );
+  content.append(choices, note);
+  return content;
+}
+function folderRow(r: Role, name: string, path: string, removable = false) {
+  const row = node("div", "", "folder-row");
+  const glyph = node("div", "", "folder-glyph");
+  glyph.append(icon("folder"));
+  const text = node("div", "", "grow");
+  text.append(node("strong", name), node("span", path, "path"));
+  row.append(
+    glyph,
+    text,
+    button(
+      removable ? "打开" : "在 Finder 中显示",
+      () =>
+        void act(async () => {
+          await invoke("open_folder", { id: r.ID, share: name });
+        }),
+    ),
+  );
+  if (removable)
+    row.append(button("取消共享", () => void removeShare(r, name)));
+  return row;
+}
+async function removeShare(r: Role, name: string) {
+  if (
+    !(await confirmAction(
+      "取消共享“" + name + "”？",
+      "本地文件保留，其他电脑将无法通过这个入口访问。",
+      "取消共享",
+      true,
+    ))
+  )
+    return;
+  const shares = { ...r.Shares };
+  delete shares[name];
+  await act(async () => {
+    await request({ Action: "shares", ID: r.ID, Shares: shares });
+    message = "共享列表已更新。";
+  });
+}
+function overview(main: HTMLElement) {
+  if (!state?.Roles.length) {
+    main.append(welcome());
+    return;
+  }
+  const drive = state.Roles.find((r) => r.Kind === "mount");
+  const server = state.Roles.find((r) => r.Kind === "server");
+  const clients = state.Roles.filter((r) => r.Kind === "client");
+  main.append(
+    heading(
+      "概览",
+      "这台电脑 · " + state.Device,
+      button(
+        "刷新",
+        () =>
+          void act(async () => {
+            await request({ Action: "status" });
+            message = "状态已更新。";
+          }),
+        "",
+        "refresh",
+      ),
+    ),
+  );
+  const connection = node("div", "", "connection-bar");
+  connection.append(
+    dot(state.Roles.some((r) => r.Running)),
+    node(
+      "strong",
+      state.Roles.some((r) => r.Running) ? "本机功能已启动" : "本机功能已暂停",
+    ),
+    node("span", "", "divider"),
+    node("span", server ? "本机创建的网络" : "已保存的网络"),
+    node(
+      "code",
+      server?.Listen || state.Roles.find((r) => r.Server)?.Server || "",
+    ),
+    button("连接信息", () => changePage("network"), "text-button", "arrow"),
+  );
+  main.append(connection);
+  const driveActions = actions();
+  if (drive?.Running && !drive.Waiting)
+    driveActions.append(
+      button("重新挂载", () => void remountDrive(drive)),
+      button(
+        "打开磁盘",
+        () =>
+          void act(async () => {
+            await invoke("open_folder", { id: drive.ID, share: null });
+          }),
+        "primary",
+      ),
+    );
+  driveActions.append(
+    drive
+      ? roleControl(drive)
+      : button("设置挂载", () => startSetup("add", true), "primary"),
+  );
+  const disk = panel(
+    "网络磁盘",
+    drive ? status(drive) + "  ·  " + drive.MountPoint : "尚未设置",
+    "drive",
+    driveActions,
+  );
+  if (drive && (!drive.Running || drive.Waiting))
+    disk.append(
+      node(
+        "div",
+        "恢复时先检查网络名额，再检查本机驱动。每个网络同时允许一台电脑挂载。",
+        "inline-tip",
+      ),
+    );
+  main.append(disk);
+  if (drive?.Running && !drive.Waiting)
+    disk.append(node("div", "FSKit 预览模式下，远端新增、删除或替换文件后可能受系统缓存影响。请先保存并关闭磁盘中的文件，再点击重新挂载载入最新内容。", "inline-tip"));
+  const shares = panel(
+    "本机共享",
+    clients.length
+      ? clients.reduce((n, r) => n + Object.keys(r.Shares || {}).length, 0) +
+          " 个共享文件夹"
+      : "选择文件夹，让网络里的电脑访问",
+    "folder",
+    button("添加文件夹", addShare, "", "plus"),
+  );
+  for (const r of clients) {
+    const label = node("div", "", "client-label");
+    label.append(
+      dot(r.Running),
+      node("span", r.Name),
+      node("span", status(r), "muted"),
+    );
+    shares.append(label);
+    for (const [name, path] of Object.entries(r.Shares || {}))
+      shares.append(folderRow(r, name, path));
+    const end = node("div", "", "panel-end");
+    end.append(roleControl(r));
+    shares.append(end);
+  }
+  main.append(shares);
+  if (server) {
+    const note = node("section", "", "server-note");
+    note.append(
+      icon("network"),
+      textGroup(
+        "这台 Mac 同时是服务端",
+        "其他电脑访问文件时，请保持这台电脑在线。",
+      ),
+      roleControl(server),
+    );
+    main.append(note);
+  }
+}
+function sharesPage(main: HTMLElement) {
+  main.append(
+    heading(
+      "共享文件夹",
+      "选择你希望其他电脑访问的目录。",
+      button("添加文件夹", addShare, "primary", "plus"),
+    ),
+  );
+  const clients = state?.Roles.filter((r) => r.Kind === "client") || [];
+  if (!clients.length) {
+    main.append(
+      panel(
+        "还没有共享文件夹",
+        "文件保留在这台 Mac，网络中的可信设备可以读写。",
+        "folder",
+        button("选择文件夹", addShare, "primary"),
+      ),
+    );
+    return;
+  }
+  for (const r of clients) {
+    const card = panel(r.Name, status(r), "folder", roleControl(r));
+    for (const [name, path] of Object.entries(r.Shares || {}))
+      card.append(folderRow(r, name, path, true));
+    main.append(card);
+  }
+}
+function input(
+  label: string,
+  value: string,
+  onInput: (value: string) => void,
+  placeholder = "",
+  password = false,
+) {
+  const group = node("label", label);
+  const field = node("input");
+  field.value = value;
+  field.placeholder = placeholder;
+  field.type = password ? "password" : "text";
+  field.autocomplete = "off";
+  field.spellcheck = false;
+  field.oninput = () => onInput(field.value);
+  group.append(field);
+  return group;
+}
+function networkPage(main: HTMLElement) {
+  const server = state?.Roles.find((r) => r.Kind === "server");
+  main.append(
+    heading(
+      "网络连接",
+      server ? "分享连接信息，让其他电脑加入。" : "管理这台 Mac 的服务端连接。",
+    ),
+  );
+  const card = panel(
+    server ? "本机创建的网络" : "当前网络",
+    server
+      ? "监听地址 · " + server.Listen
+      : state?.Roles[0]?.Server || "尚未配置",
+    "network",
+  );
+  if (server) {
+    card.append(
+      node("p", "完整连接信息包含登记凭据，请只分享给可信设备。", "body-copy"),
+      button(
+        invitations.length ? "隐藏完整连接信息" : "显示完整连接信息",
+        () => {
+          if (invitations.length) {
+            invitations = [];
+            render();
+            return;
+          }
+          void act(async () => {
+            invitations =
+              (await request({ Action: "invite" })).Invitations || [];
+          });
+        },
+        "primary",
+      ),
+    );
+    invitations.forEach((text) => {
+      const row = node("div", "", "invite");
+      row.append(
+        node("code", text),
+        button(
+          "复制",
+          () => {
+            void invoke("copy_connection", { text })
+              .then(() => {
+                message = "连接信息已复制。";
+                render();
+              })
+              .catch(() => {
+                warning = "请手动选择并复制连接信息。";
+                render();
+              });
+          },
+          "",
+          "copy",
+        ),
+      );
+      card.append(row);
+    });
+  } else {
+    let connection = "";
+    card.append(
+      node(
+        "p",
+        "更新前请先暂停共享并卸载磁盘。已暂停的功能会保持暂停。",
+        "body-copy",
+      ),
+      input(
+        "完整连接信息",
+        "",
+        (value) => (connection = value),
+        "peerfold://join?...",
+      ),
+      button(
+        "更新连接信息",
+        () => {
+          void (async () => {
+            if (
+              await confirmAction(
+                "更新连接信息？",
+                "设置与目录保留，已暂停功能继续暂停。",
+                "保存连接",
+              )
+            )
+              await act(async () => {
+                await request({ Action: "connection", Connection: connection });
+                message = "连接信息已更新。";
+              });
+          })();
+        },
+        "primary",
+      ),
+    );
+  }
+  main.append(card);
+  if (server) main.append(topologyPanel());
+}
+function remoteHost(address: string): string {
+  if (address.startsWith("[")) return address.slice(1, address.indexOf("]"));
+  const split = address.lastIndexOf(":");
+  return split > -1 ? address.slice(0, split) : address;
+}
+function connectedAt(value: string): string {
+  const time = new Date(value);
+  return Number.isFinite(time.getTime()) && time.getFullYear() > 1970
+    ? "接入于 " +
+        time.toLocaleString("zh-CN", {
+          month: "numeric",
+          day: "numeric",
+          hour: "2-digit",
+          minute: "2-digit",
+        })
+    : "连接时间未知";
+}
+function topologyNode(
+  name: string,
+  detail: string,
+  glyph: string,
+  online: boolean,
+  extra?: string,
+) {
+  const card = node("div", "", "topology-node");
+  const top = node("div", "", "topology-node-top");
+  const mark = node("div", "", "topology-icon");
+  mark.append(icon(glyph));
+  const text = node("div", "", "grow");
+  text.append(node("strong", name), node("span", detail, "topology-detail"));
+  top.append(mark, text, dot(online));
+  card.append(top);
+  if (extra) card.append(node("span", extra, "topology-extra"));
+  return card;
+}
+function topologyPanel(): HTMLElement {
+  const refreshButton = button(
+    topologyLoading ? "刷新中…" : "刷新拓扑",
+    () => void refreshTopology(),
+    "",
+    "refresh",
+  );
+  refreshButton.disabled = busy || topologyLoading;
+  const card = panel(
+    "在线拓扑",
+    "查看当前连接到这个服务端的共享客户端和挂载端。",
+    "network",
+    refreshButton,
+  );
+  card.classList.add("topology-panel");
+  if (topologyLoading && !topology) {
+    card.append(node("p", "正在查询服务端在线设备…", "topology-message"));
+    return card;
+  }
+  const error = topologyError || topology?.Error;
+  if (error || !topology?.Reachable) {
+    card.append(
+      node(
+        "p",
+        error || "暂时无法读取在线设备，请点击刷新重试。",
+        "topology-message",
+      ),
+    );
+    return card;
+  }
+  const summary = node("div", "", "topology-summary");
+  summary.append(
+    node("span", "共享客户端 " + topology.Clients.length),
+    node("span", "挂载端 " + topology.Mounts.length + " / 1"),
+  );
+  card.append(summary);
+  const graph = node("div", "", "topology-graph");
+  graph.setAttribute("aria-label", "共享客户端经服务端连接挂载端");
+  const clients = node("div", "", "topology-group topology-clients");
+  clients.append(node("h3", "共享客户端"));
+  const clientNodes = node("div", "", "topology-nodes");
+  clients.append(clientNodes);
+  if (!topology.Clients.length)
+    clientNodes.append(node("div", "暂无共享客户端接入", "topology-empty"));
+  for (const client of topology.Clients) {
+    const extra =
+      connectedAt(client.Since) + (client.Aggregate ? " · 聚合客户端" : "");
+    clientNodes.append(
+      topologyNode(
+        client.Name || "未命名客户端",
+        remoteHost(client.RemoteAddr),
+        "folder",
+        true,
+        extra,
+      ),
+    );
+  }
+  const server = node("div", "", "topology-server");
+  server.append(
+    node("h3", "服务端"),
+    topologyNode(
+      topology.ServerName,
+      "本机 · " + topology.Address,
+      "network",
+      true,
+    ),
+  );
+  const mounts = node("div", "", "topology-group topology-mounts");
+  mounts.append(node("h3", "挂载端"));
+  const mountNodes = node("div", "", "topology-nodes");
+  mounts.append(mountNodes);
+  if (!topology.Mounts.length)
+    mountNodes.append(node("div", "挂载名额空闲", "topology-empty"));
+  for (const mount of topology.Mounts) {
+    const device = topologyNode(
+      mount.Name || "未命名挂载端",
+      remoteHost(mount.RemoteAddr),
+      "drive",
+      true,
+      connectedAt(mount.Since),
+    );
+    device.append(node("span", mount.MountPoint, "topology-path"));
+    mountNodes.append(device);
+  }
+  graph.append(clients, server, mounts);
+  card.append(graph);
+  const updated = new Date(topology.CheckedAt).toLocaleTimeString("zh-CN");
+  card.append(
+    node(
+      "p",
+      "最近更新 " +
+        updated +
+        " · 页面打开时每 15 秒刷新，断开的设备会从图中移除。",
+      "topology-footnote",
+    ),
+  );
+  return card;
+}
+async function refreshTopology() {
+  if (topologyLoading || busy || !state?.Roles.some((r) => r.Kind === "server"))
+    return;
+  topologyLoading = true;
+  topologyError = "";
+  const currentRequest = ++topologyRequest;
+  if (
+    page === "network" &&
+    !modalResolve &&
+    !(document.activeElement instanceof HTMLInputElement)
+  )
+    render();
+  try {
+    const reply = await request({ Action: "topology" }, true);
+    if (currentRequest === topologyRequest) topology = reply.Topology;
+  } catch (err) {
+    if (currentRequest === topologyRequest) {
+      topology = null;
+      topologyError = err instanceof Error ? err.message : String(err);
+    }
+  } finally {
+    if (currentRequest === topologyRequest) topologyLoading = false;
+    if (
+      page === "network" &&
+      !busy &&
+      !modalResolve &&
+      !(document.activeElement instanceof HTMLInputElement)
+    )
+      render();
+  }
+}
+async function maintenance(action: string) {
+  if (
+    action !== "doctor" &&
+    !(await confirmAction(
+      action === "clean" ? "清理本机日志？" : "重置本机全部角色设置？",
+      action === "clean"
+        ? "运行中的日志会保留。设置和共享文件保留。"
+        : "请先停止全部功能。角色配置和凭据会被删除，需要重新登记。共享文件保留。",
+      action === "clean" ? "清理日志" : "重置设置",
+      action === "reset",
+    ))
+  )
+    return;
+  await act(async () => {
+    message = await invoke<string>("maintenance", { action });
+    await request({ Action: "status" }, true);
+  });
+}
+function settingsPage(main: HTMLElement) {
+  main.append(heading("设置与维护", "本机环境、后台运行和数据管理。"));
+  const login = panel(
+    "登录自启",
+    "恢复已启用的功能，保留手动暂停状态。",
+    "refresh",
+  );
+  const toggle = button(
+    "",
+    () =>
+      void act(async () => {
+        await request({ Action: "login", Enabled: !state?.Login });
+        message = "登录自启已更新。";
+      }),
+    "toggle" + (state?.Login ? " on" : ""),
+  );
+  toggle.role = "switch";
+  toggle.setAttribute("aria-checked", String(!!state?.Login));
+  toggle.setAttribute("aria-label", "登录自启");
+  toggle.append(node("span"));
+  login.firstElementChild?.append(toggle);
+  main.append(login);
+  const environment = panel(
+    "运行环境",
+    "主程序已包含，无需 Go 或编译器。",
+    "check",
+    button(
+      "检查 FSKit 挂载环境",
+      () =>
+        void act(async () => {
+          driver = (await request({ Action: "driver" })).DriverReady;
+        }),
+    ),
+  );
+  if (driver !== null)
+    environment.append(
+      node(
+        "div",
+        driver ? "FSKit 挂载环境已就绪" : "FSKit 挂载环境尚未就绪",
+        "environment-result",
+      ),
+    );
+  environment.append(
+    node(
+      "div",
+      "挂载使用 macFUSE 的 FSKit 用户态后端，需要 macOS 15.4+。安装后在登录项与扩展中启用文件系统扩展，保持默认启动安全策略。",
+      "inline-tip",
+    ),
+    actions(
+      button(
+        "macFUSE 官方安装说明",
+        () => void invoke("open_help", { topic: "driver" }),
+      ),
+      button(
+        "打开文件系统扩展设置",
+        () => void invoke("open_help", { topic: "extensions" }),
+      ),
+      button(
+        "打开 macFUSE 应用",
+        () => void invoke("open_help", { topic: "macfuse" }),
+      ),
+    ),
+  );
+  main.append(environment);
+  const tools = panel(
+    "日志与设置",
+    "维护前请先停止本机功能。共享文件始终保留。",
+    "settings",
+  );
+  tools.append(
+    actions(
+      button("检查环境", () => void maintenance("doctor")),
+      button("清理日志", () => void maintenance("clean")),
+      button("重置设置", () => void maintenance("reset")),
+    ),
+  );
+  main.append(tools);
+  const exit = panel(
+    "关闭与移除",
+    "关闭窗口后，后台共享和挂载继续运行。",
+    "info",
+  );
+  exit.append(
+    actions(
+      button("关闭界面，后台继续运行", () => void invoke("quit_app")),
+      button("停止全部并退出", () => void stopAndQuit()),
+      button(
+        "移除应用说明",
+        () =>
+          void confirmAction(
+            "移除这个 Mac 预览版",
+            "先关闭登录自启，再使用“停止全部并退出”，然后将 Peerfold.app 移到废纸篓。设置、凭据、日志和共享文件保留。",
+            "知道了",
+          ),
+      ),
+    ),
+  );
+  main.append(
+    exit,
+    node(
+      "p",
+      "Peerfold " +
+        (state?.Version || "") +
+        " · Tauri + 系统 WebView · Go 核心",
+      "small-copy",
+    ),
+  );
+}
+async function stopAndQuit() {
+  if (
+    await confirmAction(
+      "停止全部功能并退出？",
+      "磁盘将卸载，共享会暂停。本机服务端停止后整个网络将断开。",
+      "停止并退出",
+      true,
+    )
+  )
+    await act(async () => {
+      await request({ Action: "stop_all", Confirm: true });
+      await invoke("quit_app");
+    });
+}
+function setupPage(main: HTMLElement) {
+  const s = setup!;
+  main.append(
+    heading(
+      editingRole
+        ? "添加共享文件夹"
+        : s.mode === "add"
+          ? "添加本机功能"
+          : "设置这台 Mac",
+      "确认连接与目录后，保存并启动。",
+      button("取消", () => changePage("overview")),
+    ),
+  );
+  const card = node("section", "", "panel setup-panel");
+  if (!editingRole && s.mode !== "add") {
+    const segment = node("div", "", "segmented");
+    for (const [mode, label] of [
+      ["create", "创建新网络"],
+      ["join", "加入已有网络"],
+    ])
+      segment.append(
+        button(
+          label,
+          () => {
+            s.mode = mode;
+            render();
+          },
+          s.mode === mode ? "active" : "",
+        ),
+      );
+    card.append(segment);
+  }
+  if (!editingRole && s.mode === "create") {
+    card.append(
+      node(
+        "div",
+        "以下选择均包含服务端。使用这个网络期间，请保持这台 Mac 在线。",
+        "info-box",
+      ),
+      input("监听地址", s.listen, (v) => (s.listen = v)),
+    );
+  } else if (
+    !editingRole &&
+    !(s.mode === "add" && state?.Roles.some((r) => r.Kind === "server"))
+  ) {
+    card.append(
+      input(
+        "完整连接信息",
+        s.connection,
+        (v) => (s.connection = v),
+        "粘贴 peerfold://join?...",
+      ),
+      button(
+        s.manual ? "收起单独填写" : "分别填写地址和登录码",
+        () => {
+          s.manual = !s.manual;
+          render();
+        },
+        "text-button",
+      ),
+    );
+    if (s.manual) {
+      const row = node("div", "", "two-fields");
+      row.append(
+        input(
+          "服务端地址",
+          s.address,
+          (v) => (s.address = v),
+          "192.168.1.20:7000",
+        ),
+        input("登录码", s.code, (v) => (s.code = v), "PF1.…", true),
+      );
+      card.append(row);
+    }
+  }
+  if (!editingRole) {
+    card.append(input("电脑名称", s.name, (v) => (s.name = v)));
+    const options = node("div", "", "feature-choices");
+    for (const [key, label] of [
+      ["share", "共享本机文件夹"],
+      ["mount", "挂载网络磁盘"],
+    ] as const) {
+      const group = node("label");
+      const check = node("input");
+      check.type = "checkbox";
+      check.checked = s[key];
+      check.onchange = () => {
+        s[key] = check.checked;
+        render();
+      };
+      group.append(check, node("span", label));
+      options.append(group);
+    }
+    card.append(options);
+    if (!s.share && !s.mount)
+      card.append(
+        node(
+          "p",
+          s.mode === "create" ? "仅运行服务端。" : "请至少选择一个功能。",
+          "small-copy",
+        ),
+      );
+  }
+  if (s.share || editingRole) {
+    const section = node("div", "", "form-section");
+    section.append(
+      node("h3", "共享文件夹"),
+      input("共享名称", s.shareName, (v) => (s.shareName = v)),
+    );
+    const path = input(
+      "本机目录",
+      s.folder,
+      (v) => (s.folder = v),
+      "选择要共享的文件夹",
+    );
+    const row = node("div", "", "input-action");
+    row.append(
+      path,
+      button("选择文件夹", () => {
+        void invoke<string | null>("choose_folder")
+          .then((folder) => {
+            if (folder) {
+              s.folder = folder;
+              s.shareName =
+                folder.split("/").filter(Boolean).pop() || "工作资料";
+              render();
+            }
+          })
+          .catch((err) => {
+            warning = String(err);
+            render();
+          });
+      }),
+    );
+    section.append(
+      row,
+      node(
+        "p",
+        "网络中的可信设备可以读写这个目录，文件保留在本机。",
+        "small-copy",
+      ),
+    );
+    card.append(section);
+  }
+  if (s.mount && !editingRole) {
+    const section = node("div", "", "form-section");
+    section.append(
+      node("h3", "网络磁盘"),
+      input("磁盘位置", s.mountPoint, (v) => (s.mountPoint = v)),
+      node(
+        "p",
+        "每个网络同时允许一台电脑挂载。缺少驱动时，共享功能可以继续运行。",
+        "small-copy",
+      ),
+    );
+    card.append(section);
+  }
+  const end = actions(
+    button("取消", () => changePage("overview")),
+    button("保存并启动", () => void saveSetup(), "primary"),
+  );
+  end.classList.add("right");
+  card.append(end);
+  main.append(card);
+}
+async function saveSetup() {
+  const s = setup!;
+  if (
+    !(await confirmAction(
+      "保存并启动这些功能？",
+      (s.share ? "共享目录：" + s.folder + "。" : "") +
+        (s.mount ? "磁盘位置：" + s.mountPoint + "。" : "") +
+        (s.mode === "create" ? "这台 Mac 将运行服务端。" : "") +
+        "网络内可信设备可以读写共享目录。",
+      "保存并启动",
+    ))
+  )
+    return;
+  await act(async () => {
+    if (editingRole)
+      await request({
+        Action: "shares",
+        ID: editingRole.ID,
+        Shares: { ...editingRole.Shares, [s.shareName]: s.folder },
+      });
+    else
+      await request({
+        Action: "configure",
+        Mode: s.mode,
+        Connection: s.manual ? "" : s.connection,
+        Address: s.address,
+        Code: s.code,
+        Name: s.name,
+        Listen: s.listen,
+        Share: s.share,
+        Mount: s.mount,
+        Shares: s.share ? { [s.shareName]: s.folder } : {},
+        MountPoint: s.mountPoint,
+      });
+    setup = null;
+    editingRole = null;
+    page = "overview";
+    message = "设置已保存。";
+  });
+}
+function render() {
+  app.replaceChildren(sidebar());
+  const main = node("main");
+  if (warning) {
+    const notice = node("div", "", "notice warning");
+    notice.append(icon("info"));
+    const body = node("div", "", "grow");
+    body.append(node("strong", "需要你处理"), node("p", warning));
+    if (
+      warning.includes("macFUSE") ||
+      warning.includes("FSKit") ||
+      warning.includes("驱动")
+    )
+      body.append(
+        actions(
+          button(
+            "macFUSE 安装说明",
+            () => void invoke("open_help", { topic: "driver" }),
+          ),
+          button(
+            "文件系统扩展设置",
+            () => void invoke("open_help", { topic: "extensions" }),
+          ),
+          button(
+            "打开 macFUSE 应用",
+            () => void invoke("open_help", { topic: "macfuse" }),
+          ),
+        ),
+      );
+    notice.append(
+      body,
+      button(
+        "×",
+        () => {
+          warning = "";
+          render();
+        },
+        "icon-button",
+      ),
+    );
+    main.append(notice);
+  }
+  if (message) {
+    const notice = node("div", "", "notice success");
+    notice.append(icon("check"), node("span", message));
+    main.append(notice);
+  }
+  if (page === "setup" && setup) setupPage(main);
+  else if (page === "shares") sharesPage(main);
+  else if (page === "network") networkPage(main);
+  else if (page === "settings") settingsPage(main);
+  else overview(main);
+  const footer = node("footer");
+  footer.append(
+    node("span", busy ? "正在处理，请稍候…" : "关闭窗口后，后台功能继续运行"),
+    node("span", busy ? "处理中" : "本机模式", "footer-status"),
+  );
+  main.append(footer);
+  app.append(main, node("div", "", "modal-host"));
+  app.lastElementChild!.id = "modal";
+}
+async function refresh() {
+  try {
+    await request({ Action: "status" }, true);
+    if (page === "network") await refreshTopology();
+    if (
+      page !== "setup" &&
+      !busy &&
+      !modalResolve &&
+      !(document.activeElement instanceof HTMLInputElement)
+    )
+      render();
+  } catch (err) {
+    warning = String(err);
+    render();
+  }
+}
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && modalResolve) {
+    document.querySelector("#modal")!.replaceChildren();
+    modalResolve(false);
+    modalResolve = null;
+  }
+});
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && !busy && !modalResolve) void refresh();
+});
+setInterval(() => {
+  if (!document.hidden && !busy && !modalResolve && page !== "setup")
+    void refresh();
+}, 15000);
+render();
+void (async () => {
+  try {
+    await request({ Action: "status" }, true);
+    render();
+    await act(async () => {
+      await request({ Action: "resume" });
+    });
+  } catch (err) {
+    warning = String(err);
+    render();
+  }
+})();

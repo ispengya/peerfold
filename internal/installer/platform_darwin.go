@@ -44,26 +44,30 @@ func platformProcesses(paths []string) ([]string, error) {
 }
 
 func platformStartups(l Layout, components []Component) ([]Startup, error) {
-	// Only the server offers login startup. Refuse to remove edited entries.
+	var entries []Startup
 	for _, c := range components {
-		if c.Name != "server" {
+		if c.Name != "server" && c.Name != "resume" {
 			continue
 		}
-		path := filepath.Join(l.Home, "Library", "LaunchAgents", "com.peerfold.server.plist")
+		path := filepath.Join(l.Home, "Library", "LaunchAgents", "com.peerfold."+c.Name+".plist")
 		if err := safePath(l.Home, path); err != nil {
 			return nil, err
 		}
 		data, err := os.ReadFile(path)
 		if os.IsNotExist(err) {
-			return nil, nil
+			continue
 		}
 		if err != nil {
 			return nil, err
 		}
-		if string(data) != launchagent.Plist(l.Bin, "server", "server --daemon") {
+		args := "server --daemon"
+		if c.Name == "resume" {
+			args = "resume"
+		}
+		if string(data) != launchagent.Plist(l.Bin, c.Name, args) {
 			return nil, errors.New("自启动项无法确认归属，已保留：" + path)
 		}
-		return []Startup{{Name: c.Name, Path: path, Value: string(data)}}, nil
+		entries = append(entries, Startup{Name: c.Name, Path: path, Value: string(data)})
 	}
-	return nil, nil
+	return entries, nil
 }

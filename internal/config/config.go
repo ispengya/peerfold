@@ -13,6 +13,9 @@ import (
 // for a config that declares no shares; a caller that needs an initialized
 // map should start from Default.
 type Config struct {
+	// Paused records an explicit menu pause across launches and logins.
+	Paused bool `json:"paused,omitempty"`
+
 	Listen     string            `json:"listen"`
 	Server     string            `json:"server"`
 	ClientName string            `json:"client_name"`

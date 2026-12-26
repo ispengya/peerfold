@@ -897,3 +897,38 @@ func TestEventsCannotPatchAListingThroughDotDot(t *testing.T) {
 		t.Fatal("a root tombstone wiped the event table; it must be ignored")
 	}
 }
+
+func TestPendingDirectoryCanBeListedBeforeIndexUpdate(t *testing.T) {
+	m := newTestMount(t)
+	f := fakeOf(t, m)
+	f.addDir("/a")
+	if code := m.Mkdir("/a/sub", 0o755); code != 0 {
+		t.Fatalf("Mkdir = %d", code)
+	}
+	f.listErrPath = "/a/sub"
+	f.listErr = errNotFound
+	if names := readdirNames(t, m, "/a/sub"); len(names) != 2 {
+		t.Fatalf("new directory entries = %v", names)
+	}
+	fh, code := m.Create("/a/sub/nested.txt", 0o644, OReadWrite)
+	if code != 0 {
+		t.Fatalf("Create in new directory = %d", code)
+	}
+	if code := m.Release("/a/sub/nested.txt", fh); code != 0 {
+		t.Fatalf("Release = %d", code)
+	}
+}
+
+func TestPendingDirectoryPreservesListingFailure(t *testing.T) {
+	m := newTestMount(t)
+	f := fakeOf(t, m)
+	f.addDir("/a")
+	if code := m.Mkdir("/a/sub", 0o755); code != 0 {
+		t.Fatalf("Mkdir = %d", code)
+	}
+	f.listErrPath = "/a/sub"
+	f.listErr = errPermission
+	if code := m.Readdir("/a/sub", func(string, *Stat, int64) bool { return true }, 0, 0); code != -EACCES {
+		t.Fatalf("Readdir = %d, want -EACCES", code)
+	}
+}

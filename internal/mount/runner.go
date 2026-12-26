@@ -13,9 +13,11 @@ import (
 // Runner owns the driver and the backend session for one mounted filesystem.
 // Process signals belong to the CLI; embedders stop a Runner via its context.
 type Runner struct {
-	Mount  string
-	Caller Caller
-	Opts   Options
+	// OnReady runs when the initialized filesystem is visible to the OS.
+	OnReady func()
+	Mount   string
+	Caller  Caller
+	Opts    Options
 	// Reconnect is retained for callers using the original API. New callers
 	// should use ReconnectContext so cancellation also interrupts dialing.
 	Reconnect        Reconnector
@@ -63,8 +65,27 @@ func (r *Runner) Run(ctx context.Context) error {
 		return err
 	}
 	ready := make(chan struct{})
-	host, m := newHost(r.Caller, r.Opts, func() { close(ready) })
-	return r.runDriver(ctx, host, m, ready)
+	host, m := newHost(r.Caller, r.Opts, func() {
+		close(ready)
+	}, r.Mount)
+	readyCtx, stopReady := context.WithCancel(ctx)
+	defer stopReady()
+	notified := make(chan struct{})
+	go func() {
+		defer close(notified)
+		select {
+		case <-readyCtx.Done():
+			return
+		case <-ready:
+		}
+		if err := waitPlatformMount(readyCtx, r.Mount); err == nil && r.OnReady != nil {
+			r.OnReady()
+		}
+	}()
+	err = r.runDriver(ctx, platformDriver(host, r.Mount), m, ready)
+	stopReady()
+	<-notified
+	return err
 }
 
 func (r *Runner) runDriver(ctx context.Context, host mountDriver, m *Mount, ready <-chan struct{}) error {
@@ -95,7 +116,9 @@ func (r *Runner) runDriver(ctx context.Context, host mountDriver, m *Mount, read
 			case <-mountDone:
 				return
 			}
-			host.Unmount()
+			if !host.Unmount() {
+				log.Printf("mount: driver refused to unmount %s", r.Mount)
+			}
 		case <-mountDone:
 		}
 	}()
@@ -107,7 +130,13 @@ func (r *Runner) runDriver(ctx context.Context, host mountDriver, m *Mount, read
 	m.StopWatch()
 	m.FlushAll()
 	_ = m.Close()
-	if !mounted {
+	initialized := false
+	select {
+	case <-ready:
+		initialized = true
+	default:
+	}
+	if !mounted || !initialized {
 		return errors.New("mount: " + r.Mount + " could not be mounted")
 	}
 	if sessionErr != nil && !errors.Is(sessionErr, context.Canceled) {

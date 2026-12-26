@@ -2,7 +2,10 @@
 package service
 
 import (
+	"bufio"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -134,4 +137,52 @@ func LaunchBackground(args []string) (int, error) {
 		return 0, err
 	}
 	return cmd.Process.Pid, nil
+}
+
+// StartRole waits for the child to acknowledge successful initialization.
+// The pipe is closed on readiness, so a detached role never depends on its
+// parent remaining alive. Startup errors arrive over the same private pipe.
+func StartRole(args ...string) error {
+	if len(args) == 0 {
+		return errors.New("请选择要启动的功能")
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(exe, append([]string{"__role"}, args...)...)
+	cmd.SysProcAttr = backgroundSysProcAttr()
+	r, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	done := make(chan error, 1)
+	go func() {
+		line, err := bufio.NewReader(r).ReadString('\n')
+		if line != "ready\n" {
+			if strings.TrimSpace(line) != "" {
+				err = errors.New(strings.TrimSpace(line))
+			} else if err == nil || errors.Is(err, io.EOF) {
+				err = errors.New("进程在启动完成前退出，请检查本机日志")
+			}
+			done <- err
+			return
+		}
+		done <- nil
+	}()
+	defer func() { go cmd.Wait() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			_ = cmd.Process.Kill()
+		}
+		return err
+	case <-time.After(45 * time.Second):
+		_ = cmd.Process.Kill()
+		return fmt.Errorf("等待 %s 启动超时，请查看日志并重试", args[0])
+	}
 }

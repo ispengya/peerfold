@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"syscall"
 
 	"github.com/ispengya/peerfold/internal/config"
+	"github.com/ispengya/peerfold/internal/logging"
 	"github.com/ispengya/peerfold/internal/mount"
 	"github.com/ispengya/peerfold/internal/viewer"
 )
@@ -132,6 +134,11 @@ func runMount(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "mount: %v\n", err)
 		return 2
 	}
+	if f, err := logging.Open("peerfold-mount/log.txt"); err == nil {
+		previous := log.Writer()
+		log.SetOutput(f)
+		defer func() { log.SetOutput(previous); _ = f.Close() }()
+	}
 
 	// Say where it will mount BEFORE doing anything that can fail. The mount
 	// point has a default, and a default the user cannot see is a directory they
@@ -231,6 +238,7 @@ func runMount(args []string, stdout, stderr io.Writer) int {
 	}
 
 	r := &mount.Runner{
+		OnReady:          func() { signalReady(stdout) },
 		Mount:            mountPoint,
 		Caller:           caller,
 		Opts:             opts,

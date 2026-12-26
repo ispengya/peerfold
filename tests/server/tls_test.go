@@ -13,6 +13,7 @@ import (
 	"github.com/ispengya/peerfold/internal/identity"
 	"github.com/ispengya/peerfold/internal/proto"
 	"github.com/ispengya/peerfold/internal/server"
+	"github.com/ispengya/peerfold/internal/viewer"
 )
 
 type secureFixture struct {
@@ -221,4 +222,32 @@ func TestEnrollmentDoesNotChangeARecordedRole(t *testing.T) {
 	if env.Err == "" {
 		t.Fatal("the master code changed a name's role from client to viewer")
 	}
+}
+
+func TestBusyMountDoesNotRotateCredential(t *testing.T) {
+	f := startSecure(t)
+	tlsConfig, err := identity.ClientTLSConfig(f.fingerprint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := viewer.DialConfig{TLS: tlsConfig, Token: f.viewerToken}
+	active, err := viewer.DialMountWithConfig(f.addr, "mount", "/drive", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer active.Close()
+	enrollment := viewer.DialConfig{TLS: tlsConfig, Token: f.enrollSecret}
+	if second, err := viewer.DialMountWithConfig(f.addr, "mount", "/other", enrollment); err == nil {
+		second.Close()
+		t.Fatal("second mount accepted")
+	}
+	if query, err := viewer.DialWithConfig(f.addr, "mount", enrollment); err == nil {
+		query.Close()
+		t.Fatal("active mount credential was re-enrolled by query")
+	}
+	query, err := viewer.DialWithConfig(f.addr, "mount", cfg)
+	if err != nil {
+		t.Fatalf("original token invalidated: %v", err)
+	}
+	query.Close()
 }

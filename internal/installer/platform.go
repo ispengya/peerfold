@@ -118,6 +118,9 @@ func startupMatches(value, exe, component string) bool {
 		return false
 	}
 	args := strings.Fields(rest)
+	if component == "resume" {
+		return len(args) == 1 && args[0] == "resume"
+	}
 	role := strings.SplitN(component, ":", 2)[0]
 	if len(args) == 0 || args[0] != role {
 		return false

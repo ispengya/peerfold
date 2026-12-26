@@ -15,6 +15,9 @@ func CheckDriver() error {
 	if err := probeDriver(); err != nil {
 		return fmt.Errorf("%w. %s", err, driverHint())
 	}
+	if err := checkPlatformDriver(); err != nil {
+		return err
+	}
 	if runtime.GOOS == "linux" {
 		dev, err := os.OpenFile("/dev/fuse", os.O_RDWR, 0)
 		if err != nil {
@@ -47,10 +50,10 @@ func probeDriver() (err error) {
 func driverHint() string {
 	switch runtime.GOOS {
 	case "darwin":
-		return "Install macFUSE (brew install --cask macfuse or https://macfuse.github.io/), approve it in System Settings if prompted, then retry peerfold mount"
+		return "请安装最新版 macFUSE（https://macfuse.github.io/）。Peerfold 使用 FSKit 用户态挂载，需要 macOS 15.4+，并在登录项与扩展中启用 macFUSE 文件系统扩展。无需进入恢复模式或降低启动安全策略。"
 	case "windows":
-		return "Install WinFsp from https://winfsp.dev/ or run winget install --id WinFsp.WinFsp -e, then retry peerfold mount"
+		return "请在 https://winfsp.dev/ 安装 WinFsp，或运行 winget install --id WinFsp.WinFsp -e。完成后重新检查挂载。"
 	default:
-		return "Install FUSE 3 (Debian/Ubuntu: sudo apt install fuse3; Fedora: sudo dnf install fuse3), then retry peerfold mount"
+		return "请安装 FUSE 3（Debian/Ubuntu：sudo apt install fuse3，Fedora：sudo dnf install fuse3），完成后重新检查挂载。"
 	}
 }

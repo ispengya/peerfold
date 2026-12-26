@@ -47,11 +47,33 @@
 | Windows | `peerfold-windows-amd64.zip` | `peerfold-windows-arm64.zip` |
 | Linux | `peerfold-linux-amd64.tar.gz` | `peerfold-linux-arm64.tar.gz` |
 
-### 安装一次，选择角色启动
+### 打开程序并完成首次设置
 
-- macOS / Linux：在解压后的目录里打开终端，执行 `sh ./install.sh`。
-- Windows：解压后双击 `install.bat`，也可以在终端执行 `.\install.bat`。
-- 只想试用时，可在解压目录直接运行 `./peerfold --help` 或 `.\peerfold.exe --help`，后面的命令也带上路径。
+- macOS 双击「启动 Peerfold.command」，安装到电脑可双击「安装 Peerfold.command」。
+- Windows 双击「启动 Peerfold.bat」，安装到电脑可双击 install.bat。
+- Linux 在解压目录运行 sh ./start.sh，安装到电脑可运行 sh ./install.sh。
+- 安装完成可立即进入设置，以后输入 peerfold 打开中文菜单。包内「使用说明.txt」列出环境要求和维护入口。
+
+首次设置先选择创建新网络或加入已有网络，也可以进入维护与卸载。创建网络的电脑作为服务端，使用期间需要保持在线。
+
+    第 1 步 · 这台电脑如何连接？
+      1. 创建新网络（这台电脑作为服务端，使用期间需要保持在线）
+      2. 加入已有网络（粘贴完整连接信息，也可分别填写地址和登录码）
+
+    以下选项均包含服务端。使用这个网络期间，请保持这台电脑在线。
+
+    第 2 步 · 已包含服务端，这台电脑还要做什么？
+      1. 只运行服务端
+      2. 共享本机文件夹，让其他电脑访问
+      3. 访问其他电脑的文件，在本机显示为磁盘
+      4. 共享本机文件夹，同时挂载
+
+加入网络时提供共享、挂载和共享并挂载三个选项。服务端显示以 peerfold://join? 开头的完整连接信息，复制一整行并粘贴一次即可带入地址和登录码。也可分别输入地址和 PF1. 开头的登录码。共享并挂载共用这次输入，两个功能各自保存凭据并独立运行。
+每个网络同时允许一台电脑挂载，服务端会拒绝第二台挂载。程序先检查名额，再检查本机驱动。名额占用或缺少驱动时，共享仍可运行，之后从菜单重新检查挂载。
+
+关闭菜单后后台功能继续运行。再次打开会显示已保存功能及状态，提供打开磁盘、恢复功能、管理共享、暂停共享、卸载磁盘、登录自启、维护与卸载等操作。
+主菜单编号固定，直接回车或输入 0 关闭菜单。第 2 项「恢复已启用的功能」会恢复此前启用但已停止的功能。第 4 项「暂停或恢复指定功能」可单独恢复已暂停的功能，恢复前会再次确认，默认取消。
+暂停状态会保留到下次打开和登录，更新连接信息也会保留暂停状态。首次设置默认建议开启登录自启，可输入 n 关闭。直接从解压目录启用时，请保留程序路径。
 
 <details>
 <summary>从源码安装或构建发布包</summary>
@@ -79,12 +101,10 @@ sh ./setup.sh             # Linux / macOS
 
 </details>
 
-安装器先展示计划，确认后安装主程序和维护工具；再次运行即更新，保留原有设置和设备凭据。
-缺少依赖会给出安装说明并退出，不自动运行包管理器。安装完成后重新打开终端，再用
-`peerfold server`、`peerfold client` 或 `peerfold mount` 启动角色。Windows 不需要 PowerShell 脚本或 Git Bash。
+安装器先展示计划，确认后安装主程序和维护工具，再询问是否立即打开设置。再次安装可更新程序，原有设置和设备凭据会继续使用。
+安装位置为 Windows 的 %LOCALAPPDATA%\Programs\Peerfold\，Linux 和 macOS 的 ~/.local/bin/peerfold，维护工具位于 ~/.local/lib/peerfold/。
 
-安装位置：Windows `%LOCALAPPDATA%\Programs\Peerfold\`；Linux 和 macOS 主程序在 `~/.local/bin/peerfold`，
-维护工具在 `~/.local/lib/peerfold/`。安装不会自动启动服务或重新生成密钥。
+以下角色命令供需要分别控制功能的用户使用。
 
 ### 启动 server
 
@@ -121,7 +141,7 @@ peerfold client
 
 首次挂载时，程序会检查本机驱动。缺少驱动时，按提示安装后重新运行 `peerfold mount`，已保存的配置会继续使用。
 
-- macOS：安装 [macFUSE](https://macfuse.github.io/)，按系统提示授权。
+- macOS：使用 macOS 15.4+ 与最新版 [macFUSE](https://macfuse.github.io/)，挂载固定使用 FSKit 用户态后端。在「通用 → 登录项与扩展 → 文件系统扩展」中启用 macFUSE，保留默认启动安全策略。较旧 macOS 可运行服务端和共享。
 - Windows：安装 [WinFsp](https://winfsp.dev/)。
 - Linux：安装 FUSE 3（Debian / Ubuntu 可运行 `sudo apt install fuse3`），确认可以访问 `/dev/fuse`。
 
@@ -244,10 +264,10 @@ mount 在握手时声明主机名和挂载点，client 握手时声明名称，s
 
 ## 常驻运行与开机自启
 
-交互式选 **Background** 时可以启用自启：
+统一菜单可开启或关闭登录自启。登录时恢复已启用的功能，已暂停的功能保持暂停。各平台的注册位置如下。
 
 - **Windows**：写入 HKCU `...\CurrentVersion\Run`
-- **macOS**：服务端写入 `~/Library/LaunchAgents/com.peerfold.server.plist`，下次登录时启动。
+- **macOS**：统一菜单写入 `~/Library/LaunchAgents/com.peerfold.resume.plist`，下次登录时启动。
 - **桌面 Linux**：写入 `~/.config/autostart/peerfold-*.desktop`（XDG）
 - **无桌面 Linux**：用 systemd user unit
 
@@ -294,7 +314,7 @@ Windows 上是 `C:\Users\你\peerfold-server\log.txt` 这种形式。日志记�
 
 ## 维护与卸载
 
-运行维护菜单，选择清理日志、重置设置、卸载或环境检查；每次变更前都会列出具体路径并确认：
+打开 peerfold，在主菜单选择「维护与卸载」，可清理日志、重置设置、卸载或检查环境。菜单会先提示停止本机功能。也可直接运行维护工具，每次变更前会列出具体路径并确认。
 
 ```sh
 sh ./cleanup.sh       # Linux / macOS，源码目录内
