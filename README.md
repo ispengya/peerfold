@@ -34,7 +34,7 @@
 
 | 平台 / 用途 | 入口 |
 | --- | --- |
-| macOS 桌面 | 当前为 **Mac 预览版**，构建与使用见[桌面端说明](./desktop/README.md) |
+| macOS 桌面（M 系列） | 在 [Releases](https://github.com/ispengya/peerfold/releases) 下载 `peerfold-desktop-<版本>-darwin-arm64-preview.dmg`，拖入「应用程序」；安装要求见[桌面端说明](./desktop/README.md#下载与安装) |
 | Linux | [下载 CLI 包](https://github.com/ispengya/peerfold/releases/latest)，完整解压后运行 `sh ./start.sh`；安装到本机使用 `sh ./install.sh` |
 | macOS / Windows CLI | 完整解压对应平台的 CLI 包，运行 `./peerfold` 或 `.\peerfold.exe`；用于开发与自动化，无安装或启动脚本 |
 

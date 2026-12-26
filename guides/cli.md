@@ -155,7 +155,7 @@ sh ./setup.sh             # 仅 Linux
 
 macOS 桌面端构建见[桌面端说明](../desktop/README.md)；CLI 手工编译方式见下文。
 
-CLI 本地打包示例：`python3 packaging/build.py darwin-arm64`。输出目录是 `.artifacts/release/`。GitHub Actions 中的 **Release packages** 可以手动构建，推送版本标签（如 `v1.2.0`）后会发布六个平台包和 `SHA256SUMS`。
+CLI 本地打包示例：`python3 packaging/build.py darwin-arm64`。输出目录是 `.artifacts/release/`。GitHub Actions 中的 **Release packages** 可以手动构建，推送语义化版本标签（如 `v1.2.0-preview.1`）后会发布 M 系列 Mac 桌面 DMG、五个平台的 CLI 包和 `SHA256SUMS`；macOS 仅提供 ARM64。桌面端发布步骤见[桌面端说明](../desktop/README.md#构建-dmg-与发布)。
 
 ### 手工编译
 

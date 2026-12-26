@@ -2,6 +2,12 @@
 
 Tauri 2 使用系统 WKWebView 展示界面，通过子进程调用 Go 核心。前端使用原生 TypeScript 和 CSS。主程序、共享、挂载与凭据继续沿用现有实现。
 
+## 下载与安装
+
+桌面发布包仅支持 M 系列 Mac，需要 macOS 13+。在 [GitHub Releases](https://github.com/ispengya/peerfold/releases) 下载 `peerfold-desktop-<版本>-darwin-arm64-preview.dmg`，打开后将 Peerfold 拖入「应用程序」，从「应用程序」启动。升级前先停止旧版全部功能并退出。挂载网络磁盘另需 macOS 15.4+ 和 macFUSE。
+
+当前采用临时签名，尚未经过 Apple Developer ID 签名和公证。macOS 可能阻止首次打开；确认来源可信后，在「系统设置 → 隐私与安全性」查看拦截提示并允许打开。保持默认系统启动安全策略。
+
 ## 本地构建
 
 需要 Node.js、Rust、Go 1.27+、Xcode 命令行工具与 macFUSE 构建头文件。用户打开打包后的应用无需安装这些开发工具。挂载网络磁盘的用户需要 macFUSE。
@@ -15,7 +21,30 @@ Tauri 2 使用系统 WKWebView 展示界面，通过子进程调用 Go 核心。
 
     npm run desktop:build
 
-输出位于 src-tauri/target/release/bundle/macos/Peerfold.app。打包前自动编译 Go 核心和维护工具。非标准 macFUSE 头文件位置可通过 CGO_CFLAGS 指定。发布前应配置开发者签名与公证。
+输出位于 src-tauri/target/release/bundle/macos/Peerfold.app。打包前自动编译 Go 核心和维护工具。非标准 macFUSE 头文件位置可通过 CGO_CFLAGS 指定。正式发布前应配置开发者签名与公证，当前预览版使用下述 DMG 流程。
+
+## 构建 DMG 与发布
+
+在 M 系列 Mac 的 desktop 目录运行：
+
+```sh
+npm ci
+npm run test:release
+npm run desktop:release -- --version 0.2.0-preview.1
+```
+
+输出为仓库根目录的 `.artifacts/release/peerfold-desktop-0.2.0-preview.1-darwin-arm64-preview.dmg`。此命令固定构建 ARM64，统一桌面应用与 Go 核心的版本，并核对三个可执行文件的架构、嵌套签名及磁盘映像完整性。最低系统版本与 Go 1.27 的要求一致，为 macOS 13。构建使用 Cargo 锁文件，不会修改源码中的版本号。
+
+GitHub Actions 的 **Release packages** 同时构建 M 系列 Mac 的 DMG 和 CLI，以及 Linux、Windows 的 CLI 包。手动运行工作流时，只上传可从 Actions 运行详情下载的构建产物，DMG 位于 `release-desktop-darwin-arm64` 产物中。推送 `v*` 版本标签后，所有构建成功才创建 GitHub Release，附上 DMG、CLI 包和 `SHA256SUMS`。标签必须为 `v0.2.0` 或 `v0.2.0-preview.1` 这类语义化版本；带预发布后缀的标签会创建预发布 Release，不替换正式最新版。
+
+例如，提交并推送发布代码后：
+
+```sh
+git tag v0.2.0-preview.1
+git push origin v0.2.0-preview.1
+```
+
+DMG 始终标注 `preview`，发布说明会写明未公证及安装方式。当前流程不需要 Apple 账号或 GitHub Secrets。以后启用正式签名时，需要准备 Apple Developer 账号、Developer ID Application 证书及公证凭据，将其放入 GitHub Actions Secrets，并调整预览构建入口；该入口会隔离继承的 Apple 凭据，防止预览构建意外提交公证。签名和公证配置参见 [Tauri 官方说明](https://v2.tauri.app/distribute/sign/macos/)。
 
 ## 首版功能
 
@@ -32,7 +61,7 @@ Tauri 2 使用系统 WKWebView 展示界面，通过子进程调用 Go 核心。
 
 设置页的「清理日志」会原地清空已识别的历史日志，后台功能保持运行并继续记录新日志。完成后显示实际清理数量和释放空间；空日志不计入清理数，受共享目录保护或无法访问的日志会列出未清理原因。配置、凭据和共享文件保留。
 
-Mac 预览版暂不提供登录自启入口。移除时先停止全部功能并退出，再将应用移入废纸篓。共享文件与默认保留的配置均继续存在。自动卸载应用包、安装到 Applications 和正式分发流程需要后续完善。
+Mac 预览版暂不提供登录自启入口。移除时先停止全部功能并退出，再将应用移入废纸篓。共享文件与默认保留的配置均继续存在。DMG 支持拖入 Applications 安装；自动卸载应用包和正式签名公证需要后续完善。
 
 ## 本机接口
 
@@ -47,3 +76,5 @@ Mac 挂载固定使用 FSKit 用户态后端，需要 macOS 15.4+ 与最新版 m
 服务端 IP 和端口保存前会检查格式、端口占用与本机地址。保存后同步使用该服务端的本机连接，仅重启原先运行中的功能；已暂停功能保持暂停，其他网络的配置保留。重启失败时尝试恢复原设置和运行状态。其他电脑需要取得新连接信息并更新地址。
 
 同一共享客户端可以发布多个「共享名称 → 本机目录」映射。挂载端按「挂载根目录 / 设备名称 / 共享名称 / 文件」访问，各目录保持独立，文件仍保存在共享端，远程写入和删除会作用于原文件。「暂停全部共享／恢复全部共享」控制该客户端下的全部文件夹，暂停后仍显示已保存的目录与暂停状态。「移除共享文件夹」只从共享列表中移除所选目录，本机文件保留。修改列表会在原先运行时重启该客户端，移除最后一个目录则停止共享并保留暂停状态；重新添加目录后可手动恢复全部共享。
+
+后台核心使用强化运行时签名，并单独声明加载不同开发者签名动态库的权限，以便使用系统中独立安装的 macFUSE。该权限只用于核心可执行文件，桌面界面和维护工具不申请此权限。

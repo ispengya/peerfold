@@ -8,6 +8,17 @@ permissions:
   contents: read
 
 jobs:
+  desktop-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check Mac preview release configuration
+        working-directory: desktop
+        run: npm run test:release
+
   test:
     strategy:
       matrix:

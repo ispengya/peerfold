@@ -6,11 +6,13 @@
 
 ## 下载与安装
 
-**[下载最新版](https://github.com/ispengya/peerfold/releases/latest)**。在发布页展开 **Assets**，下载对应的压缩包并完整解压。预编译包自带主程序和维护工具，无需 Go 或编译器。运行服务端、共享文件夹、用命令行访问文件都可以直接使用。只有负责挂载的电脑需要驱动。
+**[前往发布页](https://github.com/ispengya/peerfold/releases)**。M 系列 Mac 的桌面用户下载 `peerfold-desktop-<版本>-darwin-arm64-preview.dmg`，打开后拖入「应用程序」，首次启动要求见[桌面端说明](../desktop/README.md#下载与安装)。Mac 发布包仅提供 ARM64。
+
+CLI 用户在发布页展开 **Assets**，下载对应的压缩包并完整解压。预编译 CLI 包自带主程序和维护工具，无需 Go 或编译器。只有负责挂载的电脑需要驱动。
 
 | 系统 | Intel / AMD（x86_64） | ARM64（含 Apple 芯片） |
 | --- | --- | --- |
-| macOS | `peerfold-darwin-amd64.tar.gz` | `peerfold-darwin-arm64.tar.gz` |
+| macOS CLI | 不提供 | `peerfold-darwin-arm64.tar.gz` |
 | Windows | `peerfold-windows-amd64.zip` | `peerfold-windows-arm64.zip` |
 | Linux | `peerfold-linux-amd64.tar.gz` | `peerfold-linux-arm64.tar.gz` |
 

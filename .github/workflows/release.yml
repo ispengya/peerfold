@@ -14,7 +14,6 @@ jobs:
       matrix:
         include:
           - {target: darwin-arm64, runner: macos-15}
-          - {target: darwin-amd64, runner: macos-15}
           - {target: linux-amd64, runner: ubuntu-22.04}
           - {target: linux-arm64, runner: ubuntu-24.04-arm}
           - {target: windows-amd64, runner: windows-latest}
@@ -35,22 +34,14 @@ jobs:
           sudo apt-get install -y libfuse3-dev
       - name: Extract macFUSE headers without installing a driver
         if: runner.os == 'macOS'
-        run: |
-          brew fetch --cask macfuse
-          disk="$RUNNER_TEMP/macfuse"
-          hdiutil attach -readonly -nobrowse -mountpoint "$disk" "$(brew --cache --cask macfuse)"
-          trap 'hdiutil detach "$disk"' EXIT
-          pkgutil --expand-full "$disk/Install macFUSE.pkg" "$RUNNER_TEMP/pkg"
-          headers="$RUNNER_TEMP/pkg/Core.pkg/Payload/usr/local/include/fuse"
-          test -f "$headers/fuse.h"
-          echo "CGO_CFLAGS=-I$headers" >> "$GITHUB_ENV"
+        uses: ./.github/actions/macfuse-headers
       - name: Build archive
         env:
           VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'dev' }}
         run: python packaging/build.py ${{ matrix.target }} --version "$VERSION"
         shell: bash
       - name: Check Unix archive without mounting
-        if: runner.os != 'Windows' && matrix.target != 'darwin-amd64'
+        if: runner.os != 'Windows'
         run: |
           tar -xzf .artifacts/release/peerfold-*.tar.gz -C "$RUNNER_TEMP"
           cd "$RUNNER_TEMP/peerfold-${{ matrix.target }}"
@@ -83,19 +74,56 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.target }}
+          name: release-cli-${{ matrix.target }}
           path: .artifacts/release/peerfold-*
+          if-no-files-found: error
+
+  desktop-macos:
+    name: Mac desktop preview (Apple Silicon)
+    runs-on: macos-15
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+      PEERFOLD_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || format('0.0.0-dev.{0}', github.run_number) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - uses: ./.github/actions/macfuse-headers
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm ci
+      - name: Check release configuration
+        working-directory: desktop
+        run: npm run test:release
+      - name: Build and verify preview DMG
+        working-directory: desktop
+        run: npm run desktop:release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-desktop-darwin-arm64
+          path: .artifacts/release/peerfold-desktop-*-darwin-arm64-preview.dmg
           if-no-files-found: error
 
   publish:
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: build
+    needs: [build, desktop-macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
+          pattern: release-*
           merge-multiple: true
           path: packages
       - name: Create release with checksums
@@ -106,4 +134,10 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           sha256sum peerfold-* > SHA256SUMS
-          gh release create "$TAG" --verify-tag --generate-notes peerfold-* SHA256SUMS
+          release_options=()
+          if [[ "$TAG" == *-* ]]; then
+            release_options+=(--prerelease --latest=false)
+          fi
+          gh release create "$TAG" --verify-tag --generate-notes \
+            --notes-file "$GITHUB_WORKSPACE/packaging/release-notes.md" \
+            "${release_options[@]}" peerfold-* SHA256SUMS
