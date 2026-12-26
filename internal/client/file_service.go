@@ -272,11 +272,9 @@ func (c *fileService) servePut(env proto.Envelope) error {
 		// stops part-way leaves a file behind that this end has to remove. The
 		// name was free when it was taken, which is the part that cannot be
 		// undone.
-		if err := c.fs.CreateFrom(share, rel, sink, durable); err != nil {
+		if err := c.fs.createFrom(share, rel, sink, ended, durable); err != nil {
 			outErr = err
-		} else if streamErr != nil {
-			c.fs.removeIfPresent(share, rel)
-			outErr = fmt.Errorf("content of %q ended early: %w", rel, streamErr)
+
 		} else {
 			return nil
 		}

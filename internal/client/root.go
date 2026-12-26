@@ -1,0 +1,90 @@
+package client
+
+import (
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+)
+
+// openRoot verifies that this is still the directory selected by NewShares.
+// A replacement at the configured path must never authorize a different tree.
+func (sh Shares) openRoot(name string) (*os.Root, error) {
+	path, ok := sh.Root(name)
+	if !ok {
+		return nil, fmt.Errorf("client: no such share %q", name)
+	}
+	root, err := os.OpenRoot(path)
+	if err != nil {
+		return nil, err
+	}
+	info, err := root.Stat(".")
+	selected := sh.identities[name]
+	if err != nil || selected == nil || !os.SameFile(selected, info) {
+		_ = root.Close()
+		return nil, fmt.Errorf("client: share %q directory changed; select it again before sharing", name)
+	}
+	return root, nil
+}
+
+// walk uses a Root-backed FS for enumeration and obtains metadata through the
+// same handle. DirEntry.Info may otherwise perform an absolute-path lookup.
+func (sh Shares) walk(name, start string, visit fs.WalkDirFunc) error {
+	root, err := sh.openRoot(name)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return fs.WalkDir(root.FS(), filepath.ToSlash(start), func(rel string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return visit(rel, entry, walkErr)
+		}
+		info, err := root.Lstat(filepath.FromSlash(rel))
+		if err != nil {
+			return visit(rel, entry, err)
+		}
+		return visit(rel, fs.FileInfoToDirEntry(info), nil)
+	})
+}
+
+// lookup performs metadata access through the selected share, including events
+// that race with a directory being replaced by an escaping symbolic link.
+func (sh Shares) lookup(path string) (os.FileInfo, error) {
+	name, rel, err := sh.relative(path)
+	if err != nil {
+		return nil, err
+	}
+	root, err := sh.openRoot(name)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return root.Lstat(rel)
+}
+
+func (sh Shares) relative(path string) (string, string, error) {
+	name, longest := "", 0
+	for _, candidate := range sh.names {
+		root := sh.roots[candidate]
+		rel, err := filepath.Rel(root, path)
+		if err == nil && filepath.IsLocal(rel) && len(root) > longest {
+			name, longest = candidate, len(root)
+		}
+	}
+	if name == "" {
+		return "", "", fmt.Errorf("client: path is outside selected shares")
+	}
+	rel, err := filepath.Rel(sh.roots[name], path)
+	return name, rel, err
+}
+
+func (sh Shares) walkPath(path string, visit fs.WalkDirFunc) error {
+	name, start, err := sh.relative(path)
+	if err != nil {
+		return err
+	}
+	root := sh.roots[name]
+	return sh.walk(name, start, func(rel string, entry fs.DirEntry, err error) error {
+		return visit(filepath.Join(root, filepath.FromSlash(rel)), entry, err)
+	})
+}

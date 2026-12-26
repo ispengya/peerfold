@@ -11,6 +11,7 @@ import (
 	"github.com/ispengya/peerfold/internal/config"
 	"github.com/ispengya/peerfold/internal/identity"
 	"github.com/ispengya/peerfold/internal/mount"
+	"github.com/ispengya/peerfold/internal/pathguard"
 	"github.com/ispengya/peerfold/internal/paths"
 )
 
@@ -34,6 +35,10 @@ func promptLoginCode(in *bufio.Reader, out io.Writer) (identity.LoginCode, bool,
 // ensureShareDir creates a share directory if it is missing, reporting whether
 // it was created.
 func ensureShareDir(out, errw io.Writer, dir string) bool {
+	if err := pathguard.Shares(map[string]string{"folder": dir}); err != nil {
+		fmt.Fprintf(errw, "  [X] %v\n", err)
+		return false
+	}
 	_, statErr := os.Stat(dir)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		fmt.Fprintf(errw, "  [X] Failed to create share directory %s: %v\n", dir, err)
@@ -245,7 +250,7 @@ func interactiveClient(input io.Reader, out, errw io.Writer) int {
 			fmt.Fprintln(errw, err)
 			return 1
 		}
-		if err := config.Save(cfgPath, cfg); err != nil {
+		if err := saveClientConfig(cfgPath, cfg); err != nil {
 			fmt.Fprintf(errw, "  [X] Failed to save config: %v\n", err)
 			return 1
 		}
@@ -277,7 +282,7 @@ func interactiveClient(input io.Reader, out, errw io.Writer) int {
 			}
 			cfg.AuthName = cfg.ClientName
 			applyLoginCode(&cfg, code, cfg.ClientName)
-			if err := config.Save(cfgPath, cfg); err != nil {
+			if err := saveClientConfig(cfgPath, cfg); err != nil {
 				fmt.Fprintf(errw, "  [X] Failed to save config: %v\n", err)
 				return 1
 			}
@@ -410,7 +415,7 @@ func interactiveMount(input io.Reader, out, errw io.Writer) int {
 
 	cfg.Server = server
 	cfg.MountPoint = mountPoint
-	if err := config.Save(cfgPath, cfg); err != nil {
+	if err := saveMountConfig(cfgPath, cfg); err != nil {
 		fmt.Fprintf(errw, "  [X] Failed to save config: %v\n", err)
 		return 1
 	}

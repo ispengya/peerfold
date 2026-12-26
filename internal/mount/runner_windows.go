@@ -44,6 +44,11 @@ func platformMountArgs() []string {
 // cleanup is always nil. WinFsp owns the directory's lifetime, and a cleanup that
 // removed it would be racing the thing that is already doing so.
 func prepareMountPoint(path string) (cleanup func(), err error) {
+	canonical, err := ValidateMountPoint(path)
+	if err != nil {
+		return nil, err
+	}
+	path = canonical
 	info, statErr := os.Lstat(path)
 	if statErr != nil {
 		if os.IsNotExist(statErr) {

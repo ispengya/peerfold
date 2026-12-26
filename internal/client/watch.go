@@ -227,7 +227,7 @@ func (w *watch) Close() error {
 // events for its contents would simply never arrive, and the tree would be
 // silently wrong from then on.
 func (w *watch) addTree(dir string) {
-	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+	_ = w.sh.walkPath(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			// A directory that cannot be read is skipped rather than failing
 			// the whole walk. A watcher that refused to start because one
@@ -276,7 +276,7 @@ func (w *watch) add(dir string) {
 // The directory itself is not reported here: the caller does that with the
 // event's own information.
 func (w *watch) addAndEmitTree(dir string) {
-	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+	_ = w.sh.walkPath(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if d != nil && d.IsDir() {
 				return filepath.SkipDir
@@ -387,7 +387,7 @@ func (w *watch) handle(ev fsnotify.Event) {
 		return
 	}
 
-	info, err := os.Lstat(ev.Name)
+	info, err := w.sh.lookup(ev.Name)
 	if err != nil {
 		// The event names something that is already gone, so it is a removal
 		// that arrived through a create. Treat it as one.
@@ -509,7 +509,7 @@ func (w *watch) flush() {
 		if n.Kind != node.KindFile {
 			continue
 		}
-		if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() {
+		if info, err := w.sh.lookup(path); err == nil && info.Mode().IsRegular() {
 			n.Size, n.Mode, n.Mtime = info.Size(), uint32(info.Mode()), info.ModTime().UnixNano()
 			w.pending[rel] = n
 		}

@@ -108,7 +108,7 @@ func TestPrepareMountPointRefusesANonEmptyDirectory(t *testing.T) {
 	// when the remove of a non-empty directory fails, and a preparation step that
 	// skipped this check would stumble into that failure and satisfy the looser
 	// assertion while doing the wrong thing.
-	if !strings.Contains(err.Error(), "exists and is not empty") {
+	if !strings.Contains(err.Error(), "exists and is not empty") && !strings.Contains(err.Error(), "必须为空") {
 		t.Errorf("prepareMountPoint refused a non-empty directory with %q; it "+
 			"should have said the directory is not empty", err)
 	}

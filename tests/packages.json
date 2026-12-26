@@ -14,5 +14,6 @@
   "viewer": "internal/viewer",
   "testcmd": "tools/test",
   "installer": "internal/installer",
-  "manage": "tools/manage"
+  "manage": "tools/manage",
+  "pathguard": "internal/pathguard"
 }

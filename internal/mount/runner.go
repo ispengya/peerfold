@@ -54,6 +54,11 @@ func (r *Runner) Run(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	canonical, err := ValidateMountPoint(r.Mount)
+	if err != nil {
+		return err
+	}
+	r.Mount = canonical
 	cleanup, err := prepareMountPoint(r.Mount)
 	if err != nil {
 		return err

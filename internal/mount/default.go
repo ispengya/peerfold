@@ -3,11 +3,12 @@
 package mount
 
 import (
+	"github.com/ispengya/peerfold/internal/paths"
 	"os"
 	"path/filepath"
 )
 
-const defaultVolumeName = "Peerfold Drive"
+const defaultVolumeName = paths.DefaultMountName
 
 // DefaultMountPoint is ~/Peerfold Drive.
 func DefaultMountPoint() (string, error) {

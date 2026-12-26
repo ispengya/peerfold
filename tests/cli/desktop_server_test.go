@@ -136,12 +136,16 @@ func TestDesktopServerListenAllowsChangingOwnWildcardBinding(t *testing.T) {
 
 func TestDesktopRemoveLastShareKeepsFilesCredentialsAndPauses(t *testing.T) {
 	home := guideHome(t)
-	file := filepath.Join(home, "keep.txt")
+	shared := filepath.Join(home, "docs")
+	if err := os.MkdirAll(shared, 0700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(shared, "keep.txt")
 	if err := os.WriteFile(file, []byte("keep me"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	path, _ := config.ClientPath("local")
-	original := config.Config{ClientName: "local", Server: "127.0.0.1:7001", Token: "issued-token", Shares: map[string]string{"docs": home}, Paused: true}
+	original := config.Config{ClientName: "local", Server: "127.0.0.1:7001", Token: "issued-token", Shares: map[string]string{"docs": shared}, Paused: true}
 	if err := config.Save(path, original); err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +165,7 @@ func TestDesktopRemoveLastShareKeepsFilesCredentialsAndPauses(t *testing.T) {
 	if reply.OK || !strings.Contains(reply.Error, "先添加共享文件夹") {
 		t.Fatalf("%+v", reply)
 	}
-	reply = callDesktopForTest(t, desktopRequest{Action: "shares", ID: "client-local", Shares: map[string]string{"docs": home}})
+	reply = callDesktopForTest(t, desktopRequest{Action: "shares", ID: "client-local", Shares: map[string]string{"docs": shared}})
 	if !reply.OK || !reply.State.Roles[0].Paused || reply.State.Roles[0].Running {
 		t.Fatal("adding a folder should keep sharing paused")
 	}

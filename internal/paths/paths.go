@@ -8,6 +8,8 @@ import (
 	"strings"
 )
 
+const DefaultMountName = "Peerfold Drive"
+
 func Root(home string) string { return filepath.Join(home, "Peerfold") }
 
 func ComponentDir(home, component string) (string, error) {
