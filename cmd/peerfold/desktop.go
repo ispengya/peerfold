@@ -373,7 +373,20 @@ func desktopMountPoint(point string) (string, error) {
 func desktopValidateMountPoint(point string) error {
 	info, err := os.Lstat(point)
 	if os.IsNotExist(err) {
-		return nil // The mount runner creates missing directories.
+		// Windows also reports a missing path when an ancestor is a file.
+		// Check each missing level before accepting a new mount directory.
+		for parent := filepath.Dir(point); ; parent = filepath.Dir(parent) {
+			ancestor, parentErr := os.Stat(parent)
+			if parentErr == nil {
+				if !ancestor.IsDir() {
+					return errors.New("挂载根目录的父路径必须是文件夹")
+				}
+				return nil // The mount runner creates missing directories.
+			}
+			if !os.IsNotExist(parentErr) || filepath.Dir(parent) == parent {
+				return fmt.Errorf("无法访问挂载根目录的父路径：%w", parentErr)
+			}
+		}
 	}
 	if err != nil {
 		return fmt.Errorf("无法访问挂载根目录：%w", err)
