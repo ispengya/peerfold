@@ -15,6 +15,7 @@ import (
 	"github.com/ispengya/peerfold/internal/client"
 	"github.com/ispengya/peerfold/internal/config"
 	"github.com/ispengya/peerfold/internal/identity"
+	"github.com/ispengya/peerfold/internal/installer"
 	"github.com/ispengya/peerfold/internal/mount"
 	"github.com/ispengya/peerfold/internal/service"
 )
@@ -36,6 +37,7 @@ type desktopSnapshot struct {
 	Login                                             bool
 }
 type desktopReply struct {
+	LogCleanup  *installer.LogCleanup
 	Topology    *desktopTopology
 	OK          bool
 	Error       string
@@ -129,6 +131,18 @@ func desktopOperation(req desktopRequest) (desktopReply, error) {
 		}
 		return reply, nil
 	}
+	if req.Action == "clean_logs" {
+		if !req.Confirm {
+			return reply, errors.New("请确认清空本机日志内容")
+		}
+		engine, err := installer.Current("")
+		if err != nil {
+			return reply, err
+		}
+		result, err := engine.ClearLogs()
+		reply.LogCleanup = &result
+		return reply, err
+	}
 	if req.Action == "configure" {
 		return desktopConfigure(req)
 	}
@@ -211,6 +225,11 @@ func desktopOperation(req desktopRequest) (desktopReply, error) {
 		return reply, errors.New("找不到该本机功能，请刷新后重试")
 	}
 	switch req.Action {
+	case "server_listen":
+		if selected.kind != "server" {
+			return reply, errors.New("只有本机服务端可以修改监听 IP 和端口")
+		}
+		return reply, desktopServerListen(req, *selected, roles)
 	case "start":
 		if selected.cfg.Paused && !req.Confirm {
 			return reply, errors.New("请确认恢复已暂停的功能")
@@ -266,9 +285,6 @@ func desktopOperation(req desktopRequest) (desktopReply, error) {
 		if selected.kind != "client" {
 			return reply, errors.New("该功能没有共享目录")
 		}
-		if len(req.Shares) == 0 {
-			return reply, errors.New("请保留一个共享目录，或暂停整个共享功能")
-		}
 		if err := desktopValidateShares(req.Shares); err != nil {
 			return reply, err
 		}
@@ -283,10 +299,13 @@ func desktopOperation(req desktopRequest) (desktopReply, error) {
 			return reply, err
 		}
 		cfg.Shares = req.Shares
+		if len(cfg.Shares) == 0 {
+			cfg.Paused = true
+		}
 		if err := config.Save(selected.path, cfg); err != nil {
 			return reply, err
 		}
-		if active {
+		if active && len(cfg.Shares) > 0 {
 			selected.cfg = cfg
 			err := desktopStart(*selected, &reply)
 			return reply, err
@@ -298,6 +317,9 @@ func desktopOperation(req desktopRequest) (desktopReply, error) {
 }
 
 func desktopStart(r role, reply *desktopReply) error {
+	if r.kind == "client" && len(r.cfg.Shares) == 0 {
+		return errors.New("请先添加共享文件夹，再恢复全部共享")
+	}
 	if err := startRole(r, io.Discard); err != nil {
 		reply.Warnings = append(reply.Warnings, r.label()+"："+err.Error())
 		if r.kind == "mount" {

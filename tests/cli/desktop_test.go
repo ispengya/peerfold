@@ -280,3 +280,35 @@ func TestDesktopTopologyOfflineIsDistinctFromEmptyNetwork(t *testing.T) {
 		t.Fatal("device arrays should be empty")
 	}
 }
+
+func TestDesktopLogCleanupRequiresConfirmationAndReturnsActualResult(t *testing.T) {
+	guideHome(t)
+	serverPath, _ := config.ServerPath()
+	if err := config.Save(serverPath, config.Config{Paused: true}); err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(filepath.Dir(serverPath), "log.txt")
+	if err := os.WriteFile(log, []byte("test history"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	reply := callDesktopForTest(t, desktopRequest{Action: "clean_logs"})
+	if reply.OK || !strings.Contains(reply.Error, "确认") {
+		t.Fatalf("%+v", reply)
+	}
+	data, _ := os.ReadFile(log)
+	if string(data) != "test history" {
+		t.Fatal("unconfirmed cleanup changed logs")
+	}
+	reply = callDesktopForTest(t, desktopRequest{Action: "clean_logs", Confirm: true})
+	if !reply.OK || reply.LogCleanup == nil || reply.LogCleanup.Files != 1 || reply.LogCleanup.Bytes != 12 {
+		t.Fatalf("%+v", reply)
+	}
+	info, err := os.Stat(log)
+	if err != nil || info.Size() != 0 {
+		t.Fatal("log content was not cleared")
+	}
+	reply = callDesktopForTest(t, desktopRequest{Action: "clean_logs", Confirm: true})
+	if !reply.OK || reply.LogCleanup.Files != 0 || reply.LogCleanup.Bytes != 0 {
+		t.Fatal("empty log reported as cleaned again")
+	}
+}

@@ -5,11 +5,9 @@ use std::{
     process::{Command, Stdio},
     sync::Mutex,
 };
-use tauri::{
-    menu::{Menu, MenuItem},
-    tray::TrayIconBuilder,
-    Manager,
-};
+use tauri::Manager;
+
+mod tray;
 
 struct Backend(Mutex<()>);
 
@@ -57,7 +55,9 @@ async fn backend(app: tauri::AppHandle, request: Value) -> Result<Value, String>
     tauri::async_runtime::spawn_blocking(move || {
         let managed = app.state::<Backend>();
         let _lock = managed.0.lock().map_err(|_| "后台操作锁不可用")?;
-        call_backend(&app, request)
+        let reply = call_backend(&app, request)?;
+        tray::sync(&app, &reply);
+        Ok(reply)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -105,7 +105,6 @@ fn open_help(topic: String) -> Result<(), String> {
         "extensions" => {
             "x-apple.systempreferences:com.apple.LoginItems-Settings.extension?ExtensionItems"
         }
-        "macfuse" => "/Library/Filesystems/macfuse.fs/Contents/Resources/macfuse.app",
         "go" => "https://go.dev/dl/",
         "releases" => "https://github.com/ispengya/peerfold/releases",
         _ => return Err("帮助入口不存在".into()),
@@ -119,7 +118,7 @@ fn open_help(topic: String) -> Result<(), String> {
 
 #[tauri::command]
 async fn maintenance(app: tauri::AppHandle, action: String) -> Result<String, String> {
-    if !["doctor", "clean", "reset"].contains(&action.as_str()) {
+    if !["doctor", "reset"].contains(&action.as_str()) {
         return Err("维护操作不支持".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
@@ -167,13 +166,22 @@ fn copy_connection(text: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn hide_window(app: tauri::AppHandle) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window("main") {
+        window.hide().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
 fn quit_app(app: tauri::AppHandle) {
-    app.exit(0);
+    tray::exit(&app);
 }
 
 fn main() {
     tauri::Builder::default()
         .manage(Backend(Mutex::new(())))
+        .manage(tray::State::default())
         .invoke_handler(tauri::generate_handler![
             backend,
             choose_folder,
@@ -181,38 +189,11 @@ fn main() {
             open_help,
             maintenance,
             copy_connection,
+            hide_window,
             quit_app
         ])
         .setup(|app| {
-            let show = MenuItem::with_id(app, "show", "打开 Peerfold", true, None::<&str>)?;
-            let quit =
-                MenuItem::with_id(app, "quit", "关闭界面，后台继续运行", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show, &quit])?;
-            let mut pixels = vec![0u8; 18 * 18 * 4];
-            for y in 3..15 {
-                for x in 3..15 {
-                    if (x < 8 && y >= 5) || (x > 9 && y < 13) {
-                        let offset = (y * 18 + x) * 4;
-                        pixels[offset + 3] = 255;
-                    }
-                }
-            }
-            let icon = tauri::image::Image::new_owned(pixels, 18, 18);
-            TrayIconBuilder::new()
-                .icon_templated(icon)
-                .tooltip("Peerfold")
-                .menu(&menu)
-                .on_menu_event(|app, event| match event.id.as_ref() {
-                    "show" => {
-                        if let Some(window) = app.get_webview_window("main") {
-                            let _ = window.show();
-                            let _ = window.set_focus();
-                        }
-                    }
-                    "quit" => app.exit(0),
-                    _ => (),
-                })
-                .build(app)?;
+            tray::setup(app)?;
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -223,12 +204,17 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .expect("Peerfold 启动失败")
-        .run(|app, event| {
-            if let tauri::RunEvent::Reopen { .. } = event {
+        .run(|app, event| match event {
+            tauri::RunEvent::Reopen { .. } => {
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.show();
                     let _ = window.set_focus();
                 }
             }
+            tauri::RunEvent::ExitRequested { api, .. } if !tray::exit_allowed(app) => {
+                api.prevent_exit();
+                tray::request_quit(app);
+            }
+            _ => (),
         });
 }

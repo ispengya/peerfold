@@ -358,29 +358,6 @@ header > button {
 .panel-end button {
   font-size: 11px;
 }
-.server-note {
-  display: flex;
-  gap: 14px;
-  align-items: center;
-  padding: 2px 5px;
-  color: #8a9b8c;
-}
-.server-note h2 {
-  font-size: 12px;
-  color: #617667;
-}
-.server-note p {
-  font-size: 11px;
-  color: #98a597;
-}
-.server-note button {
-  font-size: 11px;
-  background: transparent;
-}
-.server-note > .svg {
-  width: 22px;
-  height: 22px;
-}
 .text-button {
   border: 0;
   background: transparent;
@@ -974,4 +951,11 @@ input::placeholder {
 }
 .topology-graph:has(.topology-mounts .topology-node) .topology-server::after {
   display: block;
+}
+
+.folder-state {
+  display: block;
+  margin-top: 5px;
+  color: #758479;
+  font-size: 11px;
 }
