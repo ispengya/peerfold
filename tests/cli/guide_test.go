@@ -16,6 +16,9 @@ import (
 func guideHome(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
+	if canonical, err := filepath.EvalSymlinks(home); err == nil {
+		home = canonical
+	}
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))

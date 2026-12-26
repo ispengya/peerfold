@@ -266,6 +266,9 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		panic(err)
 	}
+	if canonical, err := filepath.EvalSymlinks(home); err == nil {
+		home = canonical
+	}
 	os.Setenv("HOME", home)
 	os.Setenv("USERPROFILE", home)
 	code := m.Run()

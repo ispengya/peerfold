@@ -9,11 +9,18 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
 	"github.com/ispengya/peerfold/internal/client"
 	"github.com/ispengya/peerfold/internal/node"
 )
+
+func pinnedDirectoryRefused(err error) bool {
+	// Windows returns either access denied or a sharing violation for an
+	// attempted replacement of a directory held open by os.Root.
+	return runtime.GOOS == "windows" && (errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.Errno(32)))
+}
 
 func rootedFixture(t *testing.T) (*client.FS, client.Shares, string, string) {
 	t.Helper()
@@ -39,7 +46,7 @@ func TestRootReplacementIsNotAuthorizedByTheSavedPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.Rename(root, root+"-selected"); err != nil {
-		if runtime.GOOS == "windows" && errors.Is(err, os.ErrPermission) {
+		if pinnedDirectoryRefused(err) {
 			t.Log("Windows prevents replacing the pinned root")
 			return
 		}
@@ -105,7 +112,7 @@ func TestStreamedWritePinsItsParentForPublishAndCleanup(t *testing.T) {
 					t.Fatal("missing upload temporary file")
 				}
 				if err := os.Rename(dir, filepath.Join(root, "held")); err != nil {
-					if runtime.GOOS == "windows" && errors.Is(err, os.ErrPermission) {
+					if pinnedDirectoryRefused(err) {
 						t.Skip("Windows prevents replacing the pinned parent")
 					}
 					t.Fatal(err)
@@ -166,7 +173,7 @@ func TestFailedCreateDoesNotDeleteThroughAReplacedParent(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := os.Rename(dir, filepath.Join(root, "held")); err != nil {
-			if runtime.GOOS == "windows" && errors.Is(err, os.ErrPermission) {
+			if pinnedDirectoryRefused(err) {
 				t.Skip("Windows prevents replacing the pinned parent")
 			}
 			t.Fatal(err)

@@ -35,6 +35,9 @@ func TestDialAddress(t *testing.T) {
 // questions. It must not actually mount: the test stops before dialing.
 func TestInteractiveMountSavesConfig(t *testing.T) {
 	home := t.TempDir()
+	if canonical, err := filepath.EvalSymlinks(home); err == nil {
+		home = canonical
+	}
 	t.Setenv("USERPROFILE", home) // windows
 	t.Setenv("HOME", home)        // unix
 
