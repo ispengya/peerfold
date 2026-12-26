@@ -39,21 +39,44 @@
 
 ## 快速开始
 
-需要 **Go 1.27+**。Linux 还需要 FUSE3，Windows 需要 WinFsp；setup 脚本会尝试自动装好依赖、编译、写 PATH。发行版的 `golang` 太旧时，先从 https://go.dev/dl/ 安装官方工具链。
+源码安装需要 **Go 1.27+** 和完整仓库。支持 Windows amd64、Linux amd64/arm64；macOS 尚未开放安装。
+先从 [Go 官网](https://go.dev/dl/) 安装工具链；Windows 安装 [WinFsp](https://winfsp.dev/)，Linux 安装 FUSE3 和 C 编译器：
 
-### 启动 server
+```sh
+# Debian / Ubuntu
+sudo apt install gcc libfuse3-dev fuse3
+# Fedora / RHEL 系
+sudo dnf install gcc fuse3-devel fuse3
+```
 
-在作为 server 的机器上：
+### 安装一次，选择角色启动
+
+在每台需要使用 peerfold 的机器上：
 
 ```sh
 git clone https://github.com/ispengya/peerfold.git
 cd peerfold
 
-./setup-server.sh          # Linux
-.\setup-server.ps1         # Windows
+sh ./setup.sh             # Linux
+.\setup.bat               # Windows，也可双击
 ```
 
-`setup-server` 最后会直接进入交互式启动：已有配置就直接读取，没有就当场询问，然后选择前台或后台运行。启动后会打印登录码：
+安装器先展示计划，确认后构建并安装同一个程序；再次运行即更新，保留原有设置和设备凭据。
+缺少依赖会给出安装说明并退出，不自动运行包管理器。安装完成后重新打开终端，再用
+`peerfold server`、`peerfold client` 或 `peerfold mount` 启动角色。Windows 不需要 PowerShell 脚本或 Git Bash。
+
+安装位置：Windows `%LOCALAPPDATA%\Programs\Peerfold\`；Linux 主程序在 `~/.local/bin/peerfold`，
+维护工具在 `~/.local/lib/peerfold/`。安装不会自动启动服务或重新生成密钥。
+
+### 启动 server
+
+在作为 server 的机器上执行：
+
+```sh
+peerfold server
+```
+
+已有配置时读取配置，没有时交互询问，然后选择前台或后台运行。启动后会打印登录码：
 
 ```text
 login code: PF1.<证书指纹>.<登记密钥>
@@ -66,14 +89,7 @@ server 默认监听 `0.0.0.0:7000`，这样局域网里的其他机器才能连�
 
 ### 共享目录
 
-在每台要共享目录的机器上：
-
-```sh
-./setup-client.sh          # Linux
-.\setup-client.ps1         # Windows
-```
-
-`setup-client` 只负责构建和安装命令，完成后提示你手动运行 `peerfold client`——这样重跑脚本来更新二进制时，不会顺带把 client 拉起来。装完手动启动：
+在每台要共享目录的机器上安装后执行：
 
 ```sh
 peerfold client
@@ -85,7 +101,7 @@ peerfold client
 
 ### 挂载聚合树
 
-在要挂载的机器上（装过任意一个 setup 脚本即可）：
+在要挂载的机器上安装后执行：
 
 ```sh
 peerfold mount
@@ -121,9 +137,9 @@ Linux 编译要带 fuse3 标签（脚本已处理）：
 
 ```sh
 # Debian/Ubuntu
-sudo apt install libfuse3-dev gcc
+sudo apt install libfuse3-dev gcc fuse3
 # RHEL / OpenCloudOS 系
-sudo dnf install fuse3-devel gcc
+sudo dnf install fuse3-devel gcc fuse3
 
 go build -tags=fuse3 -o peerfold ./cmd/peerfold
 ```
@@ -251,16 +267,43 @@ systemctl --user enable --now peerfold-server.service
 
 Windows 上是 `C:\Users\你\peerfold-server\log.txt` 这种形式。日志记录每次 list / read / write / mkdir / rename / remove / 文件变化推送，并带有耗时和字节数（例如 `mount: read ... took=... bytes=...`、`server: read ... took=...`、`client: read ... took=...`），可以直接对比慢在网络请求、server 转发还是 owner 读盘。
 
-## 清理
+## 维护与卸载
 
-cleanup 脚本会**先停掉正在运行的前台/后台进程**（mount 会正常卸载），再删除配置、日志、token、证书、自启项、旧版 `peerfold-demo` 演示目录和构建产物。不动 FUSE/WinFsp 和系统 PATH，也**不会删除 `peerfold-shares` 里的分享内容**。
+运行维护菜单，选择清理日志、重置设置、卸载或环境检查；每次变更前都会列出具体路径并确认：
 
 ```sh
-./cleanup.sh          # Linux（从源码目录）
-.\cleanup.ps1         # Windows
+sh ./cleanup.sh       # Linux，源码目录内
+.\cleanup.bat         # Windows，也可双击
 ```
 
-清理后 server 会重新生成证书和登记密钥，登录码随之改变；client/mount 需要重新登记。
+安装目录也保留了维护入口：Windows `%LOCALAPPDATA%\Programs\Peerfold\cleanup.bat`，
+Linux `sh ~/.local/lib/peerfold/cleanup.sh`。已安装的维护工具不需要 Go、源码或网络。
+
+| 操作 | 影响 |
+| --- | --- |
+| 清理日志 | 保留程序、设置和凭据；检测到运行实例时保留日志并报告 |
+| 重置设置 | 选择 server、某个 client、mount 或全部，删除对应设置与凭据 |
+| 卸载 | 删除受管理程序及安装器新增的 PATH/自启动项，默认保留设置和日志 |
+
+更新、重置和卸载前需要先正常退出运行实例，安装器不会强制结束进程。
+分享内容、未知文件、源码、项目构建产物和 WinFsp/FUSE 均保留。
+重置 server 会使证书和登录码重新生成，其他设备需要重新登记；重置 client/mount 只影响选中的角色。
+手动配置的 systemd 服务需要自行停用；自启动清理涵盖 CLI 创建且能确认归属的注册表/XDG 项。
+
+自动化可以明确指定操作，先用 `--dry-run` 查看计划；Windows 示例：
+
+```bat
+setup.bat --dry-run --no-pause
+setup.bat --yes --no-pause
+cleanup.bat clean --component client:alice --dry-run --no-pause
+cleanup.bat reset --component client:alice --yes --no-pause
+cleanup.bat uninstall --yes --no-pause
+cleanup.bat uninstall --purge --component all --yes --no-pause
+```
+
+Linux 将入口替换为 `sh ./setup.sh` 或 `sh ./cleanup.sh`，参数相同。
+`--yes` 不会默认重置全部角色；未指定作用域时退出。遇到中断的安装事务会先展示恢复计划。
+退出码：`0` 完成，`1` 失败，`2` 参数错误，`3` 环境不满足，`4` 部分完成，`5` 取消，`6` 运行实例或安装锁占用。
 
 ## 开发与测试
 

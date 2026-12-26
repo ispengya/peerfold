@@ -1,2 +1,4 @@
 @echo off
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0cleanup.ps1" %*
+setlocal DisableDelayedExpansion
+set "PEERFOLD_ACTION=maintain"
+"%~dp0scripts\manage.bat" %*

@@ -12,5 +12,7 @@
   "service": "internal/service",
   "vfs": "internal/vfs",
   "viewer": "internal/viewer",
-  "testcmd": "tools/test"
+  "testcmd": "tools/test",
+  "installer": "internal/installer",
+  "manage": "tools/manage"
 }
