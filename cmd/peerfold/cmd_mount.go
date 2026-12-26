@@ -18,6 +18,7 @@ import (
 	"github.com/ispengya/peerfold/internal/config"
 	"github.com/ispengya/peerfold/internal/logging"
 	"github.com/ispengya/peerfold/internal/mount"
+	"github.com/ispengya/peerfold/internal/pathguard"
 	"github.com/ispengya/peerfold/internal/viewer"
 )
 
@@ -149,7 +150,11 @@ func runMount(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "mount: resolve mount point %s: %v\n", mountPoint, err)
 		return 1
 	}
-	mountPoint = abs
+	mountPoint, err = mount.ValidateMountPoint(abs)
+	if err != nil {
+		fmt.Fprintf(stderr, "mount: %v\n", err)
+		return 1
+	}
 	fmt.Fprintf(stdout, "mounting on %s\n", mountPoint)
 
 	// server comes from the config file when there is no --server, and
@@ -218,11 +223,17 @@ func runMount(args []string, stdout, stderr io.Writer) int {
 		clearMountState()
 		_ = clearPID("mount")
 	}()
-	if err := writePID("mount", os.Getpid()); err != nil {
-		fmt.Fprintf(stderr, "mount: could not record the pid: %v\n", err)
-	}
-	if err := writeMountState(server, mountPoint); err != nil {
-		fmt.Fprintf(stderr, "mount: could not record its state: %v\n", err)
+	if err := pathguard.WithLock(func() error {
+		if _, err := mount.ValidateMountPoint(mountPoint); err != nil {
+			return err
+		}
+		if err := writePID("mount", os.Getpid()); err != nil {
+			return err
+		}
+		return writeMountState(server, mountPoint)
+	}); err != nil {
+		fmt.Fprintf(stderr, "mount: cannot safely register mount point: %v\n", err)
+		return 1
 	}
 
 	// The reconnector dials again after the connection dies. A failed dial

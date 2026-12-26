@@ -14,6 +14,11 @@ func TestKqueueWriteBeforeFileWatch(t *testing.T) {
 	path := filepath.Join(dir, "new.txt")
 	w, got := newBatchWatcher(t)
 	w.roots = []watchRoot{{name: "docs", root: dir}}
+	var err error
+	w.sh, err = NewShares([]string{"docs=" + dir}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(path, nil, 0600); err != nil {
 		t.Fatal(err)
 	}

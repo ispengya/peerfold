@@ -136,6 +136,17 @@ type Client struct {
 // name is this client's name in the aggregated tree. The shares are what it
 // supplies; a client with no shares is legal and supplies an empty tree.
 func Dial(opt Options) (*Client, error) {
+	files := NewFS(opt.Shares)
+	if files.initErr != nil {
+		_ = files.Close()
+		return nil, files.initErr
+	}
+	owned := false
+	defer func() {
+		if !owned {
+			_ = files.Close()
+		}
+	}()
 	var raw net.Conn
 	var err error
 	if opt.TLSConfig != nil {
@@ -218,7 +229,8 @@ func Dial(opt Options) (*Client, error) {
 		return nil, fmt.Errorf("client: clear deadline: %w", err)
 	}
 
-	c.files = &fileService{conn: c.conn, pc: c.pc, fs: NewFS(opt.Shares), name: c.name, shuttingDown: c.shuttingDown}
+	c.files = &fileService{conn: c.conn, pc: c.pc, fs: files, name: c.name, shuttingDown: c.shuttingDown}
+	owned = true
 	go c.readLoop()
 	return c, nil
 }
@@ -276,6 +288,7 @@ func (c *Client) onBatchCount(n int) {
 // content stream is consumed before the loop looks for the next frame.
 func (c *Client) readLoop() {
 	defer close(c.loopEnded)
+	defer c.files.fs.Close()
 	for {
 		// Park with a deadline. Something outstanding uses the request timeout;
 		// nothing outstanding uses the idle backstop, so a request that arrives

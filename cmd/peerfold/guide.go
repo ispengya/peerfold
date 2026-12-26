@@ -16,6 +16,7 @@ import (
 	"github.com/ispengya/peerfold/internal/identity"
 	"github.com/ispengya/peerfold/internal/mount"
 	"github.com/ispengya/peerfold/internal/node"
+	"github.com/ispengya/peerfold/internal/pathguard"
 	"github.com/ispengya/peerfold/internal/paths"
 	"github.com/ispengya/peerfold/internal/service"
 	"github.com/ispengya/peerfold/internal/viewer"
@@ -412,6 +413,9 @@ func (u console) newRole(kind, name, server string) (role, error) {
 }
 
 func prepareShares(cfg config.Config) error {
+	if err := pathguard.Shares(cfg.Shares); err != nil {
+		return err
+	}
 	for _, dir := range cfg.Shares {
 		if err := os.MkdirAll(dir, 0755); err != nil {
 			return fmt.Errorf("无法创建目录 %s：%w", dir, err)
@@ -422,6 +426,15 @@ func prepareShares(cfg config.Config) error {
 }
 
 func saveRoles(list []role, code identity.LoginCode) error {
+	return pathguard.WithLock(func() error {
+		if err := validateRolePaths(list); err != nil {
+			return err
+		}
+		return saveValidatedRoles(list, code)
+	})
+}
+
+func saveValidatedRoles(list []role, code identity.LoginCode) error {
 	for i := range list {
 		r := &list[i]
 		switch r.kind {
@@ -434,6 +447,9 @@ func saveRoles(list []role, code identity.LoginCode) error {
 			applyLoginCode(&r.cfg, code, r.cfg.AuthName)
 		}
 	}
+	if err := validateRolePaths(list); err != nil {
+		return err
+	}
 	for _, r := range list {
 		if err := config.Save(r.path, r.cfg); err != nil {
 			return err
@@ -443,6 +459,17 @@ func saveRoles(list []role, code identity.LoginCode) error {
 }
 
 func mountSlot(r role) error {
+	point := r.cfg.MountPoint
+	if point == "" {
+		var err error
+		point, err = mount.DefaultMountPoint()
+		if err != nil {
+			return err
+		}
+	}
+	if _, err := mount.ValidateMountPoint(point); err != nil {
+		return err
+	}
 	cfg, err := viewerDialConfig(r.cfg)
 	if err != nil {
 		return err

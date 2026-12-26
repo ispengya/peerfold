@@ -5,12 +5,14 @@ package client
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 
 	"github.com/ispengya/peerfold/internal/node"
+	"github.com/ispengya/peerfold/internal/pathguard"
 )
 
 // Shares is the mapping from share names to absolute directories, plus the
@@ -20,9 +22,10 @@ import (
 // tree is mounted inside a shared directory, that subtree feeds back into the
 // index. Keeping it out is what stops the recursion.
 type Shares struct {
-	roots    map[string]string
-	names    []string
-	excluded []string
+	roots      map[string]string
+	identities map[string]os.FileInfo
+	names      []string
+	excluded   []string
 }
 
 // NewShares parses share specs of the form "NAME=/absolute/path".
@@ -31,7 +34,7 @@ type Shares struct {
 // unique, and the exclude list is resolved to absolute, cleaned paths. Paths in
 // exclude do not have to exist yet: the mountpoint may be created later.
 func NewShares(pairs []string, exclude []string) (Shares, error) {
-	sh := Shares{roots: make(map[string]string, len(pairs))}
+	sh := Shares{roots: make(map[string]string, len(pairs)), identities: make(map[string]os.FileInfo, len(pairs))}
 	for _, pair := range pairs {
 		name, root, ok := strings.Cut(pair, "=")
 		if !ok {
@@ -57,6 +60,9 @@ func NewShares(pairs []string, exclude []string) (Shares, error) {
 			return Shares{}, fmt.Errorf("client: share %q: resolve %q: %w", name, root, err)
 		}
 		abs = filepath.Clean(abs)
+		if _, err := pathguard.Share(abs); err != nil {
+			return Shares{}, err
+		}
 		info, err := os.Lstat(abs)
 		if err != nil {
 			return Shares{}, fmt.Errorf("client: share %q: %w", name, err)
@@ -70,6 +76,7 @@ func NewShares(pairs []string, exclude []string) (Shares, error) {
 			return Shares{}, fmt.Errorf("client: share %q: %q is not a directory", name, abs)
 		}
 		sh.roots[name] = abs
+		sh.identities[name] = info
 		sh.names = append(sh.names, name)
 	}
 	sort.Strings(sh.names)
@@ -192,7 +199,12 @@ func Scan(sh Shares, batch int, emit func([]node.Node) error) error {
 
 	for _, name := range sh.names {
 		root := sh.roots[name]
-		rootInfo, err := os.Stat(root)
+		handle, err := sh.openRoot(name)
+		if err != nil {
+			return err
+		}
+		rootInfo, err := handle.Stat(".")
+		_ = handle.Close()
 		if err != nil {
 			return fmt.Errorf("client: share %q: %w", name, err)
 		}
@@ -211,7 +223,8 @@ func Scan(sh Shares, batch int, emit func([]node.Node) error) error {
 			continue
 		}
 
-		err = filepath.WalkDir(root, func(path string, d os.DirEntry, walkErr error) error {
+		err = sh.walk(name, ".", func(rel string, d fs.DirEntry, walkErr error) error {
+			path := filepath.Join(root, filepath.FromSlash(rel))
 			if walkErr != nil {
 				return walkErr
 			}
@@ -229,10 +242,6 @@ func Scan(sh Shares, batch int, emit func([]node.Node) error) error {
 				return nil
 			}
 
-			rel, err := filepath.Rel(root, path)
-			if err != nil {
-				return err
-			}
 			info, err := d.Info()
 			if err != nil {
 				return err

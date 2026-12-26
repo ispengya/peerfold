@@ -16,6 +16,7 @@ import (
 	"github.com/ispengya/peerfold/internal/client"
 	"github.com/ispengya/peerfold/internal/config"
 	"github.com/ispengya/peerfold/internal/logging"
+	"github.com/ispengya/peerfold/internal/pathguard"
 )
 
 // cmdClient joins a server and shares local directories.
@@ -147,14 +148,20 @@ func cmdClientOnce(args []string, stdout, stderr io.Writer) int {
 	// mistake in the command that was just typed, and writing it to the config would
 	// make it permanent: the merge below is add-only, so every later run would fail
 	// on an entry the user cannot see how to remove.
-	sh, err := client.NewShares(shareArgs(cfg.Shares), cfg.Exclude)
+	var sh client.Shares
+	err = pathguard.WithLock(func() error {
+		if err := pathguard.Shares(cfg.Shares); err != nil {
+			return err
+		}
+		var err error
+		sh, err = client.NewShares(shareArgs(cfg.Shares), cfg.Exclude)
+		if err != nil {
+			return err
+		}
+		return config.Save(path, cfg)
+	})
 	if err != nil {
-		fmt.Fprintf(stderr, "%v\n", err)
-		return 1
-	}
-
-	if err := config.Save(path, cfg); err != nil {
-		fmt.Fprintf(stderr, "client: save config %s: %v\n", path, err)
+		fmt.Fprintf(stderr, "client: %v\n", err)
 		return 1
 	}
 

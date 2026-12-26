@@ -17,6 +17,7 @@ import (
 	"github.com/ispengya/peerfold/internal/identity"
 	"github.com/ispengya/peerfold/internal/installer"
 	"github.com/ispengya/peerfold/internal/mount"
+	"github.com/ispengya/peerfold/internal/pathguard"
 	"github.com/ispengya/peerfold/internal/service"
 )
 
@@ -255,25 +256,29 @@ func desktopOperation(req desktopRequest) (desktopReply, error) {
 		if point == selected.cfg.MountPoint {
 			return reply, nil
 		}
-		// Validate before stopping the current mount. Never hide local files.
-		if err := desktopValidateMountPoint(point); err != nil {
-			return reply, err
-		}
 		active := selected.running()
-		if active {
-			if err := u.stop(*selected); err != nil {
-				return reply, err
+		var cfg config.Config
+		err = pathguard.WithLock(func() error {
+			canonical, err := mount.ValidateMountPoint(point)
+			if err != nil {
+				return err
 			}
-		}
-		// Reload after stopping to preserve credentials and the paused state.
-		cfg, err := config.Load(selected.path)
+			if active {
+				if err := u.stop(*selected); err != nil {
+					return err
+				}
+			}
+			cfg, err = config.Load(selected.path)
+			if err != nil {
+				return err
+			}
+			cfg.MountPoint = canonical
+			return config.Save(selected.path, cfg)
+		})
 		if err != nil {
 			return reply, err
 		}
-		cfg.MountPoint = point
-		if err := config.Save(selected.path, cfg); err != nil {
-			return reply, err
-		}
+
 		if active {
 			selected.cfg = cfg
 			if err := desktopStart(*selected, &reply); err != nil {
@@ -285,26 +290,32 @@ func desktopOperation(req desktopRequest) (desktopReply, error) {
 		if selected.kind != "client" {
 			return reply, errors.New("该功能没有共享目录")
 		}
-		if err := desktopValidateShares(req.Shares); err != nil {
-			return reply, err
-		}
 		active := selected.running()
-		if active {
-			if err := u.stop(*selected); err != nil {
-				return reply, err
+		var cfg config.Config
+		err := pathguard.WithLock(func() error {
+			if err := desktopValidateShares(req.Shares); err != nil {
+				return err
 			}
-		}
-		cfg, err := config.Load(selected.path)
+			if active {
+				if err := u.stop(*selected); err != nil {
+					return err
+				}
+			}
+			var err error
+			cfg, err = config.Load(selected.path)
+			if err != nil {
+				return err
+			}
+			cfg.Shares = req.Shares
+			if len(cfg.Shares) == 0 {
+				cfg.Paused = true
+			}
+			return config.Save(selected.path, cfg)
+		})
 		if err != nil {
 			return reply, err
 		}
-		cfg.Shares = req.Shares
-		if len(cfg.Shares) == 0 {
-			cfg.Paused = true
-		}
-		if err := config.Save(selected.path, cfg); err != nil {
-			return reply, err
-		}
+
 		if active && len(cfg.Shares) > 0 {
 			selected.cfg = cfg
 			err := desktopStart(*selected, &reply)
@@ -343,6 +354,9 @@ func desktopConnection(req desktopRequest) (string, identity.LoginCode, error) {
 	return req.Address, code, nil
 }
 func desktopValidateShares(shares map[string]string) error {
+	if err := pathguard.Shares(shares); err != nil {
+		return err
+	}
 	for name, path := range shares {
 		if !validDevice(name) || strings.Contains(name, "=") {
 			return errors.New("共享名称不能包含路径分隔符、冒号或等号")
@@ -371,37 +385,8 @@ func desktopMountPoint(point string) (string, error) {
 }
 
 func desktopValidateMountPoint(point string) error {
-	info, err := os.Lstat(point)
-	if os.IsNotExist(err) {
-		// Windows also reports a missing path when an ancestor is a file.
-		// Check each missing level before accepting a new mount directory.
-		for parent := filepath.Dir(point); ; parent = filepath.Dir(parent) {
-			ancestor, parentErr := os.Stat(parent)
-			if parentErr == nil {
-				if !ancestor.IsDir() {
-					return errors.New("挂载根目录的父路径必须是文件夹")
-				}
-				return nil // The mount runner creates missing directories.
-			}
-			if !os.IsNotExist(parentErr) || filepath.Dir(parent) == parent {
-				return fmt.Errorf("无法访问挂载根目录的父路径：%w", parentErr)
-			}
-		}
-	}
-	if err != nil {
-		return fmt.Errorf("无法访问挂载根目录：%w", err)
-	}
-	if !info.IsDir() {
-		return errors.New("挂载根目录必须是普通文件夹，不能是文件或符号链接")
-	}
-	entries, err := os.ReadDir(point)
-	if err != nil {
-		return fmt.Errorf("无法读取挂载根目录：%w", err)
-	}
-	if len(entries) != 0 {
-		return errors.New("挂载根目录必须为空，请选择空文件夹或输入新的目录路径")
-	}
-	return nil
+	_, err := mount.ValidateMountPoint(point)
+	return err
 }
 
 func desktopConfigure(req desktopRequest) (desktopReply, error) {
@@ -505,6 +490,9 @@ func desktopConfigure(req desktopRequest) (desktopReply, error) {
 		} else if !os.IsNotExist(err) {
 			return reply, err
 		}
+	}
+	if err := validateRolePaths(list); err != nil {
+		return reply, err
 	}
 	if req.Mode == "create" && (req.Share || req.Mount) {
 		code, err = serverCode(list[0].path)

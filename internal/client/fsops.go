@@ -28,19 +28,88 @@ type FS struct {
 	// compare canonical paths or a link in the configured path would make all
 	// of them disagree.
 	realRoots map[string]string
+	roots     map[string]*os.Root
+	initErr   error
+	closeOnce sync.Once
 }
 
 // NewFS returns an FS over the given shares.
 func NewFS(sh Shares) *FS {
-	f := &FS{shares: sh, realRoots: make(map[string]string, len(sh.names))}
+	f := &FS{shares: sh, realRoots: make(map[string]string, len(sh.names)), roots: make(map[string]*os.Root, len(sh.names))}
 	for _, name := range sh.names {
 		root, ok := sh.Root(name)
 		if !ok {
 			continue
 		}
 		f.realRoots[name] = resolveExisting(root)
+		opened, err := sh.openRoot(name)
+		if err != nil {
+			f.initErr = errors.Join(f.initErr, err)
+			continue
+		}
+		f.roots[name] = opened
 	}
 	return f
+}
+
+// Close releases the directory handles owned by this filesystem.
+func (f *FS) Close() error {
+	var result error
+	f.closeOnce.Do(func() {
+		for _, root := range f.roots {
+			result = errors.Join(result, root.Close())
+		}
+	})
+	return result
+}
+
+// rootedPath returns a handle and a name relative to it. Absolute paths from
+// LocalPath are never used for filesystem access: a path replacement between
+// validation and use is still constrained by os.Root.
+func (f *FS) rootedPath(share, rel string, follow bool) (*os.Root, string, error) {
+	if f.initErr != nil {
+		return nil, "", f.initErr
+	}
+	configured, exists := f.shares.Root(share)
+	if exists {
+		current, err := os.Lstat(configured)
+		if err != nil || !current.IsDir() || !os.SameFile(f.shares.identities[share], current) {
+			return nil, "", fmt.Errorf("client: share %q directory changed; select it again before sharing", share)
+		}
+	}
+	root, ok := f.roots[share]
+	if !ok {
+		return nil, "", fmt.Errorf("client: no such share %q", share)
+	}
+	var full string
+	var err error
+	if follow {
+		full, err = f.localPathFollow(share, rel)
+	} else {
+		full, err = f.LocalPath(share, rel)
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	name, err := filepath.Rel(f.realRoot(share), full)
+	if err != nil || !filepath.IsLocal(name) || name == "." {
+		return nil, "", fmt.Errorf("client: invalid share-relative path %q", rel)
+	}
+	return root, name, nil
+}
+
+// parentRoot pins the destination directory for a whole streamed write. A
+// concurrent rename cannot redirect temporary files, publication or cleanup.
+func (f *FS) parentRoot(share, rel string) (*os.Root, string, error) {
+	root, name, err := f.rootedPath(share, rel, false)
+	if err != nil {
+		return nil, "", err
+	}
+	parent, err := root.OpenRoot(filepath.Dir(name))
+	if err != nil {
+		return nil, "", err
+	}
+	return parent, filepath.Base(name), nil
 }
 
 // realRoot is a share's canonical root.
@@ -119,6 +188,9 @@ func (f *FS) lexicalPath(share, rel string) (string, error) {
 		// means a file or a directory in the share, and the root is neither:
 		// it is the thing they are relative to.
 		return "", fmt.Errorf("client: path is empty: a share-relative path must name something inside share %q", share)
+	}
+	if !node.ValidRelPath(filepath.ToSlash(rel)) {
+		return "", fmt.Errorf("client: invalid share-relative path %q", rel)
 	}
 	full := filepath.Join(root, rel)
 	if !node.IsUnder(root, full) {
@@ -213,7 +285,7 @@ func resolveParent(dir string) (string, error) {
 // same nothing, and the caller asks for a range, not for a diagnosis. n < 0
 // means "to the end of the file".
 func (f *FS) ReadAt(share, rel string, off int64, n int) ([]byte, os.FileInfo, error) {
-	full, err := f.localPathFollow(share, rel)
+	root, name, err := f.rootedPath(share, rel, true)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -221,7 +293,7 @@ func (f *FS) ReadAt(share, rel string, off int64, n int) ([]byte, os.FileInfo, e
 		return nil, nil, fmt.Errorf("client: negative offset %d", off)
 	}
 
-	fh, err := os.Open(full)
+	fh, err := root.OpenFile(name, readOpenFlags(), 0)
 	if err != nil {
 		// os.Open's error already satisfies os.ErrNotExist for a missing
 		// path, so it is passed through to the token classifier rather than
@@ -239,6 +311,13 @@ func (f *FS) ReadAt(share, rel string, off int64, n int) ([]byte, os.FileInfo, e
 		// Reading a directory is not "a file with no bytes"; it is a
 		// different operation, and calling it empty would hide the mistake.
 		return nil, nil, fmt.Errorf("client: %q is a directory, not a file", rel)
+	}
+
+	if !info.Mode().IsRegular() {
+		return nil, nil, fmt.Errorf("client: refusing non-regular file %q", rel)
+	}
+	if err := checkSingleLink(fh, info); err != nil {
+		return nil, nil, tokenForOSError(err)
 	}
 
 	size := info.Size()
@@ -272,11 +351,11 @@ func (f *FS) ReadAt(share, rel string, off int64, n int) ([]byte, os.FileInfo, e
 // Stat returns a path's metadata without reading it, so a caller can tell a
 // directory from a file before deciding what to do.
 func (f *FS) Stat(share, rel string) (os.FileInfo, error) {
-	full, err := f.localPathFollow(share, rel)
+	root, name, err := f.rootedPath(share, rel, true)
 	if err != nil {
 		return nil, err
 	}
-	return os.Stat(full)
+	return root.Stat(name)
 }
 
 // tempSuffix marks the file a write goes through before it reaches its name.
@@ -292,14 +371,14 @@ const tempSuffix = ".peerfold.tmp"
 // existing name outright, symlink or not. The randomness also keeps two
 // concurrent writes to the same target from sharing one temporary file and
 // publishing each other's half-written bytes.
-func openTempFile(dir, base string) (*os.File, string, error) {
+func openTempFile(parent *os.Root, base string) (*os.File, string, error) {
 	for attempt := 0; attempt < 10; attempt++ {
 		var b [8]byte
 		if _, err := rand.Read(b[:]); err != nil {
 			return nil, "", fmt.Errorf("client: temporary file for %q: %w", base, err)
 		}
-		name := filepath.Join(dir, "."+base+"."+hex.EncodeToString(b[:])+tempSuffix)
-		fh, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		name := "." + base + "." + hex.EncodeToString(b[:]) + tempSuffix
+		fh, err := parent.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 		if err == nil {
 			return fh, name, nil
 		}
@@ -363,11 +442,12 @@ func (f *FS) WriteAll(share, rel string, r io.Reader) (int64, error) {
 // then have to delete it, which is not the same operation at all: deleting can
 // fail, and what it deletes may be something else by then.
 func (f *FS) replaceAtomically(share, rel string, sink func(io.Writer) error, verify func() error, durable bool) error {
-	full, err := f.LocalPath(share, rel)
+	parent, base, err := f.parentRoot(share, rel)
 	if err != nil {
 		return err
 	}
-	fh, tmp, err := openTempFile(filepath.Dir(full), filepath.Base(full))
+	defer parent.Close()
+	fh, tmp, err := openTempFile(parent, base)
 	if err != nil {
 		return err
 	}
@@ -376,13 +456,13 @@ func (f *FS) replaceAtomically(share, rel string, sink func(io.Writer) error, ve
 	// scan, and the owner never asked for it.
 	if err := sink(fh); err != nil {
 		_ = fh.Close()
-		_ = os.Remove(tmp)
+		_ = parent.Remove(tmp)
 		return fmt.Errorf("client: writing %q: %w", rel, err)
 	}
 	if verify != nil {
 		if err := verify(); err != nil {
 			_ = fh.Close()
-			_ = os.Remove(tmp)
+			_ = parent.Remove(tmp)
 			return fmt.Errorf("client: writing %q: %w", rel, err)
 		}
 	}
@@ -394,23 +474,23 @@ func (f *FS) replaceAtomically(share, rel string, sink func(io.Writer) error, ve
 	if durable {
 		if err := fh.Sync(); err != nil {
 			_ = fh.Close()
-			_ = os.Remove(tmp)
+			_ = parent.Remove(tmp)
 			return fmt.Errorf("client: syncing %q: %w", rel, err)
 		}
 	}
 	if err := fh.Close(); err != nil {
-		_ = os.Remove(tmp)
+		_ = parent.Remove(tmp)
 		return fmt.Errorf("client: closing %q: %w", rel, err)
 	}
 	f.publishMu.Lock()
-	err = os.Rename(tmp, full)
+	err = parent.Rename(tmp, base)
 	f.publishMu.Unlock()
 	if err != nil {
-		_ = os.Remove(tmp)
+		_ = parent.Remove(tmp)
 		return fmt.Errorf("client: replacing %q: %w", rel, err)
 	}
 	if durable {
-		f.syncDir(filepath.Dir(full))
+		syncRoot(parent)
 	}
 	return nil
 }
@@ -428,8 +508,8 @@ func (f *FS) replaceAtomically(share, rel string, sink func(io.Writer) error, ve
 // filesystems do not permit it) is not a reason to report a write as failed. The
 // cost of being wrong is a lost name after a power cut, against a successful
 // write reported as an error, which is the worse of the two.
-func (f *FS) syncDir(dir string) {
-	d, err := os.Open(dir)
+func syncRoot(root *os.Root) {
+	d, err := root.Open(".")
 	if err != nil {
 		return
 	}
@@ -439,15 +519,13 @@ func (f *FS) syncDir(dir string) {
 
 // Create makes a new empty file, and refuses if the path is already taken.
 func (f *FS) Create(share, rel string) error {
-	full, err := f.LocalPath(share, rel)
+	parent, base, err := f.parentRoot(share, rel)
 	if err != nil {
 		return err
 	}
-	fh, err := os.OpenFile(full, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	defer parent.Close()
+	fh, err := parent.OpenFile(base, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
-		// O_EXCL is what makes this the "already exists" case, so the
-		// classifier sees os.ErrExist and the mount layer learns ENOTEMPTY
-		// rather than having to guess from the OS's own wording.
 		return tokenForOSError(err)
 	}
 	return fh.Close()
@@ -461,45 +539,51 @@ func (f *FS) Create(share, rel string) error {
 // leaving it would present a truncated file as a complete one. durable asks for
 // the same stable-storage flush WriteAll's replaceAtomically does.
 func (f *FS) CreateFrom(share, rel string, sink func(io.Writer) error, durable bool) error {
-	full, err := f.LocalPath(share, rel)
+	return f.createFrom(share, rel, sink, nil, durable)
+}
+
+func (f *FS) createFrom(share, rel string, sink func(io.Writer) error, verify func() error, durable bool) error {
+	parent, base, err := f.parentRoot(share, rel)
 	if err != nil {
 		return err
 	}
-	fh, err := os.OpenFile(full, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	defer parent.Close()
+	fh, err := parent.OpenFile(base, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
 		return err
+	}
+	created, err := fh.Stat()
+	if err != nil {
+		_ = fh.Close()
+		return err
+	}
+	abort := func(cause error) error {
+		_ = fh.Close()
+		if current, err := parent.Lstat(base); err == nil && os.SameFile(created, current) {
+			_ = parent.Remove(base)
+		}
+		return fmt.Errorf("client: creating %q: %w", rel, cause)
 	}
 	if err := sink(fh); err != nil {
-		_ = fh.Close()
-		_ = os.Remove(full)
-		return fmt.Errorf("client: creating %q: %w", rel, err)
+		return abort(err)
+	}
+	if verify != nil {
+		if err := verify(); err != nil {
+			return abort(err)
+		}
 	}
 	if durable {
 		if err := fh.Sync(); err != nil {
-			_ = fh.Close()
-			_ = os.Remove(full)
-			return fmt.Errorf("client: syncing %q: %w", rel, err)
+			return abort(err)
 		}
 	}
 	if err := fh.Close(); err != nil {
-		_ = os.Remove(full)
-		return fmt.Errorf("client: closing %q: %w", rel, err)
+		return abort(err)
+	}
+	if durable {
+		syncRoot(parent)
 	}
 	return nil
-}
-
-// removeIfPresent deletes a path if it exists, and reports nothing if it does
-// not.
-//
-// It is used to undo a create whose content did not arrive whole. The name is
-// known to have been free when it was taken, so removing it cannot destroy
-// anything the owner had.
-func (f *FS) removeIfPresent(share, rel string) {
-	full, err := f.LocalPath(share, rel)
-	if err != nil {
-		return
-	}
-	_ = os.Remove(full)
 }
 
 // tokenForOSError classifies an operating-system error into one of the
@@ -551,58 +635,32 @@ func tokenForOSError(err error) error {
 // Mkdir rather than MkdirAll: creating the parents as a side effect would let a
 // mistyped path quietly build a tree at a place the caller never named.
 func (f *FS) Mkdir(share, rel string) error {
-	full, err := f.LocalPath(share, rel)
+	root, name, err := f.rootedPath(share, rel, false)
 	if err != nil {
 		return err
 	}
-	return tokenForOSError(os.Mkdir(full, 0o755))
+	return tokenForOSError(root.Mkdir(name, 0o755))
 }
 
-// Rename moves a path within one share.
-//
-// Both ends are resolved through LocalPath, so a rename cannot be used to reach
-// outside the share it was given, at either end.
+// Rename moves a name inside the same pinned share.
 func (f *FS) Rename(share, oldRel, newRel string) error {
-	oldFull, err := f.LocalPath(share, oldRel)
+	root, oldName, err := f.rootedPath(share, oldRel, false)
 	if err != nil {
 		return err
 	}
-	newFull, err := f.LocalPath(share, newRel)
+	_, newName, err := f.rootedPath(share, newRel, false)
 	if err != nil {
 		return err
 	}
-	return tokenForOSError(os.Rename(oldFull, newFull))
+	return tokenForOSError(root.Rename(oldName, newName))
 }
 
-// Remove deletes one file or one empty directory.
-//
-// It is deliberately not recursive. A single wrong path would otherwise destroy
-// a whole tree, and there is no way to ask for that here.
+// Remove is non-recursive. Root.Remove itself refuses non-empty directories
+// and removes a leaf symlink rather than following it.
 func (f *FS) Remove(share, rel string) error {
-	full, err := f.LocalPath(share, rel)
+	root, name, err := f.rootedPath(share, rel, false)
 	if err != nil {
 		return err
 	}
-	info, err := os.Lstat(full)
-	if err != nil {
-		return tokenForOSError(err)
-	}
-	if info.IsDir() {
-		// os.Remove refuses a non-empty directory on its own, and this keeps
-		// that behaviour explicit rather than relying on it silently.
-		entries, err := os.ReadDir(full)
-		if err != nil {
-			return tokenForOSError(err)
-		}
-		if len(entries) > 0 {
-			// The category is known here without asking the operating system,
-			// so the token is applied directly rather than through the
-			// classifier. It is the same token the classifier derives from
-			// os.ErrExist, which is what os.Remove reports for this case on
-			// both platforms.
-			return errtoken.With(errtoken.NotEmpty,
-				fmt.Errorf("client: %q is not empty: refusing to remove a directory with %d entry(ies)", rel, len(entries)))
-		}
-	}
-	return tokenForOSError(os.Remove(full))
+	return tokenForOSError(root.Remove(name))
 }
