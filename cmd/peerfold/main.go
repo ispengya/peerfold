@@ -2,14 +2,20 @@ package main
 
 import (
 	"fmt"
-	"github.com/ispengya/peerfold/internal/mount"
 	"io"
 	"os"
+
+	"github.com/ispengya/peerfold/internal/mount"
+	"github.com/ispengya/peerfold/internal/service"
 )
 
 var version = "v1"
 
 func main() {
+	if err := service.MigrateData(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	code := run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
 	os.Exit(code)
 }

@@ -87,7 +87,7 @@ func TestInteractiveClientForegroundStartsWithoutDaemonFlag(t *testing.T) {
 	if err := os.MkdirAll(share, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	cfgPath := filepath.Join(home, "peerfold-client-alice", "config.json")
+	cfgPath := filepath.Join(home, "Peerfold", "clients", "alice", "config.json")
 	if err := config.Save(cfgPath, config.Config{
 		Server:     "127.0.0.1:1",
 		ClientName: "alice",
@@ -135,7 +135,7 @@ func TestInteractiveClientCreatesDefaultShareDir(t *testing.T) {
 	var out, errOut bytes.Buffer
 	code := interactiveClient(input, &out, &errOut)
 
-	shareDir := filepath.Join(home, "peerfold-shares", "alice")
+	shareDir := filepath.Join(home, "Peerfold", "shares", "alice")
 	if _, err := os.Stat(shareDir); err != nil {
 		t.Fatalf("default share directory was not created (code=%d, out=%q err=%q): %v",
 			code, out.String(), errOut.String(), err)
@@ -165,7 +165,7 @@ func TestInteractiveMountRejectsRelativePoint(t *testing.T) {
 		t.Errorf("stderr missing absolute-path complaint:\n%s", errOut.String())
 	}
 	// Nothing should have been saved: the rejection happens before Save.
-	if _, err := os.Stat(filepath.Join(home, "peerfold-server", "config.json")); err == nil {
+	if _, err := os.Stat(filepath.Join(home, "Peerfold", "server", "config.json")); err == nil {
 		t.Error("config was written despite a rejected mount point")
 	}
 }

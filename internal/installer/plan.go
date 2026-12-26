@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/ispengya/peerfold/internal/paths"
 )
 
 func (e *Engine) Plan(action string, opts Options) (*Plan, error) {
@@ -153,9 +155,30 @@ func (e *Engine) components() ([]Component, error) {
 			}
 		}
 	}
+	for name, dir := range names {
+		names[name] = filepath.Join(e.Layout.Home, dir)
+	}
+	dirs, err := paths.ClientDirs(e.Layout.Home)
+	if err != nil {
+		return nil, err
+	}
+	for _, dir := range dirs {
+		names["client:"+filepath.Base(dir)] = dir
+	}
+	for _, component := range []string{"server", "mount"} {
+		dir, err := paths.ComponentDir(e.Layout.Home, component)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := os.Lstat(dir); err == nil {
+			names[component] = dir
+		} else if !os.IsNotExist(err) {
+			return nil, err
+		}
+	}
 	var out []Component
 	for name, dir := range names {
-		p := filepath.Join(e.Layout.Home, dir)
+		p := dir
 		if _, err := os.Lstat(p); os.IsNotExist(err) {
 			continue
 		} else if err != nil {

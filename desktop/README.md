@@ -40,3 +40,5 @@ Rust 只向应用包内 peerfold 发送 __desktop 请求，使用 stdin/stdout J
 Mac 挂载固定使用 FSKit 用户态后端，需要 macOS 15.4+ 与最新版 macFUSE。在「通用 → 登录项与扩展 → 文件系统扩展」中启用 macFUSE。保留默认启动安全策略。
 
 当前 cgofuse 固定到上游 PR #108 的提交 52c299a632f0，以支持 FSKit 的 renamex 回调。本机已通过 FSKit 挂载、读写、覆盖重命名、新建目录与正常卸载测试。FSKit 系统缓存可能保留远端旧路径，界面提供重新挂载入口。旧版 macOS 仍可运行服务端和共享。
+
+配置、凭据、日志和运行记录统一存放在 ~/Peerfold/ 下。server 保存服务端数据，clients/<设备名> 保存共享端数据，mount 保存挂载设置，runtime 保存操作锁，shares 保存新建的默认共享目录。挂载入口独立位于 ~/Peerfold Drive。旧版升级前需先停止旧版全部功能，再打开新版，程序会迁移旧数据目录。

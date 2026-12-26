@@ -16,6 +16,7 @@ import (
 	"github.com/ispengya/peerfold/internal/identity"
 	"github.com/ispengya/peerfold/internal/mount"
 	"github.com/ispengya/peerfold/internal/node"
+	"github.com/ispengya/peerfold/internal/paths"
 	"github.com/ispengya/peerfold/internal/service"
 	"github.com/ispengya/peerfold/internal/viewer"
 )
@@ -129,14 +130,12 @@ func savedRoles() ([]role, error) {
 		return nil, err
 	}
 	roles := []role{{kind: "server", path: serverPath}}
-	dirs, err := os.ReadDir(home)
+	dirs, err := paths.ClientDirs(home)
 	if err != nil {
 		return nil, err
 	}
 	for _, dir := range dirs {
-		if dir.IsDir() && strings.HasPrefix(dir.Name(), "peerfold-client-") {
-			roles = append(roles, role{kind: "client", path: filepath.Join(home, dir.Name(), "config.json")})
-		}
+		roles = append(roles, role{kind: "client", path: filepath.Join(dir, "config.json")})
 	}
 	roles = append(roles, role{kind: "mount", path: mp})
 	saved := roles[:0]
@@ -149,7 +148,7 @@ func savedRoles() ([]role, error) {
 			return nil, fmt.Errorf("读取设置 %s：%w", r.path, err)
 		}
 		if r.kind == "client" && cfg.ClientName == "" {
-			cfg.ClientName = strings.TrimPrefix(filepath.Base(filepath.Dir(r.path)), "peerfold-client-")
+			cfg.ClientName = filepath.Base(filepath.Dir(r.path))
 		}
 		if r.kind == "mount" && cfg.MountPoint == "" {
 			cfg.MountPoint, err = mount.DefaultMountPoint()
@@ -160,7 +159,7 @@ func savedRoles() ([]role, error) {
 		if r.kind == "server" && cfg.Listen == "" {
 			cfg.Listen = config.Default().Listen
 		}
-		if r.kind == "client" && (!validDevice(cfg.ClientName) || filepath.Base(filepath.Dir(r.path)) != "peerfold-client-"+cfg.ClientName) {
+		if r.kind == "client" && (!validDevice(cfg.ClientName) || filepath.Base(filepath.Dir(r.path)) != cfg.ClientName) {
 			return nil, fmt.Errorf("请核对共享电脑名称：%s", r.path)
 		}
 		r.cfg = cfg

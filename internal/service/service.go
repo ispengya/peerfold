@@ -13,17 +13,18 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/ispengya/peerfold/internal/paths"
 )
 
 var ErrAutoStartUnsupported = errors.New("service: automatic startup is not implemented on this platform")
 
 func PIDPath(component string) (string, error) {
-	home, err := os.UserHomeDir()
+	dir, err := paths.UserComponentDir(component)
 	if err != nil {
 		return "", err
 	}
-	dir := "peerfold-" + component
-	return filepath.Join(home, dir, component+".pid"), nil
+	return filepath.Join(dir, component+".pid"), nil
 }
 
 // WritePID records the process ID of a running component.
@@ -119,9 +120,8 @@ func LaunchBackground(args []string) (int, error) {
 	if len(args) > 0 {
 		component = args[0]
 	}
-	home, err := os.UserHomeDir()
+	logDir, err := paths.UserComponentDir(component)
 	if err == nil {
-		logDir := filepath.Join(home, "peerfold-"+component)
 		os.MkdirAll(logDir, 0o700)
 		logFile := filepath.Join(logDir, component+".log")
 		if f, err := os.OpenFile(logFile, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {

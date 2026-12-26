@@ -121,7 +121,7 @@ login code: PF1.<证书指纹>.<登记密钥>
 listening on 0.0.0.0:7000
 ```
 
-把整行登录码复制给下一步。它是这台 server 的登记凭据，不要转发到公开聊天或 issue；后台启动时它也会写进 `~/peerfold-server/log.txt`，该文件是 0600，但日志本身也不要外发。
+把整行登录码复制给下一步。它是这台 server 的登记凭据，不要转发到公开聊天或 issue；后台启动时它也会写进 `~/Peerfold/server/log.txt`，该文件是 0600，但日志本身也不要外发。
 
 server 默认监听 `0.0.0.0:7000`，这样局域网里的其他机器才能连上来。只在本机使用时改成 `--listen 127.0.0.1:7000`。**不要做端口映射，也不要在公网主机上直接暴露。**
 
@@ -133,7 +133,7 @@ server 默认监听 `0.0.0.0:7000`，这样局域网里的其他机器才能连�
 peerfold client
 ```
 
-首次运行会询问登录码、client 名字、server 地址和要共享的目录。粘贴 server 打印的那行即可；名字会成为聚合树的顶层目录，默认是主机名。默认建议的分享目录是 Linux / macOS `~/peerfold-shares/<名字>`、Windows `D:\peerfold-shares\<名字>`（D 盘不存在时回退到用户目录），直接回车接受即可。连接成功后，配置里保存的是这台机器自己的 token，之后再启动不会询问登录码。
+首次运行会询问登录码、client 名字、server 地址和要共享的目录。粘贴 server 打印的那行即可；名字会成为聚合树的顶层目录，默认是主机名。默认建议的分享目录统一为用户主目录下的 `Peerfold/shares/<名字>`，直接回车接受即可。已有共享沿用保存的路径。连接成功后，配置里保存的是这台机器自己的 token，之后再启动不会询问登录码。
 
 可以重复 `--share NAME=PATH` 共享多个目录，用 `--exclude PATH` 跳过 `node_modules`、`.git`、`dist` 等目录。
 
@@ -151,7 +151,7 @@ peerfold client
 peerfold mount
 ```
 
-首次运行询问登录码、server 地址和挂载点；之后从 `~/peerfold-mount/config.json` 读取。新配置默认挂载到用户主目录下的 `Peerfold Drive`，已有配置沿用保存的路径。Linux 和 macOS 上挂载点不存在会自动创建，已存在时必须为空；Windows 上由 WinFsp 创建目录。
+首次运行询问登录码、server 地址和挂载点；之后从 `~/Peerfold/mount/config.json` 读取。新配置默认挂载到用户主目录下的 `Peerfold Drive`，已有配置沿用保存的路径。Linux 和 macOS 上挂载点不存在会自动创建，已存在时必须为空；Windows 上由 WinFsp 创建目录。
 
 client 和 mount 各自独立启动：一个只负责共享本地目录，一个只负责挂载聚合树。
 
@@ -254,7 +254,7 @@ mount 在握手时声明主机名和挂载点，client 握手时声明名称，s
 | 事项 | 说明 |
 | --- | --- |
 | 认证 | 默认 TLS 1.3；登录码登记一次，之后用本机 token |
-| 默认目录 | 共享：Linux / macOS `~/peerfold-shares/<名字>`，Windows `D:\peerfold-shares\<名字>`；挂载：用户主目录下的 `Peerfold Drive` |
+| 默认目录 | 共享位于 `~/Peerfold/shares/<名字>`，配置和日志位于 `~/Peerfold/`，挂载入口位于 `~/Peerfold Drive` |
 | 路径 | wire 上统一 `/`；本地路径用各平台的分隔符 |
 | 主机名 | client 默认名：Windows 用 `COMPUTERNAME`，Linux 和 macOS 用 `hostname` |
 | 挂载点 | Windows 由 WinFsp 创建目录；Linux 和 macOS 会自动创建，已存在时必须为空 |
@@ -294,23 +294,23 @@ systemctl --user enable --now peerfold-server.service
 ## 日志与配置
 
 ```text
-~/peerfold-server/log.txt
-~/peerfold-server/config.json
-~/peerfold-server/tls.crt        # server 自签证书
-~/peerfold-server/tls.key
-~/peerfold-server/enroll.key     # 登录码里的登记密钥
-~/peerfold-server/tokens.json    # 每台机器的 token（只存 SHA-256）
+~/Peerfold/server/log.txt
+~/Peerfold/server/config.json
+~/Peerfold/server/tls.crt        # server 自签证书
+~/Peerfold/server/tls.key
+~/Peerfold/server/enroll.key     # 登录码里的登记密钥
+~/Peerfold/server/tokens.json    # 每台机器的 token（只存 SHA-256）
 
-~/peerfold-client-<名字>/config.json
-~/peerfold-client-<名字>/log.txt
-~/peerfold-mount/config.json
+~/Peerfold/clients/<名字>/config.json
+~/Peerfold/clients/<名字>/log.txt
+~/Peerfold/mount/config.json
 ```
 
 配置、token 和日志均为 0600；Windows 下依赖用户目录 ACL。后台启动时登录码会出现在 server 日志里，日志本身也不要外发。
 
 `chunk_size`（或 `--chunk`）是读单位基准，实际会按 RTT 在 256 KiB–1 MiB 间调整；`buffer_limit` / `buffer_total` 控制读缓存。`exclude` 是绝对路径列表。
 
-Windows 上是 `C:\Users\你\peerfold-server\log.txt` 这种形式。日志记录每次 list / read / write / mkdir / rename / remove / 文件变化推送，并带有耗时和字节数（例如 `mount: read ... took=... bytes=...`、`server: read ... took=...`、`client: read ... took=...`），可以直接对比慢在网络请求、server 转发还是 owner 读盘。
+Windows 上是 `C:\Users\你\Peerfold\server\log.txt` 这种形式。日志记录每次 list / read / write / mkdir / rename / remove / 文件变化推送，并带有耗时和字节数（例如 `mount: read ... took=... bytes=...`、`server: read ... took=...`、`client: read ... took=...`），可以直接对比慢在网络请求、server 转发还是 owner 读盘。
 
 ## 维护与卸载
 

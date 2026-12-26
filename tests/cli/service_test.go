@@ -6,7 +6,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -44,27 +43,17 @@ func TestDefaultClientNameFallsBackToHostname(t *testing.T) {
 }
 
 // TestDefaultShareDirNamesTheClient pins that the interactive suggestion is a
-// stable, client-scoped directory and not a fixed path shared by every
-// machine. Windows prefers D:, with the user profile as its fallback.
+// stable client directory inside the shared per-user data root.
 func TestDefaultShareDirNamesTheClient(t *testing.T) {
 	got := defaultShareDir("alice")
 	if !strings.Contains(got, "alice") {
 		t.Fatalf("defaultShareDir(alice) = %q, want it to contain the client name", got)
 	}
-	if runtime.GOOS == "windows" {
-		if !strings.Contains(strings.ToLower(got), "peerfold-shares") {
-			t.Fatalf("defaultShareDir(alice) = %q, want peerfold-shares", got)
-		}
-		if !strings.HasPrefix(strings.ToUpper(got), `D:\`) {
-			t.Logf("D: is unavailable; defaultShareDir(alice) = %q uses the fallback", got)
-		}
-		return
-	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		t.Skipf("no home: %v", err)
 	}
-	want := filepath.Join(home, "peerfold-shares", "alice")
+	want := filepath.Join(home, "Peerfold", "shares", "alice")
 	if got != want {
 		t.Fatalf("defaultShareDir(alice) = %q, want %q", got, want)
 	}

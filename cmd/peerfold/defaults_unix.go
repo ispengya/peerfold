@@ -5,12 +5,14 @@ package main
 import (
 	"os"
 	"path/filepath"
+
+	"github.com/ispengya/peerfold/internal/paths"
 )
 
 func defaultShareDir(clientName string) string {
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
-		return filepath.Join("/tmp", "peerfold-shares", clientName)
+		return filepath.Join("/tmp", "Peerfold", "shares", clientName)
 	}
-	return filepath.Join(home, "peerfold-shares", clientName)
+	return filepath.Join(paths.Root(home), "shares", clientName)
 }

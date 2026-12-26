@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/ispengya/peerfold/internal/config"
+	"github.com/ispengya/peerfold/internal/paths"
 	"github.com/ispengya/peerfold/internal/viewer"
 )
 
@@ -153,7 +154,7 @@ func cmdStatus(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "stopped\n")
 	}
 	if localServerConfigured && (serverAlive || !remoteReachable) {
-		fmt.Fprintf(stdout, "           Log: %s\n", filepath.Join(home, "peerfold-server", "log.txt"))
+		fmt.Fprintf(stdout, "           Log: %s\n", filepath.Join(paths.Root(home), "server", "log.txt"))
 		if hasAutoStart("server") {
 			fmt.Fprintf(stdout, "           Auto-start: enabled\n")
 		}
@@ -164,7 +165,7 @@ func cmdStatus(args []string, stdout, stderr io.Writer) int {
 	// printed once, as local. A local config whose process is stopped is
 	// skipped when the server still reports that name: the connection is the
 	// fact that matters.
-	clientDirs, _ := filepath.Glob(filepath.Join(home, "peerfold-client-*"))
+	clientDirs, _ := paths.ClientDirs(home)
 	remoteByName := make(map[string]viewer.Client, len(remoteClients))
 	for _, c := range remoteClients {
 		remoteByName[c.Name] = c
@@ -172,7 +173,7 @@ func cmdStatus(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "\n")
 	shown := make(map[string]bool, len(clientDirs)+len(remoteClients))
 	for _, dir := range clientDirs {
-		name := strings.TrimPrefix(filepath.Base(dir), "peerfold-client-")
+		name := filepath.Base(dir)
 		pid, alive, _ := readPID("client-" + name)
 		switch {
 		case alive:
@@ -274,22 +275,22 @@ func statusUnsupported(err error) bool {
 // config is returned because the query also needs its credentials, not only
 // the address.
 func statusServerConfig() (config.Config, bool) {
-	paths := make([]string, 0, 3)
+	configPaths := make([]string, 0, 3)
 	if path, err := config.ServerPath(); err == nil {
-		paths = append(paths, path)
+		configPaths = append(configPaths, path)
 	}
 	if path, err := config.MountPath(); err == nil {
-		paths = append(paths, path)
+		configPaths = append(configPaths, path)
 	}
 	home, _ := os.UserHomeDir()
-	dirs, _ := filepath.Glob(filepath.Join(home, "peerfold-client-*"))
+	dirs, _ := paths.ClientDirs(home)
 	for _, dir := range dirs {
-		paths = append(paths, filepath.Join(dir, "config.json"))
+		configPaths = append(configPaths, filepath.Join(dir, "config.json"))
 	}
 
 	var fallback config.Config
 	found := false
-	for _, path := range paths {
+	for _, path := range configPaths {
 		cfg, err := config.Load(path)
 		if err != nil || (cfg.Server == "" && cfg.Listen == "") {
 			continue
@@ -328,9 +329,9 @@ func cmdStop(args []string, stdout, stderr io.Writer) int {
 			stopped++
 		}
 		home, _ := os.UserHomeDir()
-		dirs, _ := filepath.Glob(filepath.Join(home, "peerfold-client-*"))
+		dirs, _ := paths.ClientDirs(home)
 		for _, dir := range dirs {
-			name := strings.TrimPrefix(filepath.Base(dir), "peerfold-client-")
+			name := filepath.Base(dir)
 			if stopComponent("client-"+name, stdout) {
 				stopped++
 			}
@@ -401,11 +402,9 @@ func cmdRestart(args []string, stdout, stderr io.Writer) int {
 	time.Sleep(500 * time.Millisecond)
 
 	// Start in background using saved config
-	home, _ := os.UserHomeDir()
-
 	switch args[0] {
 	case "server":
-		cfgPath := filepath.Join(home, "peerfold-server", "config.json")
+		cfgPath, _ := config.ServerPath()
 		cfg, err := config.Load(cfgPath)
 		if err != nil {
 			fmt.Fprintf(stderr, "  [X] No config found. Run 'peerfold server' first.\n")
@@ -434,7 +433,7 @@ func cmdRestart(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "usage: peerfold restart client <name>")
 			return 2
 		}
-		cfgPath := filepath.Join(home, "peerfold-client-"+name, "config.json")
+		cfgPath, _ := config.ClientPath(name)
 		cfg, err := config.Load(cfgPath)
 		if err != nil {
 			fmt.Fprintf(stderr, "  [X] No config found for client '%s'.\n", name)

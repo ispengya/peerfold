@@ -11,6 +11,7 @@ import (
 	"github.com/ispengya/peerfold/internal/config"
 	"github.com/ispengya/peerfold/internal/identity"
 	"github.com/ispengya/peerfold/internal/mount"
+	"github.com/ispengya/peerfold/internal/paths"
 )
 
 // promptLoginCode asks for the code the server prints at startup. An empty
@@ -67,9 +68,12 @@ const daemonFlag = "--daemon"
 // It is called when `peerfold server` runs without flags.
 func interactiveServer(input io.Reader, out, errw io.Writer) int {
 	in := bufio.NewReader(input)
-	home, _ := os.UserHomeDir()
-	cfgDir := filepath.Join(home, "peerfold-server")
-	cfgPath := filepath.Join(cfgDir, "config.json")
+	cfgPath, err := config.ServerPath()
+	if err != nil {
+		fmt.Fprintln(errw, err)
+		return 1
+	}
+	cfgDir := filepath.Dir(cfgPath)
 
 	fmt.Fprintf(out, "\n  peerfold server\n")
 	fmt.Fprintf(out, "  ------------------------------------\n\n")
@@ -236,7 +240,11 @@ func interactiveClient(input io.Reader, out, errw io.Writer) int {
 		}
 		cfg.Shares[shareName] = shareDir
 
-		cfgPath = filepath.Join(home, "peerfold-client-"+cfg.ClientName, "config.json")
+		cfgPath, err = config.ClientPath(cfg.ClientName)
+		if err != nil {
+			fmt.Fprintln(errw, err)
+			return 1
+		}
 		if err := config.Save(cfgPath, cfg); err != nil {
 			fmt.Fprintf(errw, "  [X] Failed to save config: %v\n", err)
 			return 1
@@ -416,7 +424,14 @@ func interactiveMount(input io.Reader, out, errw io.Writer) int {
 // findSingleClientConfig finds a single existing client config file.
 // If there are multiple, it returns empty (user must specify which).
 func findSingleClientConfig(home string) string {
-	matches, _ := filepath.Glob(filepath.Join(home, "peerfold-client-*", "config.json"))
+	dirs, _ := paths.ClientDirs(home)
+	var matches []string
+	for _, dir := range dirs {
+		path := filepath.Join(dir, "config.json")
+		if _, err := os.Stat(path); err == nil {
+			matches = append(matches, path)
+		}
+	}
 	if len(matches) == 1 {
 		return matches[0]
 	}

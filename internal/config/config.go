@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+
+	"github.com/ispengya/peerfold/internal/paths"
 )
 
 // Config is the on-disk configuration for both the server and the client.
@@ -111,8 +113,7 @@ func Load(path string) (Config, error) {
 }
 
 // Save writes the config file, creating its parent directory if needed: the
-// per-user config paths live directly in the home directory, which exists for a
-// real user but is still created defensively for a bare environment.
+// default paths share the per-user Peerfold directory.
 func Save(path string, c Config) error {
 	if dir := filepath.Dir(path); dir != "" {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -132,35 +133,17 @@ func Save(path string, c Config) error {
 	return os.Chmod(path, 0o600)
 }
 
-// ServerPath returns the config path the server reads its listen address from: a
-// config.json inside the server's own directory under the home directory.
-func ServerPath() (string, error) {
-	return homePath("peerfold-server", "config.json")
-}
+// ServerPath returns the server configuration under the shared data directory.
+func ServerPath() (string, error) { return componentPath("server") }
 
-// ClientPath returns the config path for the client named name: one directory
-// per client, keyed by name, so several clients on one machine do not share a
-// file. The directory also holds the client's log, so everything one client
-// writes lives in one place.
-func ClientPath(name string) (string, error) {
-	return homePath("peerfold-client-"+name, "config.json")
-}
+func ClientPath(name string) (string, error) { return componentPath("client-" + name) }
 
-// MountPath returns the config path for the mount role.
-//
-// Mount is a client of the aggregated tree, not the server: its mount point
-// and read-cache settings belong to this machine's mount. Keeping them in the
-// server's directory made a viewer's file look like the server's, and a
-// machine that never runs a server still needed one to mount.
-func MountPath() (string, error) {
-	return homePath("peerfold-mount", "config.json")
-}
+func MountPath() (string, error) { return componentPath("mount") }
 
-// homePath joins a directory and file name onto the user's home directory.
-func homePath(dir, name string) (string, error) {
-	home, err := os.UserHomeDir()
+func componentPath(component string) (string, error) {
+	dir, err := paths.UserComponentDir(component)
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(home, dir, name), nil
+	return filepath.Join(dir, "config.json"), nil
 }

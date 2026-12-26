@@ -36,7 +36,7 @@ func installFixture(t *testing.T, e *Engine) {
 
 func TestInstallUpdateAndUninstallKeepSettingsAndUnknownFiles(t *testing.T) {
 	e := preparedEngine(t)
-	role := filepath.Join(e.Layout.Home, "peerfold-client-alice")
+	role := filepath.Join(e.Layout.Home, "Peerfold", "clients", "alice")
 	os.MkdirAll(role, 0o700)
 	config := filepath.Join(role, "config.json")
 	os.WriteFile(config, []byte(`{"token":"keep","shares":{}}`), 0o600)
@@ -132,7 +132,7 @@ func TestRunningProgramBlocksUpdateAndResetWithoutKilling(t *testing.T) {
 func TestResetAndCleanAreScopedAndPreserveShares(t *testing.T) {
 	e := preparedEngine(t)
 	for _, name := range []string{"alice", "bob"} {
-		dir := filepath.Join(e.Layout.Home, "peerfold-client-"+name)
+		dir := filepath.Join(e.Layout.Home, "Peerfold", "clients", name)
 		os.MkdirAll(dir, 0o700)
 		os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"shares":{}}`), 0o600)
 		os.WriteFile(filepath.Join(dir, "log.txt"), []byte("log"), 0o600)
@@ -145,7 +145,7 @@ func TestResetAndCleanAreScopedAndPreserveShares(t *testing.T) {
 	if err = e.Maintain(p, io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	dir := filepath.Join(e.Layout.Home, "peerfold-client-alice")
+	dir := filepath.Join(e.Layout.Home, "Peerfold", "clients", "alice")
 	if _, err = os.Stat(filepath.Join(dir, "config.json")); err != nil {
 		t.Fatal("clean removed configuration")
 	}
@@ -159,7 +159,7 @@ func TestResetAndCleanAreScopedAndPreserveShares(t *testing.T) {
 	if _, err = os.Stat(filepath.Join(dir, "config.json")); !os.IsNotExist(err) {
 		t.Fatal("reset did not remove selected settings")
 	}
-	for _, p := range []string{filepath.Join(dir, "private.txt"), filepath.Join(e.Layout.Home, "peerfold-client-bob", "config.json")} {
+	for _, p := range []string{filepath.Join(dir, "private.txt"), filepath.Join(e.Layout.Home, "Peerfold", "clients", "bob", "config.json")} {
 		if _, err = os.Stat(p); err != nil {
 			t.Fatal("reset removed unselected/user files")
 		}
@@ -168,7 +168,7 @@ func TestResetAndCleanAreScopedAndPreserveShares(t *testing.T) {
 
 func TestResetRefusesFilesInsideAnyConfiguredShare(t *testing.T) {
 	e := preparedEngine(t)
-	dir := filepath.Join(e.Layout.Home, "peerfold-client-alice")
+	dir := filepath.Join(e.Layout.Home, "Peerfold", "clients", "alice")
 	os.MkdirAll(dir, 0o700)
 	config := filepath.Join(dir, "config.json")
 	b := `{"shares":{"data":` + strconv.Quote(dir) + `}}`

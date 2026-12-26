@@ -95,6 +95,7 @@ func TestCLIClientKeepsTheTreeLiveAfterItJoins(t *testing.T) {
 		"--share", "Documents="+root,
 		"--config", cfg,
 	)
+	cmd.Env = append(os.Environ(), "HOME="+t.TempDir(), "USERPROFILE="+t.TempDir())
 	stdout := &lockedBuffer{}
 	cmd.Stdout = stdout
 	var stderr lockedBuffer

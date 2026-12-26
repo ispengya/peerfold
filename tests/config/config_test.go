@@ -101,6 +101,9 @@ func TestConfigLoadMissing(t *testing.T) {
 }
 
 func TestConfigPaths(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	serverPath, err := config.ServerPath()
 	if err != nil {
 		t.Fatalf("ServerPath(): %v", err)
@@ -111,8 +114,8 @@ func TestConfigPaths(t *testing.T) {
 	if filepath.Base(serverPath) != "config.json" {
 		t.Fatalf("ServerPath() = %q, want it to end in config.json", serverPath)
 	}
-	if got := filepath.Base(filepath.Dir(serverPath)); got != "peerfold-server" {
-		t.Fatalf("ServerPath() = %q, want its parent directory to be %q, got %q", serverPath, "peerfold-server", got)
+	if got := filepath.Base(filepath.Dir(serverPath)); got != "server" {
+		t.Fatalf("ServerPath() = %q, want its parent directory to be %q, got %q", serverPath, "server", got)
 	}
 
 	clientPath, err := config.ClientPath("alice")
@@ -125,8 +128,8 @@ func TestConfigPaths(t *testing.T) {
 	if filepath.Base(clientPath) != "config.json" {
 		t.Fatalf("ClientPath() = %q, want it to end in config.json", clientPath)
 	}
-	if got := filepath.Base(filepath.Dir(clientPath)); got != "peerfold-client-alice" {
-		t.Fatalf("ClientPath() = %q, want its parent directory to be %q, got %q", clientPath, "peerfold-client-alice", got)
+	if got := filepath.Base(filepath.Dir(clientPath)); got != "alice" {
+		t.Fatalf("ClientPath() = %q, want its parent directory to be %q, got %q", clientPath, "alice", got)
 	}
 
 	// Two clients get two directories, never one shared directory.
@@ -148,8 +151,14 @@ func TestConfigPaths(t *testing.T) {
 	if filepath.Base(mountPath) != "config.json" {
 		t.Fatalf("MountPath() = %q, want it to end in config.json", mountPath)
 	}
-	if got := filepath.Base(filepath.Dir(mountPath)); got != "peerfold-mount" {
-		t.Fatalf("MountPath() = %q, want its parent directory to be %q, got %q", mountPath, "peerfold-mount", got)
+	if got := filepath.Base(filepath.Dir(mountPath)); got != "mount" {
+		t.Fatalf("MountPath() = %q, want its parent directory to be %q, got %q", mountPath, "mount", got)
+	}
+	for _, path := range []string{serverPath, clientPath, mountPath} {
+		rel, err := filepath.Rel(filepath.Join(home, "Peerfold"), path)
+		if err != nil || rel == ".." || filepath.IsAbs(rel) {
+			t.Fatalf("path outside shared root: %s", path)
+		}
 	}
 	if mountPath == serverPath {
 		t.Fatalf("MountPath() == ServerPath() == %q, want the mount to have its own directory", mountPath)

@@ -149,7 +149,7 @@ func TestCmdServerPrintsALoginCode(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("HOME", home)
 
-	cfgPath := filepath.Join(home, "peerfold-server", "config.json")
+	cfgPath := filepath.Join(home, "Peerfold", "server", "config.json")
 	var out syncBuffer
 	var errOut bytes.Buffer
 	interrupt := make(chan struct{})

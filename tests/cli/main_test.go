@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"net"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -258,4 +259,16 @@ func TestRunDispatchesEveryKnownCommand(t *testing.T) {
 	if strings.Contains(mErr.String(), "TODO") {
 		t.Errorf("runWithEmptyStdin([mount]) stderr = %q, want the real implementation", mErr.String())
 	}
+}
+
+func TestMain(m *testing.M) {
+	home, err := os.MkdirTemp("", "peerfold-cli-tests-")
+	if err != nil {
+		panic(err)
+	}
+	os.Setenv("HOME", home)
+	os.Setenv("USERPROFILE", home)
+	code := m.Run()
+	os.RemoveAll(home)
+	os.Exit(code)
 }
