@@ -172,7 +172,7 @@ func StartRole(args ...string) error {
 		return fmt.Errorf("无法创建启动日志：%w", err)
 	}
 	defer startupLog.Close()
-	logger := log.New(startupLog, "", log.LstdFlags)
+	logger := log.New(startupLog, "", log.LstdFlags|log.Lmicroseconds)
 	logger.Printf("starting %s", component)
 	cmd.Stderr = startupLog
 	r, err := cmd.StdoutPipe()
@@ -184,6 +184,7 @@ func StartRole(args ...string) error {
 		logger.Printf("process launch failed: %v", err)
 		return err
 	}
+	logger.Printf("child launched: pid=%d; waiting for readiness (timeout=45s)", cmd.Process.Pid)
 	done := make(chan error, 1)
 	go func() {
 		line, err := bufio.NewReader(r).ReadString('\n')
@@ -193,23 +194,22 @@ func StartRole(args ...string) error {
 			} else if err == nil || errors.Is(err, io.EOF) {
 				err = errors.New("进程在启动完成前退出，请检查本机日志")
 			}
-			logger.Printf("startup failed: %v", err)
 			done <- err
 			return
 		}
-		logger.Printf("startup ready: pid=%d", cmd.Process.Pid)
 		done <- nil
 	}()
 	defer func() { go cmd.Wait() }()
 	select {
 	case err := <-done:
 		if err != nil {
-			_ = cmd.Process.Kill()
+			logger.Printf("startup failed: %v; termination result=%v", err, cmd.Process.Kill())
+		} else {
+			logger.Printf("startup ready: pid=%d", cmd.Process.Pid)
 		}
 		return err
 	case <-time.After(45 * time.Second):
-		_ = cmd.Process.Kill()
-		logger.Printf("startup timed out after 45 seconds; process killed: pid=%d", cmd.Process.Pid)
+		logger.Printf("startup timed out after 45 seconds: pid=%d; termination result=%v", cmd.Process.Pid, cmd.Process.Kill())
 		return fmt.Errorf("等待 %s 启动超时（45 秒）。启动日志：%s；共享端扫描阶段请查看同目录 log.txt", args[0], startupPath)
 	}
 }

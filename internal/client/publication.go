@@ -3,7 +3,9 @@ package client
 import (
 	"encoding/json"
 	"fmt"
+	"time"
 
+	"github.com/ispengya/peerfold/internal/logging"
 	"github.com/ispengya/peerfold/internal/node"
 	"github.com/ispengya/peerfold/internal/proto"
 )
@@ -30,6 +32,7 @@ const uploadWindow = 4
 func (c *Client) UploadTree() error { return c.uploadTree(nil) }
 
 func (c *Client) uploadTree(observe func([]node.Node)) error {
+	started := time.Now()
 	batch := c.batchSize()
 	pending := make([]json.RawMessage, 0, min(batch, DefaultBatch))
 	pendingBytes := len("{\"nodes\":[]}")
@@ -100,6 +103,7 @@ func (c *Client) uploadTree(observe func([]node.Node)) error {
 		return nil
 	}
 
+	logging.Infof("initial tree: scan begin shares=%d batch_size=%d", len(c.shares.names), batch)
 	if err := Scan(c.shares, batch, func(nodes []node.Node) error {
 		if observe != nil {
 			observe(nodes)
@@ -111,9 +115,11 @@ func (c *Client) uploadTree(observe func([]node.Node)) error {
 		}
 		return nil
 	}); err != nil {
+		logging.Errorf("initial tree: scan or publication failed after %s entries=%d: %v", time.Since(started), sent, err)
 		return err
 	}
 	if err := flush(); err != nil {
+		logging.Errorf("initial tree: final batch failed: %v", err)
 		return err
 	}
 
@@ -123,9 +129,12 @@ func (c *Client) uploadTree(observe func([]node.Node)) error {
 	}
 	// eof marks this as the end of the upload. The server refuses a tree_done
 	// without it, so a client whose last batch was lost cannot look finished.
+	logging.Infof("initial tree: waiting for server acknowledgement entries=%d elapsed=%s", sent, time.Since(started))
 	if _, err := c.sendAndWait(proto.KindTreeDone, shares, true, "the upload acknowledgement"); err != nil {
+		logging.Errorf("initial tree: server acknowledgement failed: %v", err)
 		return err
 	}
+	logging.Infof("initial tree: server acknowledgement received entries=%d elapsed=%s", sent, time.Since(started))
 	return nil
 }
 

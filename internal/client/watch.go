@@ -231,8 +231,21 @@ func (w *watch) Close() error {
 // events for its contents would simply never arrive, and the tree would be
 // silently wrong from then on.
 func (w *watch) addTree(dir string) {
-	_ = w.sh.walkPath(dir, func(path string, d fs.DirEntry, err error) error {
+	started := time.Now()
+	visited, failed := 0, 0
+	lastReport := started
+	logging.Infof("watch registration: begin root=%q", dir)
+	walkErr := w.sh.walkPath(dir, func(path string, d fs.DirEntry, err error) error {
+		visited++
+		if time.Since(lastReport) >= 5*time.Second {
+			logging.Infof("watch registration: progress visited=%d failures=%d elapsed=%s path=%q", visited, failed, time.Since(started), path)
+			lastReport = time.Now()
+		}
 		if err != nil {
+			failed++
+			if failed <= 3 {
+				logging.Errorf("watch registration: metadata failed path=%q: %v", path, err)
+			}
 			// A directory that cannot be read is skipped rather than failing
 			// the whole walk. A watcher that refused to start because one
 			// subtree was unreadable would lose every other subtree with it.
@@ -254,11 +267,15 @@ func (w *watch) addTree(dir string) {
 		w.add(path)
 		return nil
 	})
+	logging.Infof("watch registration: end root=%q visited=%d metadata_failures=%d elapsed=%s error=%v", dir, visited, failed, time.Since(started), walkErr)
 }
 
 // add registers one directory, ignoring a repeat.
 func (w *watch) add(dir string) {
 	if err := w.fsw.Add(dir); err != nil {
+		if !os.IsNotExist(err) {
+			logging.Errorf("watch registration: cannot watch directory=%q: %v", dir, err)
+		}
 		// A directory can vanish between the walk and the Add. That is a race
 		// with the filesystem, not a failure of the watcher: the event that
 		// removed it either already arrived or is about to.

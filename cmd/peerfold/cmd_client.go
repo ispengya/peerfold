@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/ispengya/peerfold/internal/client"
 	"github.com/ispengya/peerfold/internal/config"
@@ -79,8 +80,21 @@ func cmdClientOnce(args []string, stdout, stderr io.Writer) int {
 		path = p
 	}
 
+	// Open diagnostics before reading configuration, not after successful parsing.
+	// A malformed or inaccessible config must leave evidence as well.
+	previousLog := log.Writer()
+	if f, err := logging.Open("peerfold-client-" + keyName + "/log.txt"); err == nil {
+		log.SetOutput(f)
+		defer f.Close()
+		defer log.SetOutput(previousLog)
+	} else {
+		fmt.Fprintf(stderr, "client startup: cannot open component log: %v\n", err)
+	}
+	started := time.Now()
+	logging.Infof("client startup: reading configuration path=%q pid=%d", path, os.Getpid())
 	cfg, err := loadOrDefault(path)
 	if err != nil {
+		logging.Errorf("client startup: configuration read failed: %v", err)
 		fmt.Fprintf(stderr, "client: read config %s: %v\n", path, err)
 		return 1
 	}
@@ -122,20 +136,15 @@ func cmdClientOnce(args []string, stdout, stderr io.Writer) int {
 		cfg.ClientName = clientName
 	}
 
-	// The always-on diagnostic log, one file per client so two clients on one
-	// machine do not write over each other. Like the server's, a failure to open
-	// it is not fatal.
-	if f, err := logging.Open("peerfold-client-" + clientName + "/log.txt"); err == nil {
-		log.SetOutput(f)
-		defer f.Close()
-	}
-	logging.Infof("client startup: loading configuration and validating shared folders")
+	logging.Infof("client startup: configuration loaded shares=%d literal_exclusions=%d pattern_groups=%d elapsed=%s", len(cfg.Shares), len(cfg.Exclude), len(cfg.ExcludePatterns), time.Since(started))
 
 	if cfg.Server == "" {
+		logging.Errorf("client startup: missing server address")
 		fmt.Fprintln(stderr, "client: no server to dial: pass --server or set one in the config")
 		return 2
 	}
 	if len(cfg.Shares) == 0 {
+		logging.Errorf("client startup: no shared directories configured")
 		fmt.Fprintln(stderr, "client: no directories to share: pass --share NAME=PATH")
 		return 2
 	}
@@ -145,7 +154,9 @@ func cmdClientOnce(args []string, stdout, stderr io.Writer) int {
 	// make it permanent: the merge below is add-only, so every later run would fail
 	// on an entry the user cannot see how to remove.
 	var sh client.Shares
+	logging.Infof("client startup: acquiring filesystem boundary lock")
 	err = pathguard.WithLock(func() error {
+		logging.Infof("client startup: filesystem boundary lock acquired; validating shared directories")
 		if err := pathguard.Shares(cfg.Shares); err != nil {
 			return err
 		}
@@ -154,6 +165,7 @@ func cmdClientOnce(args []string, stdout, stderr io.Writer) int {
 		if err != nil {
 			return err
 		}
+		logging.Infof("client startup: shared directories validated; saving configuration")
 		return config.Save(path, cfg)
 	})
 	if err != nil {
@@ -175,17 +187,20 @@ func cmdClientOnce(args []string, stdout, stderr io.Writer) int {
 		},
 	}
 	if hasCredentials(cfg) {
+		logging.Infof("client startup: validating saved credentials")
 		// The token is bound to the enrolled name. A local name that differs
 		// would authenticate as that principal and then index under a name the
 		// server never registered, so it is refused here instead of failing
 		// halfway through the handshake.
 		if cfg.AuthName != "" && clientName != cfg.AuthName {
+			logging.Errorf("client startup: configured name does not match enrolled principal")
 			fmt.Fprintf(stderr, "client: name %q does not match the enrolled principal %q; use that name or re-enroll this config\n",
 				clientName, cfg.AuthName)
 			return 1
 		}
 		tlsCfg, err := credentialsTLS(cfg)
 		if err != nil {
+			logging.Errorf("client startup: invalid saved credentials: %v", err)
 			fmt.Fprintf(stderr, "client: %v\n", err)
 			return 1
 		}
@@ -209,12 +224,15 @@ func cmdClientOnce(args []string, stdout, stderr io.Writer) int {
 	// token. Persist it now, so later starts and reconnects do not need the
 	// enrollment secret again.
 	if issued := c.IssuedToken(); issued != "" {
+		logging.Infof("client startup: saving issued credential (contents omitted)")
 		cfg.Token = issued
 		cfg.AuthName = clientName
 		if err := config.Save(path, cfg); err != nil {
+			logging.Errorf("client startup: could not save issued credential: %v", err)
 			fmt.Fprintf(stderr, "client: enrolled, but could not save the issued token to %s: %v\n", path, err)
 			fmt.Fprintln(stderr, "client: the login code remains in the config; enrollment will be repeated on the next start")
 		} else {
+			logging.Infof("client startup: issued credential saved")
 			fmt.Fprintf(stdout, "enrolled as %s\n", clientName)
 		}
 	}
@@ -226,7 +244,7 @@ func cmdClientOnce(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	defer watcher.Close()
-	logging.Infof("client startup: directory synchronization completed; ready")
+	logging.Infof("client startup: directory synchronization completed; ready elapsed=%s", time.Since(started))
 	signalReady(stdout)
 
 	roleName := "client"

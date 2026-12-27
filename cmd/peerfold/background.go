@@ -4,11 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/ispengya/peerfold/internal/config"
 	"github.com/ispengya/peerfold/internal/node"
@@ -28,6 +30,7 @@ func signalReady(out io.Writer) {
 		r.state("运行中")
 		r.once.Do(func() {
 			if err := writePID(r.component, os.Getpid()); err != nil {
+				fmt.Fprintf(os.Stderr, "role startup: cannot record readiness pid: %v\n", err)
 				fmt.Fprintln(os.Stdout, err)
 				os.Exit(1)
 			} else {
@@ -38,7 +41,7 @@ func signalReady(out io.Writer) {
 	}
 }
 
-func backgroundRole(args []string) int {
+func backgroundRole(args []string) (code int) {
 	if len(args) == 0 {
 		return 2
 	}
@@ -67,14 +70,27 @@ func backgroundRole(args []string) int {
 	default:
 		return 2
 	}
+	started := time.Now()
+	diagnostic := log.New(os.Stderr, "", log.LstdFlags|log.Lmicroseconds)
+	diagnostic.Printf("role startup: child entered component=%s pid=%d version=%s", out.component, os.Getpid(), version)
+	defer func() {
+		diagnostic.Printf("role exit: component=%s code=%d elapsed=%s", out.component, code, time.Since(started))
+	}()
+	// stdout remains the readiness/error protocol; stderr is inherited by the
+	// parent as startup.log, so even failures before log.txt opens are retained.
+	errorsOut := io.MultiWriter(os.Stderr, os.Stdout)
+	diagnostic.Printf("role startup: acquiring role lock")
 	unlock, err := service.LockRole(out.component)
 	if err != nil {
-		fmt.Fprintln(os.Stdout, "该功能正在启动或运行，请返回菜单查看状态")
+		diagnostic.Printf("role startup: lock failed: %v", err)
+		fmt.Fprintln(errorsOut, "该功能正在启动或运行，请返回菜单查看状态")
 		return 1
 	}
 	defer unlock()
+	diagnostic.Printf("role startup: role lock acquired; checking previous process")
 	if _, alive, err := readPID(out.component); err != nil || alive {
-		fmt.Fprintln(os.Stdout, "已有运行实例或进程记录异常，请查看状态")
+		diagnostic.Printf("role startup: previous process alive=%t error=%v", alive, err)
+		fmt.Fprintln(errorsOut, "已有运行实例或进程记录异常，请查看状态")
 		return 1
 	}
 	defer func() {
@@ -84,25 +100,25 @@ func backgroundRole(args []string) int {
 	}()
 	switch kind {
 	case "server":
-		return cmdServer(nil, out, os.Stdout)
+		return cmdServer(nil, out, errorsOut)
 	case "client":
-		return cmdClient([]string{"--name", args[1]}, out, os.Stdout)
+		return cmdClient([]string{"--name", args[1]}, out, errorsOut)
 	default:
 		path, err := config.MountProfilePath(out.component)
 		if err != nil {
-			fmt.Fprintln(os.Stdout, err)
+			fmt.Fprintln(errorsOut, err)
 			return 1
 		}
 		cfg, err := config.Load(path)
 		if err != nil {
-			fmt.Fprintln(os.Stdout, err)
+			fmt.Fprintln(errorsOut, err)
 			return 1
 		}
 		if err := mountSlot(role{kind: "mount", path: path, cfg: cfg}); err != nil {
-			fmt.Fprintln(os.Stdout, err)
+			fmt.Fprintln(errorsOut, err)
 			return 1
 		}
-		return runMount([]string{"--config", path}, out, os.Stdout)
+		return runMount([]string{"--config", path}, out, errorsOut)
 	}
 }
 

@@ -11,7 +11,9 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
+	"github.com/ispengya/peerfold/internal/logging"
 	"github.com/ispengya/peerfold/internal/node"
 	"github.com/ispengya/peerfold/internal/pathguard"
 )
@@ -249,6 +251,9 @@ func Scan(sh Shares, batch int, emit func([]node.Node) error) error {
 
 	for _, name := range sh.names {
 		root := sh.roots[name]
+		started, lastReport := time.Now(), time.Now()
+		visited := 0
+		logging.Infof("tree scan: begin share=%q root=%q", name, root)
 		handle, err := sh.openRoot(name)
 		if err != nil {
 			return err
@@ -270,10 +275,16 @@ func Scan(sh Shares, batch int, emit func([]node.Node) error) error {
 		// The share root is not walked when it is itself excluded: nothing
 		// under it may be indexed.
 		if sh.Excluded(root) {
+			logging.Infof("tree scan: excluded share=%q", name)
 			continue
 		}
 
 		err = sh.walk(name, ".", func(rel string, d fs.DirEntry, walkErr error) error {
+			visited++
+			if time.Since(lastReport) >= 5*time.Second {
+				logging.Infof("tree scan: progress share=%q visited=%d elapsed=%s path=%q", name, visited, time.Since(started), rel)
+				lastReport = time.Now()
+			}
 			path := filepath.Join(root, filepath.FromSlash(rel))
 			if walkErr != nil {
 				return walkErr
@@ -308,6 +319,7 @@ func Scan(sh Shares, batch int, emit func([]node.Node) error) error {
 			}
 			return add(n)
 		})
+		logging.Infof("tree scan: end share=%q visited=%d elapsed=%s error=%v", name, visited, time.Since(started), err)
 		if err != nil {
 			return err
 		}

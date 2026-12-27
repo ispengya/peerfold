@@ -3,7 +3,9 @@ package client
 import (
 	"sort"
 	"strings"
+	"time"
 
+	"github.com/ispengya/peerfold/internal/logging"
 	"github.com/ispengya/peerfold/internal/node"
 )
 
@@ -40,7 +42,10 @@ func (w *watch) remember(nodes []node.Node) {
 // reconcile repairs both lost events and watches that could not be registered.
 // Deletions go first so a directory replaced by a file cannot leave orphaned
 // children in the server's index. Only successful publications advance known.
-func (w *watch) reconcile() error {
+func (w *watch) reconcile() (result error) {
+	started := time.Now()
+	defer func() { logging.Infof("tree reconciliation: end elapsed=%s error=%v", time.Since(started), result) }()
+	logging.Infof("tree reconciliation: refreshing directory watches")
 	// Pending metadata predates this scan. Replaying it afterwards could undo
 	// the newer snapshot; queued kernel events will be restatted by handle.
 	clear(w.pending)
@@ -53,6 +58,7 @@ func (w *watch) reconcile() error {
 	for _, root := range w.roots {
 		w.addTree(root.root)
 	}
+	logging.Infof("tree reconciliation: scanning current state")
 	next, err := w.snapshot()
 	if err != nil {
 		return err
@@ -69,6 +75,7 @@ func (w *watch) reconcile() error {
 			updated = append(updated, p)
 		}
 	}
+	logging.Infof("tree reconciliation: publishing deleted=%d updated=%d", len(deleted), len(updated))
 	sort.Strings(deleted)
 	sort.Strings(updated)
 	nodes := make([]node.Node, 0, len(deleted)+len(updated))

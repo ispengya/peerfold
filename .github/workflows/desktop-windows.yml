@@ -42,6 +42,10 @@ jobs:
         env:
           CGO_ENABLED: 0
         run: go run ./tools/test -count=1 -run '^TestDesktopUpdate' ./cmd/peerfold
+      - name: Check startup failure diagnostics
+        env:
+          CGO_ENABLED: 0
+        run: go run ./tools/test -count=1 -run '^TestClientStartupLogs' ./cmd/peerfold
       - name: Build and verify installer
         working-directory: desktop
         run: npm run desktop:release
