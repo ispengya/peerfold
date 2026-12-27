@@ -17,6 +17,7 @@ type directoryCache struct {
 	inflight        map[string]*listingCall
 	prefetchTokens  chan struct{}
 	prefetchBatches chan struct{}
+	smallFileBatch  chan struct{}
 	ttl             time.Duration
 }
 
@@ -24,7 +25,7 @@ func newDirectoryCache(ttl time.Duration) *directoryCache {
 	if ttl <= 0 {
 		ttl = 30 * time.Second
 	}
-	return &directoryCache{entries: map[string]dirCacheEntry{}, inflight: map[string]*listingCall{}, prefetchTokens: make(chan struct{}, 2), prefetchBatches: make(chan struct{}, 1), ttl: ttl}
+	return &directoryCache{entries: map[string]dirCacheEntry{}, inflight: map[string]*listingCall{}, prefetchTokens: make(chan struct{}, 2), prefetchBatches: make(chan struct{}, 1), smallFileBatch: make(chan struct{}, 1), ttl: ttl}
 }
 
 // dirCacheEntry is one cached directory listing.
@@ -37,10 +38,12 @@ func newDirectoryCache(ttl time.Duration) *directoryCache {
 // because Explorer refreshes attributes far more often than a directory
 // actually changes.
 type dirCacheEntry struct {
-	children  []node.Node
-	byName    map[string]node.Node
-	positions map[string]int
-	fetched   time.Time
+	smallFiles      []string
+	smallFilesReady bool
+	children        []node.Node
+	byName          map[string]node.Node
+	positions       map[string]int
+	fetched         time.Time
 }
 
 // listingCall is one in-flight List for a directory. Concurrent callers that
@@ -151,7 +154,7 @@ func (d *directoryCache) applyListingEvents(changed []node.Node, subtrees []stri
 // full path. Both are safe only because listDir stores children under the
 // mount's own path spelling; see the rebuild there.
 func (d *directoryCache) upsertListingChildLocked(e *dirCacheEntry, base string, n node.Node) {
-
+	e.smallFiles, e.smallFilesReady = nil, false
 	e.byName[base] = n
 	if e.positions == nil {
 		e.positions = make(map[string]int, len(e.children))
@@ -178,6 +181,7 @@ func (d *directoryCache) removeListingChildLocked(p string) {
 		return
 	}
 	delete(e.byName, base)
+	e.smallFiles, e.smallFilesReady = nil, false
 	kept := e.children[:0]
 	for _, c := range e.children {
 		if c.Path != p {
@@ -232,6 +236,7 @@ func (d *directoryCache) updateListingChild(p string, size, mtime int64) {
 	d.revision++
 	n.Size = size
 	n.Mtime = mtime
+	e.smallFiles, e.smallFilesReady = nil, false
 	e.byName[base] = n
 	for i := range e.children {
 		if e.children[i].Path == n.Path {

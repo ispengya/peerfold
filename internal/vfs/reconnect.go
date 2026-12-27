@@ -231,6 +231,12 @@ func (m *FS) discardDirtyOnDisconnect() {
 // The hook is nil before a host adapter is installed. The table is still walked
 // rather than skipped, so the loop and its bound are exercised by the tests.
 func (m *FS) invalidateAll() {
+	m.mu.Lock()
+	for _, h := range m.files {
+		h.directoryEntries = nil
+		h.directoryLoaded = false
+	}
+	m.mu.Unlock()
 	paths := m.handedOut()
 	hook := m.invalidateHook()
 	refused := 0

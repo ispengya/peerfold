@@ -329,6 +329,9 @@ type Options struct {
 	// round trip per level; fetching the next level while the caller consumes
 	// this one hides that. Zero disables the prefetch.
 	ListingPrefetch int
+	// SmallFilePrefetch bounds sibling file bodies warmed after a real read.
+	// Zero disables it; directories alone never trigger content downloads.
+	SmallFilePrefetch int
 	// RootMode is the permission bits reported for the mount root itself.
 	//
 	// The root is synthesised rather than listed: no client owns it, so there
@@ -403,22 +406,23 @@ type Options struct {
 // that a genuinely transient outage does not cost the user their mount.
 func DefaultOptions() Options {
 	return Options{
-		WriteMemoryLimit: 1 << 20,
-		WriteMemoryTotal: 64 << 20,
-		BufferLimit:      64 << 20,
-		BufferTotal:      256 << 20,
-		WriteLimit:       16 << 20,
-		ReadConcurrency:  4,
-		ChunkSize:        chunkSize,
-		AttrTimeout:      5 * time.Second,
-		EntryTimeout:     5 * time.Second,
-		ListingTimeout:   30 * time.Second,
-		ListingPrefetch:  8,
-		RootMode:         0o755,
-		InvalidateTable:  4096,
-		ReconnectMin:     time.Second,
-		ReconnectMax:     30 * time.Second,
-		GiveUpAfter:      2 * time.Minute,
+		WriteMemoryLimit:  1 << 20,
+		WriteMemoryTotal:  64 << 20,
+		BufferLimit:       64 << 20,
+		BufferTotal:       256 << 20,
+		WriteLimit:        16 << 20,
+		ReadConcurrency:   4,
+		ChunkSize:         chunkSize,
+		AttrTimeout:       5 * time.Second,
+		EntryTimeout:      5 * time.Second,
+		ListingTimeout:    30 * time.Second,
+		ListingPrefetch:   8,
+		SmallFilePrefetch: 8,
+		RootMode:          0o755,
+		InvalidateTable:   4096,
+		ReconnectMin:      time.Second,
+		ReconnectMax:      30 * time.Second,
+		GiveUpAfter:       2 * time.Minute,
 	}
 }
 

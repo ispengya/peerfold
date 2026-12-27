@@ -17,10 +17,12 @@ import (
 // Writes accumulate in memory or a local staging file. The wire still carries
 // whole files; publication snapshots remain immutable while new writes arrive.
 type openFile struct {
-	linked     bool
-	spool      *os.File
-	spoolDir   string
-	storageErr error
+	directoryEntries []node.Node
+	directoryLoaded  bool
+	linked           bool
+	spool            *os.File
+	spoolDir         string
+	storageErr       error
 	// commitMu orders snapshots and publication for this handle.
 	commitMu         sync.Mutex
 	needsSync        bool

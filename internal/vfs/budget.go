@@ -83,6 +83,9 @@ type chunkKey struct {
 // a bound per file, and it means an idle file loses its chunks to an active
 // one, which is the behaviour a cache should have.
 type chunkCache struct {
+	used int
+	// refs makes closing one of thousands of files independent of open count.
+	refs    map[string]int
 	perOpen int
 	global  int
 	// bytes is the cached byte count per path. A path with nothing cached is
@@ -132,6 +135,7 @@ func newChunkCache(perOpen, global int) *chunkCache {
 		byPath:  map[string]map[blockKey]struct{}{},
 		fhPath:  map[uint64]string{},
 		gen:     map[string]uint64{},
+		refs:    map[string]int{},
 	}
 }
 
@@ -152,6 +156,18 @@ func (c *chunkCache) bind(fh uint64, path string) {
 func (c *chunkCache) bindLocked(fh uint64, path string) {
 	old := c.fhPath[fh]
 	c.fhPath[fh] = path
+	if old != path {
+		if c.refs == nil {
+			c.refs = map[string]int{}
+		}
+		if old != "" {
+			c.refs[old]--
+			if c.refs[old] == 0 {
+				delete(c.refs, old)
+			}
+		}
+		c.refs[path]++
+	}
 	if old != "" && old != path {
 		c.pruneGenerationLocked(old)
 	}
@@ -171,17 +187,22 @@ func (c *chunkCache) unbind(fh uint64) {
 
 func (c *chunkCache) unbindLocked(fh uint64) {
 	p := c.fhPath[fh]
+	if p == "" {
+		return
+	}
 	delete(c.fhPath, fh)
+	c.refs[p]--
+	if c.refs[p] == 0 {
+		delete(c.refs, p)
+	}
 	c.pruneGenerationLocked(p)
 }
 func (c *chunkCache) pruneGenerationLocked(path string) {
 	if len(c.byPath[path]) > 0 {
 		return
 	}
-	for _, p := range c.fhPath {
-		if p == path {
-			return
-		}
+	if c.refs[path] > 0 {
+		return
 	}
 	delete(c.gen, path)
 }
@@ -355,6 +376,7 @@ func (c *chunkCache) putLocked(k blockKey, data []byte) {
 		return
 	}
 	c.items[k] = data
+	c.used += len(data)
 	c.index[k] = c.order.PushBack(k)
 	c.bytes[k.path] += len(data)
 	if c.byPath[k.path] == nil {
@@ -407,6 +429,7 @@ func (c *chunkCache) oldestOf(path string) *list.Element {
 func (c *chunkCache) removeElement(el *list.Element) {
 	k := el.Value.(blockKey)
 	data := c.items[k]
+	c.used -= len(data)
 	delete(c.items, k)
 	delete(c.index, k)
 	c.bytes[k.path] -= len(data)
@@ -469,6 +492,7 @@ func (c *chunkCache) clear() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.bytes = map[string]int{}
+	c.used = 0
 	c.items = map[blockKey][]byte{}
 	c.order = list.New()
 	c.index = map[blockKey]*list.Element{}
@@ -508,8 +532,7 @@ func (c *chunkCache) dropOpenLocked(fh uint64) {
 		return
 	}
 	c.dropPathLocked(path)
-	delete(c.fhPath, fh)
-	c.pruneGenerationLocked(path)
+	c.unbindLocked(fh)
 }
 
 // total is the cached bytes across every file, which is the number the global
@@ -521,11 +544,7 @@ func (c *chunkCache) total() int {
 }
 
 func (c *chunkCache) totalLocked() int {
-	n := 0
-	for _, b := range c.bytes {
-		n += b
-	}
-	return n
+	return c.used
 }
 
 // openTotal is the cached bytes for one handle's file, which is the number the

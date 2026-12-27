@@ -51,9 +51,6 @@ func (m *FS) loadListing(dir string, logAccess bool) (children []node.Node, cach
 	if e, ok := m.directories.entries[dir]; ok && time.Since(e.fetched) < ttl {
 		children = append([]node.Node(nil), e.children...)
 		m.directories.mu.Unlock()
-		if logAccess {
-			log.Printf("mount: list %s entries=%d took=0s cached=true", dir, len(children))
-		}
 		return children, true, nil
 	}
 	if call, ok := m.directories.inflight[dir]; ok {

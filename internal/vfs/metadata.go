@@ -172,13 +172,13 @@ func (m *FS) Getattr(path string, st *Stat, fh uint64) int {
 // stat is nil, which saves a Getattr per entry and is what cgofuse's own examples
 // pass.
 //
-// The off parameter is accepted and ignored, which is what cgofuse's
-// documentation and both its example filesystems do. It is a resume hint: a
-// filesystem that wants to be seekable emits it with each entry to say where to
-// continue. Emitting every entry from the start with a fresh listing on each call
-// is the simpler contract, and it is what the library's own filesystems rely on,
-// so this is the behaviour to be compatible with rather than a shortcut.
+// Nonzero cookies resume a per-open snapshot. Large directories span several
+// kernel buffers; repeating the prefix or re-sorting for every buffer makes
+// enumeration quadratic. A new enumeration at offset zero refreshes the view.
 func (m *FS) Readdir(path string, fill func(name string, st *Stat, off int64) bool, off int64, fh uint64) int {
+	if off < 0 {
+		return -EINVAL
+	}
 	n, code := m.lookup(path)
 	if code != 0 {
 		return code
@@ -186,29 +186,47 @@ func (m *FS) Readdir(path string, fill func(name string, st *Stat, off int64) bo
 	if n.Kind != node.KindDir {
 		return -ENOTDIR
 	}
-	children, _, err := m.listDir(path)
-	if err != nil {
-		return errnoFor(err)
+	var children []node.Node
+	loaded := false
+	if off > 0 {
+		m.mu.Lock()
+		if h := m.files[fh]; h != nil && h.path == path && h.kind == node.KindDir {
+			children, loaded = h.directoryEntries, h.directoryLoaded
+		}
+		m.mu.Unlock()
 	}
-	// Start the next level of a walk while the caller is still spinning through
-	// this one. The wire children are passed rather than the overlaid slice: a
-	// pending directory has not reached the owner and cannot be listed yet.
-	if len(children) > 0 {
-		m.prefetchListingChildren(children)
+	if !loaded {
+		var err error
+		children, _, err = m.listDir(path)
+		if err != nil {
+			return errnoFor(err)
+		}
+		// Start the next level of a walk while the caller is still spinning through
+		// this one. The wire children are passed rather than the overlaid slice: a
+		// pending directory has not reached the owner and cannot be listed yet.
+		if len(children) > 0 {
+			m.prefetchListingChildren(children)
+		}
+		children = m.overlayLocalListing(path, children)
+		// Sorted so a listing is stable between reads. The index's own order is the
+		// server's business and may change without the tree changing, which would
+		// make a directory appear to shuffle for no reason the user can see.
+		sort.Slice(children, func(i, j int) bool { return children[i].Path < children[j].Path })
+		m.mu.Lock()
+		if h := m.files[fh]; h != nil && h.path == path && h.kind == node.KindDir {
+			h.directoryEntries, h.directoryLoaded = children, true
+		}
+		m.mu.Unlock()
 	}
-	children = m.overlayLocalListing(path, children)
-	// Sorted so a listing is stable between reads. The index's own order is the
-	// server's business and may change without the tree changing, which would
-	// make a directory appear to shuffle for no reason the user can see.
-	sort.Slice(children, func(i, j int) bool { return children[i].Path < children[j].Path })
 
-	if !fill(".", nil, 0) {
+	if off == 0 && !fill(".", nil, 1) {
 		return 0
 	}
-	if !fill("..", nil, 0) {
+	if off <= 1 && !fill("..", nil, 2) {
 		return 0
 	}
-	for _, c := range children {
+	for i := max(int64(0), off-2); i < int64(len(children)); i++ {
+		c := children[i]
 		st := statFor(c)
 		// Every child is reported with read, write and execute for owner, group
 		// and world, the same widening Getattr applies: Windows refuses an open
@@ -226,7 +244,7 @@ func (m *FS) Readdir(path string, fill func(name string, st *Stat, off int64) bo
 		// explicitly statted would leave every name discovered through a listing
 		// cached across the whole outage.
 		m.noteInode(fh, c.Path)
-		if !fill(stdpath.Base(c.Path), &st, 0) {
+		if !fill(stdpath.Base(c.Path), &st, i+3) {
 			// The callback returns false when the kernel's buffer is full. That
 			// is not an error and the rest of the listing is not lost: the kernel
 			// asks again.

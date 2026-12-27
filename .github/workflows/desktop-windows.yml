@@ -49,6 +49,10 @@ jobs:
         env:
           CGO_ENABLED: 0
         run: go run ./tools/test -count=1 -run '^Test(Watch|StartSync|CountEntries)' ./internal/client
+      - name: Check mount cache and directory enumeration
+        env:
+          CGO_ENABLED: 0
+        run: go run ./tools/test -count=1 -run '^Test(Readdir|SmallSibling|ChunkCacheAccounting|DirectoryResume|ReadDoesNotFill|AClosedAndReopened|AnEventInvalidates)' ./internal/vfs
       - name: Check update discovery
         env:
           CGO_ENABLED: 0

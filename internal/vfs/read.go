@@ -286,9 +286,12 @@ func (m *FS) Read(path string, buf []byte, off int64, fh uint64) int {
 	if n, ok := m.cache.readRange(fh, requested, off); ok {
 		return n
 	}
+	if off == 0 && !t.linked {
+		m.prefetchSmallSiblings(t.path)
+	}
 	unit := m.readChunk()
 	firstIdx := off / int64(unit)
-	lastIdx := (off + int64(len(buf)) - 1) / int64(unit)
+	lastIdx := (off + int64(len(requested)) - 1) / int64(unit)
 
 	// Record every unit this call touches. The first one answers whether this
 	// is a sequential continuation, and leaving the handle's position at the
@@ -350,7 +353,7 @@ func (m *FS) Read(path string, buf []byte, off int64, fh uint64) int {
 					t.path, chunkOff, unit, len(f.data), f.took)
 			}
 		}
-		if total >= len(buf) {
+		if total >= len(requested) {
 			break
 		}
 		if len(f.data) == 0 {
@@ -366,7 +369,7 @@ func (m *FS) Read(path string, buf []byte, off int64, fh uint64) int {
 			break
 		}
 		part := f.data[within:]
-		if room := len(buf) - total; len(part) > room {
+		if room := len(requested) - total; len(part) > room {
 			part = part[:room]
 		}
 		total += copy(buf[total:], part)
