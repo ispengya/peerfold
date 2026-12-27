@@ -53,3 +53,35 @@ func TestWatcherOverflowReconcilesMissedCreatesAndDeletes(t *testing.T) {
 		}
 	}
 }
+
+func TestReconciliationRefreshesWatchesDuringMetadataScan(t *testing.T) {
+	root := t.TempDir()
+	sh, err := NewShares([]string{"S=" + root}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := newWatch(sh, func([]node.Node) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	nested := filepath.Join(root, "new", "nested")
+	if err := os.MkdirAll(nested, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nested, "file"), []byte("data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := w.known["S/new/nested/file"]; !ok {
+		t.Fatal("scan missed new subtree")
+	}
+	for _, watched := range w.fsw.WatchList() {
+		if filepath.Clean(watched) == filepath.Clean(nested) {
+			return
+		}
+	}
+	t.Fatal("combined scan did not register the new directory")
+}

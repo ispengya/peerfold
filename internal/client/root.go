@@ -78,6 +78,9 @@ func (sh Shares) walkEntries(name, start string, directoriesOnly bool, visit fs.
 		if err != nil {
 			return visit(rel, entry, err)
 		}
+		if entry.IsDir() && sh.onDirectory != nil {
+			sh.onDirectory(filepath.Join(sh.roots[name], filepath.FromSlash(rel)))
+		}
 		return visit(rel, fs.FileInfoToDirEntry(info), nil)
 	})
 }

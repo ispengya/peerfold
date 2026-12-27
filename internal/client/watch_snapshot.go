@@ -13,7 +13,9 @@ import (
 // initial upload StartSync seeds known before starting that goroutine.
 func (w *watch) snapshot() (map[string]node.Node, error) {
 	out := make(map[string]node.Node)
-	err := Scan(w.sh, maxEventBatch, func(nodes []node.Node) error {
+	sh := w.sh
+	sh.onDirectory = w.add
+	err := Scan(sh, maxEventBatch, func(nodes []node.Node) error {
 		for _, n := range nodes {
 			out[n.Path] = n
 		}
@@ -45,7 +47,7 @@ func (w *watch) remember(nodes []node.Node) {
 func (w *watch) reconcile() (result error) {
 	started := time.Now()
 	defer func() { logging.Infof("tree reconciliation: end elapsed=%s error=%v", time.Since(started), result) }()
-	logging.Infof("tree reconciliation: refreshing directory watches")
+	logging.Infof("tree reconciliation: scanning current state and refreshing directory watches")
 	// Pending metadata predates this scan. Replaying it afterwards could undo
 	// the newer snapshot; queued kernel events will be restatted by handle.
 	clear(w.pending)
@@ -55,12 +57,6 @@ func (w *watch) reconcile() (result error) {
 		w.timer.Stop()
 	}
 	w.timerC = nil
-	for _, root := range w.roots {
-		if err := w.addTree(root.root); err != nil {
-			return err
-		}
-	}
-	logging.Infof("tree reconciliation: scanning current state")
 	next, err := w.snapshot()
 	if err != nil {
 		return err

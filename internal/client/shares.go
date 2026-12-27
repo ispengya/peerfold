@@ -26,13 +26,14 @@ import (
 // tree is mounted inside a shared directory, that subtree feeds back into the
 // index. Keeping it out is what stops the recursion.
 type Shares struct {
-	context    context.Context
-	progress   func()
-	roots      map[string]string
-	identities map[string]os.FileInfo
-	names      []string
-	excluded   []string
-	patterns   map[string][]*regexp.Regexp
+	context     context.Context
+	progress    func()
+	onDirectory func(string)
+	roots       map[string]string
+	identities  map[string]os.FileInfo
+	names       []string
+	excluded    []string
+	patterns    map[string][]*regexp.Regexp
 }
 
 // NewShares parses share specs of the form "NAME=/absolute/path".
