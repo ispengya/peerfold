@@ -1034,7 +1034,7 @@ function topologyPanel(): HTMLElement {
   const targets = topologyRoles();
   const viewport = node("div", "", "topology-viewport");
   const canvas = node("div", "", "topology-canvas"); canvas.setAttribute("role", "img"); canvas.setAttribute("aria-label", "所有网络和设备的统一拓扑图");
-  type GraphNode = { id:string; name:string; detail:string; glyph:string; online:boolean; x:number; y:number; local?:boolean; phase?:string; kind?:string };
+  type GraphNode = { id:string; name:string; detail:string; glyph:string; online:boolean; x:number; y:number; phase?:string; kind?:string };
   const nodes:GraphNode[] = [], edges:{from:string;to:string;label:string;online:boolean}[] = [];
   const normalized = (address:string) => address.replace(/^(0\.0\.0\.0|\[::\]|localhost):/,"127.0.0.1:");
   let cursor = 54;
@@ -1058,19 +1058,24 @@ function topologyPanel(): HTMLElement {
     });
     peers.push(...clients.filter(p => !matchedClients.has(p.Name)).map(p => ({name:"共享端 · " + p.Name,detail:remoteHost(p.RemoteAddr),glyph:"folder",type:"共享",kind:"client",online:true,phase:"在线",local:false})),
       ...mounts.filter(p => !matchedMounts.has(p.Name + "\n" + p.MountPoint)).map(p => ({name:"挂载端 · " + p.Name,detail:p.MountPoint || remoteHost(p.RemoteAddr),glyph:"drive",type:"挂载",kind:"mount",online:true,phase:"在线",local:false})));
-    const span = Math.max(130, peers.length * 104), center = cursor + span / 2 - 38;
+    const leftPeers = peers.filter(p => p.kind === "mount");
+    const rightPeers = peers.filter(p => p.kind === "client");
+    const span = Math.max(130, Math.max(leftPeers.length, rightPeers.length) * 104), center = cursor + span / 2 - 38;
     const serverID = "server:" + target.ID;
-    nodes.push({id:serverID,name:target.Kind === "server" ? "本机服务端" : "远端服务端",detail:target.Kind === "server" ? target.Listen : target.Server,glyph:"network",online:reachable,x:326,y:center,phase:reachable ? "在线" : topologyLoading && !entry ? "查询中" : "离线"});
-    edges.push({from:"local",to:serverID,label:target.Kind === "server" ? "本机网络" : "加入网络",online:reachable});
-    peers.forEach((peer,i) => {
-      const id = serverID + ":" + i;
-      nodes.push({id,name:peer.name,detail:(peer.local ? "本机 · " : "") + peer.detail,glyph:peer.glyph,online:peer.online,phase:peer.phase,kind:peer.kind,x:654,y:cursor + i*104});
-      edges.push({from:serverID,to:id,label:peer.type,online:peer.online});
+    nodes.push({id:serverID,name:target.Kind === "server" ? "本机服务端" : "远端服务端",detail:target.Kind === "server" ? target.Listen : target.Server,glyph:"network",online:reachable,x:326,y:center,kind:"server",phase:reachable ? "在线" : topologyLoading && !entry ? "查询中" : "离线"});
+    for (const group of [leftPeers, rightPeers]) group.forEach((peer,i) => {
+      const left = peer.kind === "mount";
+      const id = serverID + ":" + peer.kind + ":" + i;
+      const y = cursor + (span - group.length * 104) / 2 + i * 104;
+      nodes.push({id,name:peer.name,detail:(peer.local ? "本机 · " : "") + peer.detail,glyph:peer.glyph,online:peer.online,phase:peer.phase,kind:peer.kind,x:left ? 22 : 654,y});
+      edges.push({from:left ? id : serverID,to:left ? serverID : id,label:peer.type,online:peer.online});
     });
     cursor += span + 48;
   }
   const height = Math.max(350,cursor + 10);
-  nodes.unshift({id:"local",name:"这台电脑",detail:state?.Device || "Peerfold",glyph:"home",online:!!state?.Roles.some(roleOnline),x:22,y:height/2-38,local:true});
+  const columns = node("div", "", "graph-columns");
+  columns.append(node("span", "挂载端"), node("span", "服务端"), node("span", "共享端 / Client"));
+  canvas.append(columns);
   canvas.style.width="910px";canvas.style.height=height+"px";
   canvas.style.setProperty("zoom", String(Math.min(1, Math.max(.5, (window.innerWidth - 334) / 910))));
   const svg = document.createElementNS("http://www.w3.org/2000/svg","svg");
@@ -1083,7 +1088,7 @@ function topologyPanel(): HTMLElement {
   }
   canvas.append(svg);
   for (const item of nodes) {
-    const el=node("div","","graph-device"+(item.local?" local-device":"")+(!item.online?" offline-device":""));
+    const el=node("div","","graph-device"+(!item.online?" offline-device":""));
     if (item.kind) el.dataset.roleKind = item.kind;
     el.style.left=item.x+"px";el.style.top=item.y+"px";
     const mark=node("div","","graph-device-icon");mark.append(icon(item.glyph));

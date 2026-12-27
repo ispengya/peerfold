@@ -1067,6 +1067,7 @@ input::placeholder {
 .unified-topology { margin:28px 0 22px; min-width:0; }
 .topology-viewport { overflow:auto; border:1px solid #e8eee6; border-radius:10px; background-color:#fafcf9; background-image:radial-gradient(#dce5db .8px,transparent .8px); background-size:18px 18px; }
 .topology-canvas { position:relative; margin:auto; }
+.graph-columns { position:absolute; top:18px; left:22px; right:24px; display:grid; grid-template-columns:232px 232px 232px; justify-content:space-between; color:#879b8a; font-size:10px; letter-spacing:1px; text-align:center; }
 .graph-lines { position:absolute; inset:0; overflow:visible; }
 .graph-edge { fill:none; stroke:#c3cfc3; stroke-width:1.5; stroke-dasharray:5 5; }
 .graph-edge.online { stroke:#7fae98; stroke-dasharray:none; }
