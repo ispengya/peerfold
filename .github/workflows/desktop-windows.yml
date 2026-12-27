@@ -56,7 +56,7 @@ jobs:
       - name: Check startup failure diagnostics
         env:
           CGO_ENABLED: 0
-        run: go run ./tools/test -count=1 -run '^Test(ClientStartupLogs|PrepareUpdate)' ./cmd/peerfold
+        run: go run ./tools/test -count=1 -run '^Test(ClientStartupLogs|PrepareUpdate|DesktopIndexing|IndexingStop)' ./cmd/peerfold
       - name: Build and verify installer
         working-directory: desktop
         env:
@@ -90,6 +90,17 @@ jobs:
             if ($LASTEXITCODE -ne 0 -or !$reply.OK -or $reply.Warnings.Count -gt 0) { throw "Server and share startup failed: $($reply | ConvertTo-Json -Depth 8)" }
             $roles = @($reply.State.Roles | Where-Object {$_.Running -eq $true})
             if ($roles.Count -ne 2) { throw 'Server and client did not both start' }
+            # Startup acknowledges a connected process before its index is complete.
+            # Wait for the explicit indexing state, never confuse Running with ready.
+            $deadline = (Get-Date).AddSeconds(60)
+            do {
+              $reply = '{"Action":"status"}' | & $core __desktop | ConvertFrom-Json
+              $client = @($reply.State.Roles | Where-Object {$_.Kind -eq 'client'})[0]
+              if ($client.IndexError) { throw "Indexing failed: $($client.IndexError)" }
+              if ($client.Running -and !$client.Indexing -and $client.IndexPhase -eq 'ready') { break }
+              Start-Sleep -Milliseconds 100
+            } while ((Get-Date) -lt $deadline)
+            if (!$client.Running -or $client.IndexPhase -ne 'ready') { throw 'Background index did not become ready' }
             $config = Join-Path $env:USERPROFILE 'Peerfold/clients/windows-smoke/config.json'
             $saved = Get-Content $config -Raw | ConvertFrom-Json
             $prepared = '{"Action":"prepare_update","Confirm":true}' | & $core __desktop | ConvertFrom-Json

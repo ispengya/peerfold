@@ -56,7 +56,9 @@ func (w *watch) reconcile() (result error) {
 	}
 	w.timerC = nil
 	for _, root := range w.roots {
-		w.addTree(root.root)
+		if err := w.addTree(root.root); err != nil {
+			return err
+		}
 	}
 	logging.Infof("tree reconciliation: scanning current state")
 	next, err := w.snapshot()

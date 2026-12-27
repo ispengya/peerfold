@@ -22,6 +22,10 @@ type Role = {
   Running: boolean;
   Paused: boolean;
   Waiting: boolean;
+  Indexing: boolean;
+  IndexPhase: string;
+  IndexEntries: number;
+  IndexError: string;
 };
 type Snapshot = {
   Version: string;
@@ -180,6 +184,8 @@ function dot(active: boolean) {
   return node("span", "", "status-dot" + (active ? " green" : ""));
 }
 function status(r: Role) {
+  if (r.Indexing) return "正在建立索引";
+  if (r.IndexError) return "索引失败";
   return r.Waiting
     ? "等待服务端连接"
     : r.Running
@@ -191,7 +197,7 @@ function status(r: Role) {
         : "已停止";
 }
 function roleOnline(r: Role) {
-  return r.Running && !r.Waiting;
+  return r.Running && !r.Waiting && !r.Indexing;
 }
 function textGroup(title: string, detail: string) {
   const group = node("div", "", "grow");
@@ -426,7 +432,7 @@ function roleControl(r: Role) {
   if (r.Kind === "client") {
     if (!Object.keys(r.Shares || {}).length)
       return button("添加共享文件夹", () => addShareFor(r));
-    return button(r.Waiting ? "停止连接" : r.Running ? "暂停全部共享" : "开启全部共享", () => void toggleRole(r));
+    return button(r.Indexing ? "停止建立索引" : r.Waiting ? "停止连接" : r.Running ? "暂停全部共享" : "开启全部共享", () => void toggleRole(r));
   }
   return button(
     r.Running
@@ -436,6 +442,11 @@ function roleControl(r: Role) {
   );
 }
 function shareDetail(r: Role) {
+  if (r.IndexError) return "建立索引失败：" + r.IndexError + "。可重试启动共享，详细原因见本机日志。";
+  if (r.Indexing) {
+    const phase = r.IndexPhase === "watching" ? "正在准备目录监听" : r.IndexPhase === "reconciling" ? "正在核对目录变化" : "正在扫描并发布目录";
+    return phase + "，已处理 " + (r.IndexEntries || 0).toLocaleString() + " 个条目。首次索引需要一些时间，可以继续使用程序或停止索引。";
+  }
   if (!Object.keys(r.Shares || {}).length) return "尚未添加共享文件夹";
   if (r.Waiting) return "正在等待服务端连接，文件夹暂未对外共享。";
   return r.Running
@@ -533,7 +544,7 @@ function folderRow(r: Role, name: string, path: string, removable = false) {
   );
   row.append(button("排除设置", () => editExcludes(r, name)));
   if (removable) {
-    text.append(node("span", r.Waiting ? "等待连接" : r.Running ? "正在共享" : "共享已暂停", "folder-state"));
+    text.append(node("span", r.Indexing ? "正在建立索引" : r.IndexError ? "索引失败" : r.Waiting ? "等待连接" : r.Running ? "正在共享" : "共享已暂停", "folder-state"));
     row.append(button("移除共享文件夹", () => void removeShare(r, name)));
   }
   return row;
@@ -648,10 +659,10 @@ function overview(main: HTMLElement) {
   );
   const connection = node("div", "", "connection-bar");
   connection.append(
-    dot(state.Roles.some(roleOnline)),
+    dot(state.Roles.some((r) => r.Running && !r.Waiting)),
     node(
       "strong",
-      state.Roles.some(roleOnline) ? "本机功能已连接" : "本机功能未连接",
+      state.Roles.some((r) => r.Running && !r.Waiting) ? "本机功能已连接" : "本机功能未连接",
     ),
     node("span", "", "divider"),
     node("span", server ? "本机创建的网络" : "已保存的网络"),
@@ -737,7 +748,7 @@ function overview(main: HTMLElement) {
       node("span", status(r), "muted"),
     );
     shares.append(label);
-    if (!r.Running || r.Waiting) shares.append(node("p", shareDetail(r), "small-copy"));
+    if (!r.Running || r.Waiting || r.Indexing) shares.append(node("p", shareDetail(r), "small-copy"));
     for (const [name, path] of Object.entries(r.Shares || {}))
       shares.append(folderRow(r, name, path));
     const end = node("div", "", "panel-end");
@@ -1692,6 +1703,10 @@ setInterval(() => {
   if (!document.hidden && !busy && !modalResolve && page !== "setup")
     void refresh();
 }, 15000);
+setInterval(() => {
+  if (!document.hidden && !busy && !modalResolve && page !== "setup" && state?.Roles.some((r) => r.Indexing))
+    void refresh();
+}, 2000);
 render();
 void (async () => {
   try {

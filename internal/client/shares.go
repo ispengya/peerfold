@@ -4,6 +4,7 @@
 package client
 
 import (
+	"context"
 	"fmt"
 	"io/fs"
 	"os"
@@ -25,6 +26,7 @@ import (
 // tree is mounted inside a shared directory, that subtree feeds back into the
 // index. Keeping it out is what stops the recursion.
 type Shares struct {
+	context    context.Context
 	progress   func()
 	roots      map[string]string
 	identities map[string]os.FileInfo

@@ -1,6 +1,8 @@
 package client_test
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
@@ -9,6 +11,72 @@ import (
 
 	"github.com/ispengya/peerfold/internal/client"
 )
+
+func TestStartSyncContextCancelsInitialTraversal(t *testing.T) {
+	_, addr := startServer(t)
+	root := t.TempDir()
+	sh, err := client.NewShares([]string{"S=" + root}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := client.Dial(client.Options{Server: addr, Name: "cancel-scan", Shares: sh})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w, err := c.StartSyncContext(ctx, func(p client.SyncProgress) {
+		if p.Phase == "watching" {
+			cancel()
+		}
+	})
+	if w != nil {
+		w.Close()
+		t.Fatal("canceled initialization returned a live watcher")
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancel result: %v", err)
+	}
+}
+
+func TestStartSyncReportsPhasesAndStopsProgressAfterReady(t *testing.T) {
+	s, addr := startServer(t)
+	root := t.TempDir()
+	sh, err := client.NewShares([]string{"S=" + root}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := client.Dial(client.Options{Server: addr, Name: "phases", Shares: sh})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	var phases []string
+	w, err := c.StartSyncContext(context.Background(), func(p client.SyncProgress) {
+		if p.Entries == 0 {
+			phases = append(phases, p.Phase)
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	if len(phases) != 4 || phases[0] != "watching" || phases[1] != "scanning" || phases[2] != "reconciling" || phases[3] != "ready" {
+		t.Fatalf("initialization phases: %v", phases)
+	}
+	if err := os.WriteFile(filepath.Join(root, "after.txt"), []byte("live"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, ok := s.Index().Lookup("phases", "S/after.txt"); ok {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("watching did not continue after background initialization")
+}
 
 func TestStartSyncRepairsChangesDuringInitialUpload(t *testing.T) {
 	s, addr := startServer(t)

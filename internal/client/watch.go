@@ -1,6 +1,7 @@
 package client
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -49,24 +50,59 @@ func (c *Client) eventPublisher() func([]node.Node) error {
 // A reconciliation repairs changes made during the upload before event delivery
 // starts. The returned watcher owns subsequent recovery and periodic checks.
 func (c *Client) StartSync() (io.Closer, error) {
-	defer func() { c.shares.progress = nil }()
+	return c.StartSyncContext(context.Background(), nil)
+}
+
+// SyncProgress describes one initialization phase, without exposing local paths.
+// Entries counts traversal work in this phase, not a percentage of an unknown total.
+type SyncProgress struct {
+	Phase   string
+	Entries int
+}
+
+// StartSyncContext can run after a desktop role has acknowledged its connection.
+// Cancellation stops traversal; callers close Client to interrupt network I/O.
+func (c *Client) StartSyncContext(ctx context.Context, report func(SyncProgress)) (io.Closer, error) {
+	sh := c.shares
+	sh.context = ctx
+	progress := SyncProgress{}
+	phase := func(name string) {
+		progress = SyncProgress{Phase: name}
+		if report != nil {
+			report(progress)
+		}
+	}
+	sh.progress = func() {
+		if c.shares.progress != nil {
+			c.shares.progress()
+		}
+		progress.Entries++
+		if report != nil {
+			report(progress)
+		}
+	}
+	phase("watching")
 	logging.Infof("client startup: registering directory watches")
-	w, err := newWatch(c.shares, c.eventPublisher())
+	w, err := newWatch(sh, c.eventPublisher())
 	if err != nil {
 		return nil, err
 	}
 	logging.Infof("client startup: directory watches registered; scanning and publishing initial tree")
-	if err = c.uploadTree(func(nodes []node.Node) { w.remember(nodes) }); err != nil {
+	phase("scanning")
+	if err = c.uploadTreeShares(sh, func(nodes []node.Node) { w.remember(nodes) }); err != nil {
 		w.Close()
 		return nil, err
 	}
 	logging.Infof("client startup: initial tree published; reconciling changes")
+	phase("reconciling")
 	if err = w.reconcile(); err != nil {
 		w.Close()
 		return nil, err
 	}
 	w.sh.progress = nil
+	w.sh.context = nil
 	w.start()
+	phase("ready")
 	logging.Infof("client startup: live synchronization started")
 	return w, nil
 }
@@ -135,7 +171,10 @@ func newWatch(sh Shares, emit func(events []node.Node) error) (*watch, error) {
 			continue
 		}
 		w.roots = append(w.roots, watchRoot{name: name, root: root})
-		w.addTree(root)
+		if err := w.addTree(root); err != nil {
+			w.Close()
+			return nil, err
+		}
 	}
 	sort.Slice(w.roots, func(i, j int) bool {
 		return len(w.roots[i].root) > len(w.roots[j].root)
@@ -232,7 +271,7 @@ func (w *watch) Close() error {
 // subdirectory appear and then never see anything created inside it — the
 // events for its contents would simply never arrive, and the tree would be
 // silently wrong from then on.
-func (w *watch) addTree(dir string) {
+func (w *watch) addTree(dir string) error {
 	started := time.Now()
 	visited, failed := 0, 0
 	lastReport := started
@@ -270,6 +309,7 @@ func (w *watch) addTree(dir string) {
 		return nil
 	})
 	logging.Infof("watch registration: end root=%q visited=%d metadata_failures=%d elapsed=%s error=%v", dir, visited, failed, time.Since(started), walkErr)
+	return walkErr
 }
 
 // add registers one directory, ignoring a repeat.

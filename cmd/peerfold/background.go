@@ -12,7 +12,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ispengya/peerfold/internal/client"
 	"github.com/ispengya/peerfold/internal/config"
+	"github.com/ispengya/peerfold/internal/logging"
 	"github.com/ispengya/peerfold/internal/node"
 	"github.com/ispengya/peerfold/internal/service"
 )
@@ -26,8 +28,12 @@ type roleOutput struct {
 }
 
 func signalReady(out io.Writer) {
+	signalRoleStarted(out, "运行中")
+}
+
+func signalRoleStarted(out io.Writer, state string) {
 	if r, ok := out.(*roleOutput); ok {
-		r.state("运行中")
+		r.state(state)
 		r.once.Do(func() {
 			if err := writePID(r.component, os.Getpid()); err != nil {
 				fmt.Fprintf(os.Stderr, "role startup: cannot record readiness pid: %v\n", err)
@@ -131,21 +137,24 @@ func (r *roleOutput) state(text string) {
 
 func isBackground(out io.Writer) bool { _, ok := out.(*roleOutput); return ok }
 
-// The parent extends its startup deadline only for real initialization work.
-// This stops a large share from being killed while still detecting a hung child.
-func startupProgress(out io.Writer) func() {
+func indexingReporter(out io.Writer, name string) func(client.SyncProgress) {
 	role, ok := out.(*roleOutput)
 	if !ok {
 		return nil
 	}
 	last := time.Time{}
-	return func() {
-		if time.Since(last) < 2*time.Second {
+	phase := ""
+	return func(p client.SyncProgress) {
+		if phase == p.Phase && time.Since(last) < time.Second {
 			return
 		}
-		last = time.Now()
-		role.state("正在扫描共享目录")
-		fmt.Fprintln(os.Stdout, "progress")
+		last, phase = time.Now(), p.Phase
+		if err := service.WriteIndexingState("client-"+name, service.IndexingState{PID: os.Getpid(), Phase: p.Phase, Entries: p.Entries}); err != nil {
+			logging.Errorf("client: cannot save indexing progress: %v", err)
+		}
+		if p.Phase == "ready" {
+			role.state("运行中")
+		}
 	}
 }
 

@@ -177,11 +177,10 @@ func cmdClientOnce(args []string, stdout, stderr io.Writer) int {
 	}
 
 	dialOpts := client.Options{
-		Server:     cfg.Server,
-		Name:       clientName,
-		Shares:     sh,
-		Aggregate:  cfg.Aggregate,
-		OnProgress: startupProgress(stdout),
+		Server:    cfg.Server,
+		Name:      clientName,
+		Shares:    sh,
+		Aggregate: cfg.Aggregate,
 		OnBatch: func(sent int) {
 			fmt.Fprintf(stdout, "shared %d entries\n", sent)
 			if isBackground(stdout) {
@@ -246,16 +245,29 @@ func cmdClientOnce(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
-	watcher, err := c.StartSync()
+	stop := mergeStop(sig, ctx.Done())
+	report := indexingReporter(stdout, clientName)
+	if report != nil {
+		report(client.SyncProgress{Phase: "watching"})
+	}
+	// The connection and credentials are ready. Indexing stays in this child
+	// while the launcher releases the desktop operation lock immediately.
+	signalRoleStarted(stdout, "正在建立索引")
+	watcher, err := initializeClientSync(c, stop, report)
 	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			logging.Infof("client startup: indexing canceled by stop request")
+			return 0
+		}
 		logging.Errorf("client startup: directory synchronization: %v", err)
+		if isBackground(stdout) {
+			_ = service.WriteIndexingState("client-"+clientName, service.IndexingState{PID: os.Getpid(), Phase: "failed", Error: err.Error()})
+		}
 		fmt.Fprintf(stderr, "client: start directory synchronization: %v\n", err)
 		return 1
 	}
 	defer watcher.Close()
 	logging.Infof("client startup: directory synchronization completed; ready elapsed=%s", time.Since(started))
-	signalReady(stdout)
-
 	roleName := "client"
 	if c.Aggregate() {
 		roleName = "aggregating client"
@@ -284,7 +296,7 @@ func cmdClientOnce(args []string, stdout, stderr io.Writer) int {
 	// Windows has no SIGTERM to deliver; Ctrl-C there takes the same path as
 	// SIGINT does here.
 	select {
-	case <-mergeStop(sig, ctx.Done()):
+	case <-stop:
 		// Stop producing changes before draining: a watcher event emitted while
 		// the connection is closing would be written to a socket nobody reads.
 		if watcher != nil {
@@ -307,6 +319,42 @@ func cmdClientOnce(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "client: the connection ended")
 		}
 		return 1
+	}
+}
+
+// A stop during initial traversal cancels both disk work and pending network
+// I/O, then joins the worker before closing logs or releasing the role lock.
+func initializeClientSync(c *client.Client, stop <-chan struct{}, report func(client.SyncProgress)) (io.Closer, error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	type result struct {
+		watcher io.Closer
+		err     error
+	}
+	done := make(chan result, 1)
+	go func() { w, err := c.StartSyncContext(ctx, report); done <- result{w, err} }()
+	select {
+	case ready := <-done:
+		return ready.watcher, ready.err
+	case <-stop:
+		cancel()
+		_ = c.Close()
+		ready := <-done
+		if ready.watcher != nil {
+			_ = ready.watcher.Close()
+		}
+		return nil, context.Canceled
+	case <-c.Done():
+		cancel()
+		_ = c.Close()
+		ready := <-done
+		if ready.watcher != nil {
+			_ = ready.watcher.Close()
+		}
+		if err := c.Err(); err != nil {
+			return nil, err
+		}
+		return nil, errors.New("建立索引期间服务端连接已断开")
 	}
 }
 

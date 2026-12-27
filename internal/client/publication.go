@@ -32,6 +32,10 @@ const uploadWindow = 4
 func (c *Client) UploadTree() error { return c.uploadTree(nil) }
 
 func (c *Client) uploadTree(observe func([]node.Node)) error {
+	return c.uploadTreeShares(c.shares, observe)
+}
+
+func (c *Client) uploadTreeShares(sh Shares, observe func([]node.Node)) error {
 	started := time.Now()
 	batch := c.batchSize()
 	pending := make([]json.RawMessage, 0, min(batch, DefaultBatch))
@@ -104,7 +108,7 @@ func (c *Client) uploadTree(observe func([]node.Node)) error {
 	}
 
 	logging.Infof("initial tree: scan begin shares=%d batch_size=%d", len(c.shares.names), batch)
-	if err := Scan(c.shares, batch, func(nodes []node.Node) error {
+	if err := Scan(sh, batch, func(nodes []node.Node) error {
 		if observe != nil {
 			observe(nodes)
 		}

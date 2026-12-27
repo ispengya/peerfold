@@ -43,6 +43,9 @@ func (sh Shares) walkEntries(name, start string, directoriesOnly bool, visit fs.
 	}
 	defer root.Close()
 	return fs.WalkDir(root.FS(), filepath.ToSlash(start), func(rel string, entry fs.DirEntry, walkErr error) error {
+		if sh.context != nil && sh.context.Err() != nil {
+			return sh.context.Err()
+		}
 		if sh.progress != nil {
 			sh.progress()
 		}

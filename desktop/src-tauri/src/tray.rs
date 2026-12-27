@@ -47,7 +47,9 @@ fn role_item(role: &Value) -> String {
         Some("client") => "暂停",
         _ => "停止",
     };
-    let status = if role["Waiting"] == true {
+    let status = if role["Indexing"] == true {
+        "正在建立索引"
+    } else if role["Waiting"] == true {
         "等待连接"
     } else {
         "运行中"

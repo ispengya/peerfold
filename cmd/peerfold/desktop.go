@@ -35,6 +35,9 @@ type desktopRole struct {
 	Shares                                            map[string]string
 	ShareExcludes                                     map[string][]string
 	Running, Paused, Waiting                          bool
+	Indexing                                          bool
+	IndexPhase, IndexError                            string
+	IndexEntries                                      int
 }
 type desktopSnapshot struct {
 	Version, Device, Home, DefaultShare, DefaultMount string
@@ -113,6 +116,17 @@ func desktopState() (desktopSnapshot, error) {
 		}
 		running := r.running()
 		state.Roles = append(state.Roles, desktopRole{ID: r.id(), Kind: r.kind, Label: r.label(), Name: r.cfg.ClientName, Server: r.cfg.Server, Listen: r.cfg.Listen, MountPoint: r.cfg.MountPoint, Shares: r.cfg.Shares, ShareExcludes: desktopShareExcludes(r.cfg), Running: running, Paused: r.cfg.Paused, Waiting: waiting && running})
+		if r.kind == "client" {
+			status := &state.Roles[len(state.Roles)-1]
+			progress, err := service.ReadIndexingState(r.id())
+			pid, _, _ := readPID(r.id())
+			if err == nil && running && pid == progress.PID {
+				status.Indexing = progress.Phase == "watching" || progress.Phase == "scanning" || progress.Phase == "reconciling"
+				status.IndexPhase, status.IndexEntries = progress.Phase, progress.Entries
+			} else if err == nil && !running && !r.cfg.Paused && progress.Phase == "failed" {
+				status.IndexError = progress.Error
+			}
+		}
 	}
 	return state, nil
 }
