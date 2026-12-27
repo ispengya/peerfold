@@ -2,27 +2,26 @@
 
 [返回首页](../README.md) · [CLI 参考](./cli.md) · [安全说明](./security.md)
 
-本文介绍 CLI 菜单的首次设置、跨平台挂载、常驻运行与维护。Mac 桌面预览版的窗口、菜单栏和设置操作见[桌面端说明](../desktop/README.md)。
+本文介绍 Linux CLI 菜单的首次设置、跨平台挂载、常驻运行与维护。Mac 和 Windows 使用桌面版，窗口、菜单栏／托盘和设置操作见[桌面端说明](../desktop/README.md)。
 
 ## 下载与安装
 
-**[前往发布页](https://github.com/ispengya/peerfold/releases)**。M 系列 Mac 的桌面用户下载 `peerfold-desktop-<版本>-darwin-arm64-preview.dmg`，打开后拖入「应用程序」，首次启动要求见[桌面端说明](../desktop/README.md#下载与安装)。Mac 发布包仅提供 ARM64。
+**[前往发布页](https://github.com/ispengya/peerfold/releases)**，展开对应版本的 **Assets**。Mac 和 Windows 只发布桌面安装包，Linux 发布 CLI 压缩包。
 
-CLI 用户在发布页展开 **Assets**，下载对应的压缩包并完整解压。预编译 CLI 包自带主程序和维护工具，无需 Go 或编译器。只有负责挂载的电脑需要驱动。
+桌面安装包与 Linux CLI 包均自带主程序和维护工具，无需 Go 或编译器。只有负责挂载的电脑需要驱动。
 
 | 系统 | Intel / AMD（x86_64） | ARM64（含 Apple 芯片） |
 | --- | --- | --- |
-| macOS CLI | 不提供 | `peerfold-darwin-arm64.tar.gz` |
-| Windows | `peerfold-windows-amd64.zip` | `peerfold-windows-arm64.zip` |
+| macOS 桌面 | 暂不提供 | `peerfold-desktop-<版本>-darwin-arm64-preview.dmg` |
+| Windows 桌面 | `peerfold-desktop-<版本>-windows-amd64-preview-setup.exe` | 暂不提供 |
 | Linux | `peerfold-linux-amd64.tar.gz` | `peerfold-linux-arm64.tar.gz` |
 
-Linux 安装脚本先展示计划，确认后安装主程序和维护工具，再询问是否立即打开设置。再次安装可更新程序，原有设置和设备凭据会继续使用。程序位于 `~/.local/bin/peerfold`，维护工具位于 `~/.local/lib/peerfold/`。macOS 桌面预览版的移除方式见[桌面端说明](../desktop/README.md)。
+Mac 打开 DMG 后拖入「应用程序」，Windows 运行 EXE 安装器。首次启动和移除方式见[桌面端说明](../desktop/README.md)。Linux 完整解压后运行安装脚本，脚本先展示计划，确认后安装主程序和维护工具，再询问是否立即打开设置。再次安装可更新程序，原有设置和设备凭据会继续使用。程序位于 `~/.local/bin/peerfold`，维护工具位于 `~/.local/lib/peerfold/`。
 
 ## 首次设置
 
 - Linux 在解压目录运行 `sh ./start.sh`，安装到电脑可运行 `sh ./install.sh`。
-- macOS 桌面预览版打开 `Peerfold.app`；构建和使用方式见 [桌面端说明](../desktop/README.md)。
-- 开发和自动化需要 CLI 时，macOS 在终端运行 `./peerfold`，Windows 运行 `.\peerfold.exe`。这两个平台的 CLI 包不再附带安装或启动脚本。
+- Mac 打开「应用程序」中的 Peerfold，Windows 从开始菜单打开 Peerfold；使用方式见[桌面端说明](../desktop/README.md)。
 - Linux 安装完成后输入 `peerfold` 打开中文菜单。CLI 包内「使用说明.txt」列出环境要求和维护入口。
 
 首次设置先选择创建新网络或加入已有网络，也可以进入维护与卸载。创建网络的电脑作为服务端，使用期间需要保持在线。
@@ -48,7 +47,7 @@ Linux 安装脚本先展示计划，确认后安装主程序和维护工具，�
 
 ## 挂载驱动
 
-首次挂载时，程序会检查本机驱动。缺少驱动时，按提示安装后重新运行 `peerfold mount`，已保存的配置会继续使用。
+首次挂载时，程序会检查本机驱动。缺少驱动时按提示安装，桌面版在设置页重新检查；Linux CLI 重新运行 `peerfold mount`，已保存的配置会继续使用。
 
 - macOS：使用 macOS 15.4+ 与最新版 [macFUSE](https://macfuse.github.io/)，挂载固定使用 FSKit 用户态后端。在「通用 → 登录项与扩展 → 文件系统扩展」中启用 macFUSE，保留默认启动安全策略。较旧 macOS 可运行服务端和共享。
 - Windows：安装 [WinFsp](https://winfsp.dev/)。
@@ -69,10 +68,8 @@ Linux 安装脚本先展示计划，确认后安装主程序和维护工具，�
 
 ## 常驻运行与开机自启
 
-CLI 统一菜单可开启或关闭登录自启；Mac 桌面预览版暂不提供登录自启入口。登录时恢复已启用的功能，已暂停的功能保持暂停。各平台的注册位置如下。
+Linux CLI 菜单可开启或关闭登录自启；Mac 和 Windows 桌面预览版暂不提供登录自启入口。Linux 登录时恢复已启用的功能，已暂停的功能保持暂停。注册方式如下。
 
-- **Windows**：写入 HKCU `...\CurrentVersion\Run`
-- **macOS**：统一菜单写入 `~/Library/LaunchAgents/com.peerfold.resume.plist`，下次登录时启动。
 - **桌面 Linux**：写入 `~/.config/autostart/peerfold-*.desktop`（XDG）
 - **无桌面 Linux**：用 systemd user unit
 
@@ -106,7 +103,7 @@ systemctl --user enable --now peerfold-server.service
 sh ./cleanup.sh       # 仅 Linux，源码目录内
 ```
 
-Linux 安装目录也保留了 `sh ~/.local/lib/peerfold/cleanup.sh`。macOS、Windows 的 CLI 菜单直接调用维护工具，不再生成脚本入口。已安装的维护工具不需要 Go、源码或网络。桌面端的清理和重置从设置页进入，移除应用请参照桌面端说明。
+Linux 安装目录也保留了 `sh ~/.local/lib/peerfold/cleanup.sh`。已安装的维护工具不需要 Go、源码或网络。Mac 和 Windows 的清理和重置从桌面设置页进入，移除应用请参照桌面端说明。
 
 | 操作 | 影响 |
 | --- | --- |
@@ -117,7 +114,7 @@ Linux 安装目录也保留了 `sh ~/.local/lib/peerfold/cleanup.sh`。macOS、W
 更新、重置和卸载前需要先正常退出运行实例，安装器不会强制结束进程。
 分享内容、未知文件、源码、项目构建产物和系统挂载驱动均保留。
 重置 server 会使证书和登录码重新生成，其他设备需要重新登记；重置 client/mount 只影响选中的角色。
-手动配置的 systemd 服务需要自行停用；自启动清理涵盖 CLI 创建且能确认归属的注册表/XDG 项。
+手动配置的 systemd 服务需要自行停用；Linux 自启动清理涵盖 CLI 创建且能确认归属的 XDG 项。
 
 Linux 自动化可以明确指定操作，先用 `--dry-run` 查看计划：
 
@@ -130,6 +127,6 @@ sh ./cleanup.sh uninstall --yes
 sh ./cleanup.sh uninstall --purge --component all --yes
 ```
 
-跨平台 CLI 自动化可直接调用 `peerfold-manage`（Windows 为 `peerfold-manage.exe`），例如 `peerfold-manage install --bundle <解压目录> --dry-run`。
+Linux CLI 自动化可直接调用 `peerfold-manage`，例如 `peerfold-manage install --bundle <解压目录> --dry-run`。
 `--yes` 不会默认重置全部角色；未指定作用域时退出。遇到中断的安装事务会先展示恢复计划。
 退出码：`0` 完成，`1` 失败，`2` 参数错误，`3` 环境不满足，`4` 部分完成，`5` 取消，`6` 运行实例或安装锁占用。

@@ -12,8 +12,8 @@ Windows 10 / 11 x64 下载 `peerfold-desktop-<版本>-windows-amd64-preview-setu
 
 运行服务端或共享文件夹无需驱动，挂载网络磁盘另需 [WinFsp](https://winfsp.dev/)。关闭窗口后可从系统托盘再次打开。升级或卸载前使用「停止全部并退出」；卸载通过 Windows 设置的已安装应用进行，配置和共享文件保留。桌面包暂不支持 Windows ARM64。
 
-### CLI 与 Linux
+### Linux CLI
 
-`peerfold-linux-*.tar.gz` 是 Linux CLI 包，保留 `.sh` 安装和启动入口。`peerfold-darwin-arm64.tar.gz` 与 `peerfold-windows-*.zip` 是开发和自动化使用的 CLI 包，不是桌面安装包。
+Linux 下载 `peerfold-linux-amd64.tar.gz`（Intel / AMD x64）或 `peerfold-linux-arm64.tar.gz`（ARM64），完整解压后运行 `sh ./start.sh`；安装到本机使用 `sh ./install.sh`。macOS 和 Windows 只提供桌面安装包，不再发布独立 CLI 压缩包。
 
 所有下载文件的 SHA-256 校验值见 `SHA256SUMS`。升级前先停止旧版全部功能并退出，再安装新版。

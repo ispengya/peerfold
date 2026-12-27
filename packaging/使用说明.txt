@@ -1,11 +1,9 @@
-Peerfold CLI 使用说明
+Peerfold Linux CLI 使用说明
 
 一、打开程序
 Linux 在解压目录打开终端，运行 sh ./start.sh。
-macOS、Windows 日常使用入口统一向桌面端收敛；当前桌面端为 Mac 预览版，Windows 桌面安装包尚待完善。
-本压缩包是 CLI 工具包，供服务器部署、开发和自动化使用。
-使用 CLI 时，macOS 在终端运行 ./peerfold，Windows 在终端运行 .\peerfold.exe。
-安装、启动和维护脚本仅提供 Linux 版本。
+本压缩包是 Linux CLI 工具包，供命令行操作、服务器部署和自动化使用。
+Mac 和 Windows 使用单独发布的桌面安装包，不再提供独立 CLI 压缩包。
 请完整解压压缩包，并保留同目录中的文件。
 
 首次打开先选择创建新网络或加入已有网络。
@@ -18,18 +16,12 @@ macOS、Windows 日常使用入口统一向桌面端收敛；当前桌面端为 
 二、环境要求
 预编译包已包含主程序和维护工具，无需 Go 或编译器。
 创建网络、共享本机文件夹可直接运行。
-只有挂载磁盘的电脑需要 macFUSE（macOS）、WinFsp（Windows）或 FUSE 3（Linux）。
+Linux 挂载需要 FUSE 3（Debian / Ubuntu：sudo apt install fuse3），并确认可访问 /dev/fuse。
 程序先检查挂载名额，再检查驱动。缺少驱动时按菜单打开安装页面或查看命令，完成后重试。
-Mac 挂载需要 macOS 15.4+ 与最新版 macFUSE，使用 FSKit 用户态后端。
-请在「系统设置 → 通用 → 登录项与扩展 → 文件系统扩展」中启用 macFUSE，保持默认启动安全策略。
-若扩展未显示，请先打开 macFUSE 应用完成注册。旧版 macOS 仍可运行服务端和共享。
-macOS 如提示无法验证开发者，请在「系统设置 → 隐私与安全性」查看并确认你信任的程序。
 
 三、安装到电脑
 Linux 在解压目录运行 sh ./install.sh。
-macOS、Windows 的桌面应用按桌面端说明安装。CLI 开发和自动化可直接运行包内管理工具：
-macOS：./peerfold-manage install --bundle .
-Windows：.\peerfold-manage.exe install --bundle .
+自动化也可直接运行包内管理工具：./peerfold-manage install --bundle .
 安装完成可立即进入设置，以后在终端输入 peerfold 打开菜单。
 如启用登录自启，程序会从当前路径启动。建议先安装到电脑再开启自启。
 直接从解压目录启用自启时，请保留该目录的位置。
@@ -44,4 +36,4 @@ Windows：.\peerfold-manage.exe install --bundle .
 仅解压使用时，先停止全部功能并关闭登录自启，再删除解压文件夹。
 
 下载与更新 https://github.com/ispengya/peerfold/releases
-安装新版时先从菜单停止功能并关闭程序。Linux 运行新版包中的 install.sh；其他平台按桌面端说明更新，CLI 自动化直接调用新版管理工具。
+安装新版时先从菜单停止功能并关闭程序，再运行新版包中的 install.sh。自动化可直接调用新版管理工具。

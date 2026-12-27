@@ -2,7 +2,7 @@
 
 [返回首页](../README.md) · [使用指南](./usage.md) · [安全说明](./security.md)
 
-以下命令用于分别控制服务端、共享端和挂载端。运行不带参数的 `peerfold` 可进入中文菜单；菜单操作见[使用指南](./usage.md)。示例假设 `peerfold` 已在 PATH 中，从解压目录运行时，macOS/Linux 使用 `./peerfold`，Windows 使用 `.\peerfold.exe`。
+本文面向 Linux CLI 用户及从源码构建核心的开发者，命令用于分别控制服务端、共享端和挂载端。运行不带参数的 `peerfold` 可进入中文菜单；菜单操作见[使用指南](./usage.md)。示例假设 `peerfold` 已在 PATH 中，从 Linux 解压目录运行时使用 `./peerfold`。Mac 和 Windows 用户使用[桌面版](../desktop/README.md)，不再提供独立 CLI 下载包。
 
 ## 启动 server
 
@@ -162,9 +162,9 @@ cd peerfold
 sh ./setup.sh             # 仅 Linux
 ```
 
-macOS 桌面端构建见[桌面端说明](../desktop/README.md)；CLI 手工编译方式见下文。
+Mac 和 Windows 桌面端构建见[桌面端说明](../desktop/README.md)；核心的手工编译方式见下文，供开发和调试使用。
 
-CLI 本地打包示例：`python3 packaging/build.py darwin-arm64`。输出目录是 `.artifacts/release/`。GitHub Actions 中的 **Release packages** 可以手动构建，推送语义化版本标签（如 `v1.2.0-preview.1`）后会发布 M 系列 Mac 桌面 DMG、五个平台的 CLI 包和 `SHA256SUMS`；macOS 仅提供 ARM64。桌面端发布步骤见[桌面端说明](../desktop/README.md#构建-dmg-与发布)。
+Linux CLI 本地打包示例：`python3 packaging/build.py linux-amd64`，ARM64 使用 `linux-arm64`。输出目录是 `.artifacts/release/`；打包脚本只接受 Linux 目标。GitHub Actions 中的 **Release packages** 可以手动构建，推送语义化版本标签（如 `v1.2.0-preview.1`）后会发布 Mac 桌面 DMG、Windows 桌面安装器、Linux amd64／arm64 CLI 包和 `SHA256SUMS`。桌面端发布步骤见[桌面端说明](../desktop/README.md#构建安装包与发布)。
 
 ### 手工编译
 
