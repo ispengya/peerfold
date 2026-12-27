@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -152,12 +153,35 @@ func StartRole(args ...string) error {
 	}
 	cmd := exec.Command(exe, append([]string{"__role"}, args...)...)
 	cmd.SysProcAttr = backgroundSysProcAttr()
+	component := args[0]
+	if component == "client" && len(args) > 1 {
+		component = "client-" + args[1]
+	} else if component == "mount" && len(args) > 1 {
+		component = args[1]
+	}
+	pidPath, err := PIDPath(component)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(pidPath), 0700); err != nil {
+		return err
+	}
+	startupPath := filepath.Join(filepath.Dir(pidPath), "startup.log")
+	startupLog, err := os.OpenFile(startupPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		return fmt.Errorf("无法创建启动日志：%w", err)
+	}
+	defer startupLog.Close()
+	logger := log.New(startupLog, "", log.LstdFlags)
+	logger.Printf("starting %s", component)
+	cmd.Stderr = startupLog
 	r, err := cmd.StdoutPipe()
 	if err != nil {
 		return err
 	}
 	defer r.Close()
 	if err := cmd.Start(); err != nil {
+		logger.Printf("process launch failed: %v", err)
 		return err
 	}
 	done := make(chan error, 1)
@@ -169,9 +193,11 @@ func StartRole(args ...string) error {
 			} else if err == nil || errors.Is(err, io.EOF) {
 				err = errors.New("进程在启动完成前退出，请检查本机日志")
 			}
+			logger.Printf("startup failed: %v", err)
 			done <- err
 			return
 		}
+		logger.Printf("startup ready: pid=%d", cmd.Process.Pid)
 		done <- nil
 	}()
 	defer func() { go cmd.Wait() }()
@@ -183,6 +209,7 @@ func StartRole(args ...string) error {
 		return err
 	case <-time.After(45 * time.Second):
 		_ = cmd.Process.Kill()
-		return fmt.Errorf("等待 %s 启动超时，请查看日志并重试", args[0])
+		logger.Printf("startup timed out after 45 seconds; process killed: pid=%d", cmd.Process.Pid)
+		return fmt.Errorf("等待 %s 启动超时（45 秒）。启动日志：%s；共享端扫描阶段请查看同目录 log.txt", args[0], startupPath)
 	}
 }

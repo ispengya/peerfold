@@ -219,7 +219,7 @@ func (e *Engine) components() ([]Component, error) {
 				return nil, err
 			}
 		}
-		for _, log := range []string{"log.txt", strings.Split(name, ":")[0] + ".log"} {
+		for _, log := range []string{"log.txt", "startup.log", strings.Split(name, ":")[0] + ".log"} {
 			f := filepath.Join(p, log)
 			if _, err := os.Lstat(f); err == nil {
 				c.Logs = append(c.Logs, f)

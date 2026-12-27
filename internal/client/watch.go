@@ -49,19 +49,23 @@ func (c *Client) eventPublisher() func([]node.Node) error {
 // A reconciliation repairs changes made during the upload before event delivery
 // starts. The returned watcher owns subsequent recovery and periodic checks.
 func (c *Client) StartSync() (io.Closer, error) {
+	logging.Infof("client startup: registering directory watches")
 	w, err := newWatch(c.shares, c.eventPublisher())
 	if err != nil {
 		return nil, err
 	}
+	logging.Infof("client startup: directory watches registered; scanning and publishing initial tree")
 	if err = c.uploadTree(func(nodes []node.Node) { w.remember(nodes) }); err != nil {
 		w.Close()
 		return nil, err
 	}
+	logging.Infof("client startup: initial tree published; reconciling changes")
 	if err = w.reconcile(); err != nil {
 		w.Close()
 		return nil, err
 	}
 	w.start()
+	logging.Infof("client startup: live synchronization started")
 	return w, nil
 }
 

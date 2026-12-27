@@ -129,6 +129,7 @@ func cmdClientOnce(args []string, stdout, stderr io.Writer) int {
 		log.SetOutput(f)
 		defer f.Close()
 	}
+	logging.Infof("client startup: loading configuration and validating shared folders")
 
 	if cfg.Server == "" {
 		fmt.Fprintln(stderr, "client: no server to dial: pass --server or set one in the config")
@@ -156,6 +157,7 @@ func cmdClientOnce(args []string, stdout, stderr io.Writer) int {
 		return config.Save(path, cfg)
 	})
 	if err != nil {
+		logging.Errorf("client startup: validate shared folders: %v", err)
 		fmt.Fprintf(stderr, "client: %v\n", err)
 		return 1
 	}
@@ -167,6 +169,9 @@ func cmdClientOnce(args []string, stdout, stderr io.Writer) int {
 		Aggregate: cfg.Aggregate,
 		OnBatch: func(sent int) {
 			fmt.Fprintf(stdout, "shared %d entries\n", sent)
+			if isBackground(stdout) {
+				logging.Infof("client startup: published %d entries", sent)
+			}
 		},
 	}
 	if hasCredentials(cfg) {
@@ -190,12 +195,15 @@ func cmdClientOnce(args []string, stdout, stderr io.Writer) int {
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(sig)
+	logging.Infof("client startup: connecting to server %s", cfg.Server)
 	c, err := client.Dial(dialOpts)
 	if err != nil {
+		logging.Errorf("client startup: connect: %v", err)
 		fmt.Fprintf(stderr, "无法连接服务端，共享未启动：%v\n", err)
 		return 1
 	}
 	defer c.Close()
+	logging.Infof("client startup: server handshake completed")
 
 	// First login with the server's login code answers with this machine's own
 	// token. Persist it now, so later starts and reconnects do not need the
@@ -213,10 +221,12 @@ func cmdClientOnce(args []string, stdout, stderr io.Writer) int {
 
 	watcher, err := c.StartSync()
 	if err != nil {
+		logging.Errorf("client startup: directory synchronization: %v", err)
 		fmt.Fprintf(stderr, "client: start directory synchronization: %v\n", err)
 		return 1
 	}
 	defer watcher.Close()
+	logging.Infof("client startup: directory synchronization completed; ready")
 	signalReady(stdout)
 
 	roleName := "client"
