@@ -119,6 +119,8 @@ let invitations: string[] = [];
 let topologies = new Map<string, { role: Role; topology: Topology | null; error: string }>();
 let topologyLoading = false;
 let topologyRequest = 0;
+let topologyChecked = 0;
+let refreshing = false;
 function topologyRoles() {
   const groups = new Map<string, Role>();
   for (const r of state?.Roles || []) {
@@ -306,7 +308,7 @@ function changePage(next: string) {
   if (busy) return;
   page = next;
   if (next === "network" && topologyRoles().length)
-    void refreshTopology();
+    void refreshTopology(false);
   setup = null;
   editingRole = null;
   editingMount = null;
@@ -1083,27 +1085,45 @@ function topologyPanel(): HTMLElement {
   if(errors.length){const details=node("details","","graph-diagnostics");details.append(node("summary",errors.length+" 个网络暂时无法查询 · 查看详情"));for(const r of errors)details.append(node("p",(r.Server||r.Listen)+"："+(topologies.get(r.ID)?.error||topologies.get(r.ID)?.topology?.Error)));card.append(details);}
   return card;
 }
-async function refreshTopology() {
+function renderTopology() {
+  if (page !== "network" || busy || modalResolve) return;
+  const previous = document.querySelector<HTMLElement>(".unified-topology");
+  if (!previous) return;
+  const viewport = previous.querySelector<HTMLElement>(".topology-viewport");
+  const left = viewport?.scrollLeft || 0, top = viewport?.scrollTop || 0;
+  const diagnosticsOpen = previous.querySelector<HTMLDetailsElement>(".graph-diagnostics")?.open;
+  const updated = topologyPanel(); previous.replaceWith(updated);
+  const next = updated.querySelector<HTMLElement>(".topology-viewport");
+  if (next) { next.scrollLeft = left; next.scrollTop = top; }
+  const details = updated.querySelector<HTMLDetailsElement>(".graph-diagnostics");
+  if (details) details.open = !!diagnosticsOpen;
+}
+async function refreshTopology(manual = true) {
   const targets = topologyRoles();
   if (topologyLoading || busy || !targets.length) return;
+  // Role polling also runs during indexing/reconnection. It must not trigger
+  // another network scan every two seconds or whenever this page is revisited.
+  if (!manual && Date.now() - topologyChecked < 15000) return;
+  topologyChecked = Date.now();
   topologyLoading = true;
   const currentRequest = ++topologyRequest;
-  if (page === "network" && !modalResolve && !(document.activeElement instanceof HTMLInputElement)) render();
-  try {
-    // Independent networks may finish at different times; a failed server
-    // must not hide the topology of the others or refresh unrelated role state.
-    for (const target of targets) {
-      if (currentRequest !== topologyRequest) return;
+  renderTopology();
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < targets.length && currentRequest === topologyRequest) {
+      const target = targets[cursor++];
       try {
         const reply = await invoke<Reply>("backend", {request:{Action:"topology",ID:target.ID}});
         if (currentRequest === topologyRequest) topologies.set(target.ID, {role:target,topology:reply.Topology,error:reply.OK ? "" : reply.Error});
       } catch (err) {
         if (currentRequest === topologyRequest) topologies.set(target.ID, {role:target,topology:null,error:String(err)});
       }
+      if (currentRequest === topologyRequest) renderTopology();
     }
-  } finally {
-    if (currentRequest === topologyRequest) topologyLoading = false;
-    if (page === "network" && !busy && !modalResolve && !(document.activeElement instanceof HTMLInputElement)) render();
+  };
+  try { await Promise.all(Array.from({length:Math.min(4,targets.length)},worker)); }
+  finally {
+    if (currentRequest === topologyRequest) { topologyLoading = false; renderTopology(); }
   }
 }
 async function maintenance(action: string) {
@@ -1621,11 +1641,14 @@ function render() {
   app.lastElementChild!.id = "modal";
 }
 async function refresh() {
-  if (updateInstalling) return;
+  if (updateInstalling || refreshing) return;
+  refreshing = true;
   try {
+    const previous = JSON.stringify(state);
     await request({ Action: "status" }, true);
-    if (page === "network") await refreshTopology();
+    if (page === "network") void refreshTopology(false);
     if (
+      previous !== JSON.stringify(state) &&
       page !== "setup" &&
       page !== "excludes" &&
       !busy &&
@@ -1636,7 +1659,7 @@ async function refresh() {
   } catch (err) {
     warning = String(err);
     render();
-  }
+  } finally { refreshing = false; }
 }
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && modalResolve) {

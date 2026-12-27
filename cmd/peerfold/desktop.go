@@ -72,7 +72,7 @@ func desktopCommand(input io.Reader, out io.Writer) int {
 	}
 	reply := desktopReply{}
 	if err == nil {
-		if req.Action != "status" && req.Action != "driver" && req.Action != "invite" && req.Action != "check_update" {
+		if req.Action != "status" && req.Action != "driver" && req.Action != "invite" && req.Action != "check_update" && req.Action != "topology" {
 			unlock, lockErr := service.LockRole("desktop-operation")
 			err = lockErr
 			if err == nil {
@@ -87,7 +87,7 @@ func desktopCommand(input io.Reader, out io.Writer) int {
 	if err != nil {
 		reply.Error = err.Error()
 	}
-	if req.Action != "check_update" && (req.Action != "status" || err != nil) {
+	if req.Action != "check_update" && req.Action != "topology" && (req.Action != "status" || err != nil) {
 		if state, stateErr := desktopState(); stateErr == nil {
 			reply.State = &state
 		}

@@ -55,6 +55,10 @@ async fn backend(app: tauri::AppHandle, request: Value) -> Result<Value, String>
     // One process owns mutations while the operation is in progress. Status can
     // be refreshed only after the previous operation completes.
     tauri::async_runtime::spawn_blocking(move || {
+        if request["Action"] == "topology" {
+            // Network inspection must never queue role controls or status.
+            return call_backend(&app, request);
+        }
         let managed = app.state::<Backend>();
         let _lock = managed.0.lock().map_err(|_| "后台操作锁不可用")?;
         if updates::installing(&app) {

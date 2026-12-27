@@ -200,6 +200,11 @@ func DialTimeoutWithConfig(serverAddr, name string, timeout time.Duration, cfg D
 	return dial(serverAddr, name, "", timeout, true, cfg)
 }
 
+// DialQueryContext shares a snapshot's total deadline with dial and handshake.
+func DialQueryContext(ctx context.Context, serverAddr, name string, cfg DialConfig) (*Viewer, error) {
+	return dialContext(ctx, serverAddr, name, "", dialTimeout, true, cfg)
+}
+
 // dial is the shared body of the constructors above.
 func dial(serverAddr, name, mountPoint string, timeout time.Duration, watch bool, cfg DialConfig) (*Viewer, error) {
 	return dialContext(context.Background(), serverAddr, name, mountPoint, timeout, watch, cfg)

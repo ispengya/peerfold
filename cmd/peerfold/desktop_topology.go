@@ -134,9 +134,9 @@ func queryDesktopNetwork(result desktopTopology, cfg config.Config, queryPath st
 		return fail(err)
 	}
 	// A bounded snapshot must finish even if a live server stops answering.
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	v, err := viewer.DialTimeoutWithConfig(result.Address, credentialName(cfg), statusQueryTimeout, dialCfg)
+	v, err := viewer.DialQueryContext(ctx, result.Address, credentialName(cfg), dialCfg)
 	if err != nil {
 		return fail(err)
 	}
