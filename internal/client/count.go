@@ -12,6 +12,9 @@ import (
 func CountEntries(ctx context.Context, sh Shares, report func(int)) (int, error) {
 	total := 0
 	for _, name := range sh.names {
+		if ctx.Err() != nil {
+			return total, ctx.Err()
+		}
 		root, err := sh.openRoot(name)
 		if err != nil {
 			return total, err

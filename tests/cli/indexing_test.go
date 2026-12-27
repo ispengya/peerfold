@@ -90,3 +90,38 @@ func TestDesktopIndexingStateMatchesLiveProcess(t *testing.T) {
 		t.Fatal("index failure not visible")
 	}
 }
+
+func TestDesktopConnectionStateRejectsStalePIDAndShowsDisconnect(t *testing.T) {
+	guideHome(t)
+	path, _ := config.MountPath()
+	if err := config.Save(path, config.Config{Server: "127.0.0.1:7000", MountPoint: t.TempDir()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePID("mount", os.Getpid()); err != nil {
+		t.Fatal(err)
+	}
+	defer clearPID("mount")
+	check := func(phase string, waiting bool) {
+		t.Helper()
+		state, err := desktopState()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range state.Roles {
+			if r.Kind == "mount" {
+				if r.ConnectionPhase != phase || r.Waiting != waiting {
+					t.Fatalf("%+v", r)
+				}
+				return
+			}
+		}
+		t.Fatal("missing mount")
+	}
+	service.WriteConnectionState("mount", service.ConnectionState{PID: os.Getpid() + 1, Phase: "reconnecting"})
+	check("", false)
+	service.WriteConnectionState("mount", service.ConnectionState{PID: os.Getpid(), Phase: "reconnecting"})
+	check("reconnecting", true)
+	clearPID("mount")
+	service.WriteConnectionState("mount", service.ConnectionState{PID: os.Getpid(), Phase: "failed", Error: "offline"})
+	check("failed", false)
+}

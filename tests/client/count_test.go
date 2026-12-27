@@ -44,3 +44,19 @@ func TestCountEntriesMatchesScanWithExcludedSubtrees(t *testing.T) {
 		t.Fatalf("cancellation: %v", err)
 	}
 }
+
+func TestCountEntriesMatchesExcludedShareHeader(t *testing.T) {
+	root := t.TempDir()
+	sh, err := client.NewShares([]string{"S=" + root}, []string{root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	total, err := client.CountEntries(context.Background(), sh, nil)
+	if err != nil || total != 1 {
+		t.Fatalf("count=%d error=%v", total, err)
+	}
+	scanned := 0
+	if err := client.Scan(sh, 100, func(nodes []node.Node) error { scanned += len(nodes); return nil }); err != nil || scanned != total {
+		t.Fatalf("scan=%d count=%d error=%v", scanned, total, err)
+	}
+}

@@ -244,7 +244,9 @@ fn main() {
                     let _ = window.set_focus();
                 }
             }
-            tauri::RunEvent::ExitRequested { api, .. } if !tray::exit_allowed(app) => {
+            tauri::RunEvent::ExitRequested { api, .. }
+                if !tray::exit_allowed(app) && !updates::installing(app) =>
+            {
                 api.prevent_exit();
                 tray::request_quit(app);
             }

@@ -190,3 +190,27 @@ func TestReadDoesNotFillChunksPastKnownEOF(t *testing.T) {
 		t.Fatalf("reads beyond EOF: %v", f.callLog())
 	}
 }
+
+func TestRemoteSizeChangesRefreshOpenCleanHandles(t *testing.T) {
+	m := newTestMount(t)
+	m.opts.SmallFilePrefetch = 0
+	f := fakeOf(t, m)
+	f.addContent("/changing", []byte("old"))
+	fh, code := m.Open("/changing", OReadOnly)
+	if code != 0 {
+		t.Fatal(code)
+	}
+	defer m.Release("/changing", fh)
+	for _, body := range []string{"old", "a longer remote file", "x", "", "grown again"} {
+		f.setContent("/changing", []byte(body))
+		m.applyEvent(Batch{Nodes: []node.Node{{Path: "/changing", Kind: node.KindFile, Size: int64(len(body))}}})
+		buf := make([]byte, 64)
+		n := m.Read("/changing", buf, 0, fh)
+		if n != len(body) || string(buf[:max(0, n)]) != body {
+			t.Fatalf("body=%q read=%d %q", body, n, buf)
+		}
+		if n := m.Read("/changing", buf, int64(len(body)), fh); n != 0 {
+			t.Fatalf("read past new EOF: %d", n)
+		}
+	}
+}

@@ -114,7 +114,9 @@ func (c *Client) StartSyncContext(ctx context.Context, report func(SyncProgress)
 		return nil, err
 	}
 	w.sh.progress = nil
-	w.sh.context = nil
+	// Initialization's context belongs to the launcher and ends when it
+	// returns. Live reconciliation needs its own cancellation until Close.
+	w.sh.context = w.context
 	w.start()
 	phase("ready")
 	logging.Infof("client startup: live synchronization started")
@@ -158,7 +160,13 @@ func newWatch(sh Shares, emit func(events []node.Node) error) (*watch, error) {
 		return nil, fmt.Errorf("client: watch: %w", err)
 	}
 
+	ctx, cancel := context.WithCancel(context.Background())
+	if sh.context == nil {
+		sh.context = ctx
+	}
 	w := &watch{
+		context: ctx,
+		cancel:  cancel,
 		sh:      sh,
 		emit:    emit,
 		fsw:     inner,
@@ -222,6 +230,8 @@ const (
 
 // watch turns filesystem events into node updates.
 type watch struct {
+	context context.Context
+	cancel  context.CancelFunc
 	known   map[string]node.Node
 	exited  chan struct{}
 	started bool
@@ -267,7 +277,15 @@ func (w *watch) start() {
 }
 
 func (w *watch) Close() error {
-	w.once.Do(func() { w.mu.Lock(); w.closed = true; w.mu.Unlock(); close(w.done) })
+	w.once.Do(func() {
+		w.mu.Lock()
+		w.closed = true
+		w.mu.Unlock()
+		if w.cancel != nil {
+			w.cancel()
+		}
+		close(w.done)
+	})
 	err := w.fsw.Close()
 	w.mu.Lock()
 	started := w.started
@@ -426,14 +444,14 @@ func (w *watch) run() {
 			// open, so a quiet watcher parks on the fsnotify channels alone.
 			w.flush()
 		case <-ticker.C:
-			if err := w.reconcile(); err != nil {
+			if err := w.reconcile(); err != nil && !errors.Is(err, context.Canceled) {
 				logging.Errorf("client: reconcile: %v", err)
 			}
 		case _, ok := <-w.fsw.Errors:
 			if !ok {
 				return
 			}
-			if err := w.reconcile(); err != nil {
+			if err := w.reconcile(); err != nil && !errors.Is(err, context.Canceled) {
 				logging.Errorf("client: recover watcher: %v", err)
 			}
 		}

@@ -67,12 +67,18 @@ func (w *watch) reconcile() (result error) {
 	}
 	var deleted, updated []string
 	for p, old := range w.known {
+		if w.sh.context != nil && w.sh.context.Err() != nil {
+			return w.sh.context.Err()
+		}
 		n, ok := next[p]
 		if !ok || (old.Kind == node.KindDir && n.Kind != node.KindDir) {
 			deleted = append(deleted, p)
 		}
 	}
 	for p, n := range next {
+		if w.sh.context != nil && w.sh.context.Err() != nil {
+			return w.sh.context.Err()
+		}
 		if old, ok := w.known[p]; !ok || old != n {
 			updated = append(updated, p)
 		}
@@ -88,6 +94,9 @@ func (w *watch) reconcile() (result error) {
 		nodes = append(nodes, next[p])
 	}
 	for len(nodes) > 0 {
+		if w.sh.context != nil && w.sh.context.Err() != nil {
+			return w.sh.context.Err()
+		}
 		n := min(len(nodes), maxEventBatch)
 		if err := w.emit(nodes[:n]); err != nil {
 			return err

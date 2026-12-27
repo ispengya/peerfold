@@ -69,6 +69,42 @@ func TestSessionCancellationInterruptsBackoff(t *testing.T) {
 	}
 }
 
+func TestSessionReportsRecoveryAndDoesNotServeOfflineCache(t *testing.T) {
+	m := newTestMount(t)
+	m.opts.SmallFilePrefetch = 0
+	fakeOf(t, m).addContent("/file", []byte("cached"))
+	fh, code := m.Open("/file", OReadOnly)
+	if code != 0 {
+		t.Fatal(code)
+	}
+	defer m.Release("/file", fh)
+	if n := m.Read("/file", make([]byte, 6), 0, fh); n != 6 {
+		t.Fatal(n)
+	}
+	m.setDisconnected(true)
+	if n := m.Read("/file", make([]byte, 6), 0, fh); n != -EIO {
+		t.Fatalf("offline cached read=%d", n)
+	}
+	var states []string
+	m.opts.OnConnectionState = func(phase string, err error) { states = append(states, phase) }
+	err := m.reconnect(t.Context(), func(context.Context) (Backend, error) {
+		f := newFakeCaller()
+		f.addDir("/")
+		f.watchForTest()
+		return f, nil
+	}, time.Second)
+	if err != nil || len(states) != 2 || states[0] != "reconnecting" || states[1] != "connected" {
+		t.Fatalf("%v %v", states, err)
+	}
+	m.stopWatch()
+	states = nil
+	m.setDisconnected(true)
+	err = m.reconnect(t.Context(), func(context.Context) (Backend, error) { return nil, errors.New("offline") }, 5*time.Millisecond)
+	if err == nil || len(states) != 2 || states[1] != "failed" {
+		t.Fatalf("%v %v", states, err)
+	}
+}
+
 func (m *FS) supervise(rc Reconnector, giveUp time.Duration) {
 	_ = m.reconnect(context.Background(), func(context.Context) (Backend, error) { return rc() }, giveUp)
 }

@@ -27,6 +27,8 @@ type Role = {
   IndexEntries: number;
   IndexTotal: number;
   IndexError: string;
+	ConnectionPhase: string;
+	ConnectionError: string;
 };
 type Snapshot = {
   Version: string;
@@ -114,17 +116,18 @@ let updateInstalling = false;
 let updateReceived = 0;
 let updateTotal = 0;
 let invitations: string[] = [];
-let topology: Topology | null = null;
+let topologies = new Map<string, { role: Role; topology: Topology | null; error: string }>();
 let topologyLoading = false;
-let topologyError = "";
 let topologyRequest = 0;
-let topologyID = "";
 function topologyRoles() {
-  return state?.Roles.filter((r) => r.Kind === "server" || !!r.Server) || [];
-}
-function topologyTarget() {
-  const roles = topologyRoles();
-  return roles.find((r) => r.ID === topologyID) || roles.find((r) => r.Kind === "mount" && r.Running && !r.Waiting) || roles.find((r) => r.Kind === "client" && r.Running && !r.Waiting) || roles.find((r) => r.Running) || roles[0];
+  const groups = new Map<string, Role>();
+  for (const r of state?.Roles || []) {
+    const address = r.Kind === "server" ? r.Listen.replace(/^(0\.0\.0\.0|\[::\]):/, "127.0.0.1:") : r.Server.replace(/^localhost:/, "127.0.0.1:");
+    if (!address) continue;
+    const previous = groups.get(address);
+    if (!previous || r.Kind === "server" || (r.Kind === "mount" && previous.Kind !== "server")) groups.set(address, r);
+  }
+  return [...groups.values()];
 }
 let setup: Setup | null = null;
 let editingRole: Role | null = null;
@@ -194,6 +197,8 @@ function dot(active: boolean) {
   return node("span", "", "status-dot" + (active ? " green" : ""));
 }
 function status(r: Role) {
+	if (r.ConnectionPhase === "reconnecting") return "连接中断 · 正在重试";
+	if (r.ConnectionPhase === "failed" && !r.Paused) return "连接已断开";
   if (r.Indexing) return "正在建立索引";
   if (r.IndexError) return "索引失败";
   return r.Waiting
@@ -207,7 +212,7 @@ function status(r: Role) {
         : "已停止";
 }
 function roleOnline(r: Role) {
-  return r.Running && !r.Waiting && !r.Indexing;
+  return r.Running && !r.Waiting && !r.Indexing && r.ConnectionPhase !== "failed" && r.ConnectionPhase !== "reconnecting";
 }
 function textGroup(title: string, detail: string) {
   const group = node("div", "", "grow");
@@ -300,7 +305,7 @@ function confirmAction(
 function changePage(next: string) {
   if (busy) return;
   page = next;
-  if (next === "network" && topologyTarget())
+  if (next === "network" && topologyRoles().length)
     void refreshTopology();
   setup = null;
   editingRole = null;
@@ -487,6 +492,7 @@ function sidebar() {
   const nav = node("nav");
   for (const [id, glyph, label] of [
     ["overview", "home", "概览"],
+    ["mounts", "drive", "网络挂载"],
     ["shares", "folder", "共享文件夹"],
     ["network", "network", "网络连接"],
   ])
@@ -686,106 +692,66 @@ function overview(main: HTMLElement) {
       ),
     ),
   );
-  const connection = node("div", "", "connection-bar");
-  connection.append(
-    dot(state.Roles.some((r) => r.Running && !r.Waiting)),
-    node(
-      "strong",
-      state.Roles.some((r) => r.Running && !r.Waiting) ? "本机功能已连接" : "本机功能未连接",
-    ),
-    node("span", "", "divider"),
-    node("span", server ? "本机创建的网络" : "已保存的网络"),
-    node(
-      "code",
-      server?.Listen || state.Roles.find((r) => r.Server)?.Server || "",
-    ),
-    button("连接信息", () => changePage("network"), "text-button", "arrow"),
-  );
-  main.append(connection);
-  if (server) {
-    const service = panel(
-      "服务端",
-      status(server) + "  ·  " + server.Listen,
-      "network",
-      actions(
-        button("修改 IP 和端口", () => editServerListen(server)),
-        button("查看网络", () => changePage("network")),
-        roleControl(server),
-      ),
-    );
-    service.append(node(
-      "div",
-      server.Running
-        ? "这台电脑为网络提供连接服务，其他电脑访问共享文件时请保持在线。"
-        : "服务端已暂停，恢复后网络中的电脑才能重新连接。",
-      "inline-tip",
-    ));
-    main.append(service);
+  const online = state.Roles.filter(roleOnline).length;
+  const issues = state.Roles.filter(r => r.Waiting || r.IndexError || r.ConnectionPhase === "failed" || r.ConnectionPhase === "reconnecting" || (!r.Running && !r.Paused));
+  const hero = node("section", "", "dashboard-hero");
+  const heroText = node("div");
+  heroText.append(node("span", "WORKSPACE STATUS", "eyebrow"), node("h2", issues.length ? "有连接需要关注" : online ? "你的工作空间已连接" : "工作空间已就绪"), node("p", issues.length ? issues.length + " 项连接异常，已保留你的配置。" : online ? online + " 项功能正在运行，文件通过网络直接访问。" : "启动共享或挂载，继续访问你的文件。"));
+  hero.append(heroText, button("查看网络", () => changePage("network"), "hero-action", "arrow"));
+  main.append(hero);
+  const metrics = node("div", "", "dashboard-metrics");
+  for (const [title, value, detail, glyph, destination] of [
+    ["网络磁盘", String(drives.length), drives.filter(roleOnline).length + " 个已连接", "drive", "mounts"],
+    ["共享文件夹", String(clients.reduce((n,r) => n + Object.keys(r.Shares || {}).length, 0)), clients.filter(roleOnline).length + " 个共享连接在线", "folder", "shares"],
+    ["已保存网络", String(topologyRoles().length), server?.Running ? "本机服务端运行中" : "按需连接，独立管理", "network", "network"],
+  ]) {
+    const metric = button("", () => changePage(destination), "dashboard-metric");
+    const label = node("div", "", "metric-label"); label.append(icon(glyph), node("span", title));
+    const number = node("div", "", "metric-number"); number.append(node("strong", value), node("span", detail));
+    metric.append(label, number); metrics.append(metric);
   }
-  for (const drive of drives.length ? drives : [undefined]) {
-  const driveActions = actions();
-  if (drive)
-    driveActions.append(button("修改位置", () => editMountPoint(drive)));
-  if (drive?.Running && !drive.Waiting)
-    driveActions.append(
-      button("重新挂载", () => void remountDrive(drive)),
-      button(
-        "打开磁盘",
-        () =>
-          void act(async () => {
-            await invoke("open_folder", { id: drive.ID, share: null });
-          }),
-        "primary",
-      ),
-    );
-  driveActions.append(
-    drive
-      ? roleControl(drive)
-      : button("设置挂载", () => startSetup("add", true), "primary"),
-  );
-  const disk = panel(
-    drive ? "网络磁盘 · " + drive.Server : "网络磁盘",
-    drive ? status(drive) + "  ·  " + drive.MountPoint : "尚未设置",
-    "drive",
-    driveActions,
-  );
-  if (drive && (!drive.Running || drive.Waiting))
-    disk.append(
-      node(
-        "div",
-        "恢复时先检查网络名额，再检查本机驱动。每个网络同时允许一台电脑挂载。",
-        "inline-tip",
-      ),
-    );
-  main.append(disk);
-  if (!isWindows && drive?.Running && !drive.Waiting) disk.append(node("div", "FSKit 模式下，远端新增、删除或替换文件后可能受系统缓存影响。请先保存并关闭磁盘中的文件，再点击重新挂载载入最新内容。", "inline-tip"));
+  main.append(metrics);
+  const lower = node("div", "", "dashboard-columns");
+  const connections = node("section", "", "dashboard-section");
+  const title = node("div", "", "section-title"); title.append(node("h2", "连接概况"), button("全部拓扑", () => changePage("network"), "text-button", "arrow")); connections.append(title);
+  for (const target of topologyRoles()) {
+    const members = state.Roles.filter(r => r.ID === target.ID || (r.Server && r.Server === (target.Kind === "server" ? target.Listen.replace(/^0\.0\.0\.0:/,"127.0.0.1:") : target.Server)));
+    const active = members.some(roleOnline), waiting = members.some(r => r.Waiting);
+    const row = node("div", "", "connection-summary");
+    const mark = node("div", "", "connection-mark"); mark.append(icon("network"));
+    const text = node("div", "", "grow"); text.append(node("strong", target.Kind === "server" ? "本机网络" : "远端网络"), node("span", target.Kind === "server" ? target.Listen : target.Server));
+    row.append(mark, text, node("span", waiting ? "重连中" : active ? "已连接" : "未连接", "state-pill" + (active ? " online" : ""))); connections.append(row);
   }
-  const shares = panel(
-    "本机共享",
-    clients.length
-      ? clients.reduce((n, r) => n + Object.keys(r.Shares || {}).length, 0) +
-          " 个共享文件夹"
-      : "选择文件夹，让网络里的电脑访问",
-    "folder",
-    button("添加文件夹", addShare, "", "plus"),
-  );
-  for (const r of clients) {
-    const label = node("div", "", "client-label");
-    label.append(
-      dot(roleOnline(r)),
-      node("span", r.Name + " · " + r.Server),
-      node("span", status(r), "muted"),
-    );
-    shares.append(label);
-    if (!r.Running || r.Waiting || r.Indexing) shares.append(node("p", shareDetail(r), "small-copy"));
-    if (r.Indexing) shares.append(indexingProgress(r));
-    for (const [name, path] of Object.entries(r.Shares || {}))
-      shares.append(folderRow(r, name, path));
-    const end = node("div", "", "panel-end");
-    end.append(roleControl(r));
-    shares.append(end);
+  const activity = node("section", "", "dashboard-section");
+  activity.append(node("div", "", "section-title")); activity.firstElementChild!.append(node("h2", "运行状态"));
+  if (issues.length) for (const r of issues) {
+    const row = node("div", "", "activity-item"); row.append(dot(false), node("div", r.Label + " · " + status(r))); activity.append(row);
+  } else {
+    const empty = node("div", "", "dashboard-calm"); empty.append(icon("check"), node("strong", online ? "运行正常" : "当前没有进行中的任务"), node("p", "配置已保存，可从左侧启动共享和网络磁盘。")); activity.append(empty);
   }
-  main.append(shares);
+  const background = node("p", "关闭窗口后，已启动的功能继续在后台运行。", "dashboard-note");
+  lower.append(connections, activity); main.append(lower, background);
+}
+function connectionSettings(r: Role) {
+  const details = node("details", "", "connection-settings");
+  details.append(node("summary", "连接设置"), connectionCard(r));
+  return details;
+}
+function mountsPage(main: HTMLElement) {
+  main.append(heading("网络挂载", "把网络中的共享文件夹作为磁盘访问。", button("添加网络磁盘", () => startSetup("join", true), "primary", "plus")));
+  const drives = state?.Roles.filter(r => r.Kind === "mount") || [];
+  if (!drives.length) main.append(panel("还没有网络磁盘", "使用服务端提供的连接信息添加挂载。", "drive"));
+  for (const drive of drives) {
+    const controls = actions(button("修改位置", () => editMountPoint(drive)));
+    if (roleOnline(drive)) controls.append(button("重新挂载", () => void remountDrive(drive)), button("打开磁盘", () => void act(async () => { await invoke("open_folder", {id:drive.ID,share:null}); }), "primary"));
+    controls.append(roleControl(drive));
+    const card = panel(drive.Server, status(drive) + " · " + drive.MountPoint, "drive", controls);
+    if (drive.ConnectionPhase === "reconnecting") card.append(node("p", "服务端连接已中断，正在有限重试。磁盘入口暂时保留，期间读写会报告失败；重试耗尽后自动卸载。", "inline-tip"));
+    if (drive.ConnectionError && !drive.Paused) card.append(node("p", drive.ConnectionError, "inline-tip"));
+    if (!isWindows && roleOnline(drive)) card.append(node("p", "远端变化可能受 FSKit 系统缓存影响。若内容未刷新，请先保存并关闭文件，再重新挂载。", "inline-tip"));
+    card.append(connectionSettings(drive));
+    main.append(card);
+  }
 }
 function sharesPage(main: HTMLElement) {
   main.append(
@@ -811,6 +777,8 @@ function sharesPage(main: HTMLElement) {
     const card = panel(r.Name, r.Server + " · " + status(r) + " · " + Object.keys(r.Shares || {}).length + " 个文件夹", "folder", actions(button("添加文件夹", () => addShareFor(r)), roleControl(r)));
     card.append(node("p", shareDetail(r), "body-copy"));
     if (r.Indexing) card.append(indexingProgress(r));
+    if (r.ConnectionError && !r.Paused) card.append(node("p", r.ConnectionError, "inline-tip"));
+    card.append(connectionSettings(r));
     for (const [name, path] of Object.entries(r.Shares || {}))
       card.append(folderRow(r, name, path, true));
     main.append(card);
@@ -904,8 +872,7 @@ async function saveServerListen() {
   await act(async () => {
     await request({ Action: "server_listen", ID: edit.role.ID, Listen: address, Confirm: true });
     invitations = [];
-    topology = null;
-    topologyError = "";
+    topologies.clear();
     topologyRequest++;
     topologyLoading = false;
     editingServer = null;
@@ -995,10 +962,14 @@ function networkPage(main: HTMLElement) {
       card.append(row);
     });
   }
-  if (server) main.append(card);
-  if (topologyTarget()) main.append(topologyPanel());
-  for (const r of state?.Roles.filter((role) => role.Kind !== "server") || [])
-    main.append(connectionCard(r));
+  if (server) {
+    const settings = node("details", "", "server-settings");
+    settings.append(node("summary", "本机服务端设置与连接信息"), card);
+    main.append(settings);
+  }
+  if (server) card.querySelector(".panel-heading")?.append(roleControl(server));
+  if (topologyRoles().length) main.append(topologyPanel());
+  else main.append(panel("尚未配置网络", "添加共享或网络磁盘后，这里会显示全部网络拓扑。", "network"));
 }
 function connectionCard(r: Role) {
   const card = panel(r.Kind === "client" ? "共享连接 · " + r.Name : "挂载连接", r.Server + " · " + status(r), "network", roleControl(r));
@@ -1055,150 +1026,88 @@ function topologyNode(
   return card;
 }
 function topologyPanel(): HTMLElement {
-  const refreshButton = button(
-    topologyLoading ? "刷新中…" : "刷新拓扑",
-    () => void refreshTopology(),
-    "",
-    "refresh",
-  );
+  const refreshButton = button(topologyLoading ? "刷新中…" : "刷新拓扑", () => void refreshTopology(), "", "refresh");
   refreshButton.disabled = busy || topologyLoading;
-  const card = panel(
-    "在线拓扑",
-    "查看当前连接到这个服务端的共享客户端和挂载端。",
-    "network",
-    refreshButton,
-  );
-  card.classList.add("topology-panel");
-  const networks = topologyRoles();
-  const target = topologyTarget();
-  if (networks.length > 1) {
-    const label = node("label", "查询网络");
-    const select = node("select");
-    select.setAttribute("aria-label", "查询网络");
-    for (const r of networks) {
-      const option = node("option", r.Kind === "server" ? "本机服务端 · " + r.Listen : r.Server + " · " + r.Label);
-      option.value = r.ID; option.selected = r.ID === target?.ID; select.append(option);
-    }
-    select.disabled = busy;
-    select.onchange = () => {
-      topologyID = select.value; topology = null; topologyError = "";
-      topologyRequest++; topologyLoading = false; void refreshTopology();
-    };
-    label.append(select); card.append(label);
+  const card = node("section", "", "unified-topology");
+  const title = node("div", "", "section-title");
+  const intro = node("div"); intro.append(node("h2", "网络拓扑"), node("p", "全部网络与设备，在一张图中查看连接关系。"));
+  title.append(intro, refreshButton); card.append(title);
+  const targets = topologyRoles();
+  const viewport = node("div", "", "topology-viewport");
+  const canvas = node("div", "", "topology-canvas"); canvas.setAttribute("role", "img"); canvas.setAttribute("aria-label", "所有网络和设备的统一拓扑图");
+  type GraphNode = { id:string; name:string; detail:string; glyph:string; online:boolean; x:number; y:number; local?:boolean; phase?:string };
+  const nodes:GraphNode[] = [], edges:{from:string;to:string;label:string;online:boolean}[] = [];
+  const localNames = new Set([state?.Device || "", ...((state?.Roles || []).filter(r => r.Kind === "client").map(r => r.Name))]);
+  const isLocal = (name:string) => localNames.has(name) || (state?.Roles || []).some(r => r.Kind === "mount" && (name === r.Name || name === (state?.Device || "") + "-mount"));
+  let cursor = 54;
+  for (const target of targets) {
+    const entry = topologies.get(target.ID), topology = entry?.topology;
+    const reachable = !!topology?.Reachable;
+    const peers = reachable ? [
+      ...topology.Clients.filter(p => !isLocal(p.Name)).map(p => ({name:p.Name,detail:remoteHost(p.RemoteAddr),glyph:"folder",type:"共享"})),
+      ...topology.Mounts.filter(p => !isLocal(p.Name)).map(p => ({name:p.Name,detail:remoteHost(p.RemoteAddr),glyph:"drive",type:"挂载"})),
+    ] : [];
+    const span = Math.max(130, peers.length * 104), center = cursor + span / 2 - 38;
+    const serverID = "server:" + target.ID;
+    nodes.push({id:serverID,name:target.Kind === "server" ? "本机服务端" : "远端服务端",detail:target.Kind === "server" ? target.Listen : target.Server,glyph:"network",online:reachable,x:326,y:center,phase:reachable ? "在线" : topologyLoading && !entry ? "查询中" : "离线"});
+    const address = target.Kind === "server" ? target.Listen.replace(/^(0\.0\.0\.0|\[::\]):/,"127.0.0.1:") : target.Server;
+    const saved = (state?.Roles || []).filter(r => r.ID === target.ID || r.Server === address);
+    const roles = [...new Set(saved.map(r => r.Kind === "client" ? "共享" : r.Kind === "mount" ? "挂载" : "服务端"))];
+    edges.push({from:"local",to:serverID,label:roles.join(" · "),online:reachable && saved.some(roleOnline)});
+    peers.forEach((peer,i) => {
+      const id = serverID + ":" + i;
+      nodes.push({id,name:peer.name,detail:peer.detail,glyph:peer.glyph,online:true,x:654,y:cursor + i*104});
+      edges.push({from:serverID,to:id,label:peer.type,online:true});
+    });
+    cursor += span + 48;
   }
-  if (topologyLoading && !topology) {
-    card.append(node("p", "正在查询服务端在线设备…", "topology-message"));
-    return card;
+  const height = Math.max(350,cursor + 10);
+  nodes.unshift({id:"local",name:"这台电脑",detail:state?.Device || "Peerfold",glyph:"home",online:!!state?.Roles.some(roleOnline),x:22,y:height/2-38,local:true});
+  canvas.style.width="910px";canvas.style.height=height+"px";
+  canvas.style.setProperty("zoom", String(Math.min(1, Math.max(.5, (window.innerWidth - 334) / 910))));
+  const svg = document.createElementNS("http://www.w3.org/2000/svg","svg");
+  svg.setAttribute("width","910");svg.setAttribute("height",String(height));svg.classList.add("graph-lines");svg.setAttribute("aria-hidden","true");
+  for (const edge of edges) {
+    const from=nodes.find(n=>n.id===edge.from)!,to=nodes.find(n=>n.id===edge.to)!;
+    const x1=from.x+232,y1=from.y+38,x2=to.x,y2=to.y+38,mid=(x1+x2)/2;
+    const path=document.createElementNS(svg.namespaceURI,"path");path.setAttribute("d",'M '+x1+' '+y1+' C '+mid+' '+y1+', '+mid+' '+y2+', '+x2+' '+y2);path.setAttribute("class",edge.online?"graph-edge online":"graph-edge");svg.append(path);
+    const text=document.createElementNS(svg.namespaceURI,"text");text.setAttribute("x",String(mid));text.setAttribute("y",String((y1+y2)/2-9));text.setAttribute("text-anchor","middle");text.textContent=edge.label;svg.append(text);
   }
-  const error = topologyError || topology?.Error;
-  if (error || !topology?.Reachable) {
-    card.append(
-      node(
-        "p",
-        error || "暂时无法读取在线设备，请点击刷新重试。",
-        "topology-message",
-      ),
-    );
-    return card;
+  canvas.append(svg);
+  for (const item of nodes) {
+    const el=node("div","","graph-device"+(item.local?" local-device":"")+(!item.online?" offline-device":""));
+    el.style.left=item.x+"px";el.style.top=item.y+"px";
+    const mark=node("div","","graph-device-icon");mark.append(icon(item.glyph));
+    const text=node("div","","grow");const name=node("strong",item.name);name.title=item.name;const detail=node("span",item.detail);detail.title=item.detail;text.append(name,detail);
+    el.append(mark,text,dot(item.online));if(item.phase)el.append(node("small",item.phase,"graph-phase"));canvas.append(el);
   }
-  const summary = node("div", "", "topology-summary");
-  summary.append(
-    node("span", "共享客户端 " + topology.Clients.length),
-    node("span", "挂载端 " + topology.Mounts.length + " / 1"),
-  );
-  card.append(summary);
-  const graph = node("div", "", "topology-graph");
-  graph.setAttribute("aria-label", "共享客户端经服务端连接挂载端");
-  const clients = node("div", "", "topology-group topology-clients");
-  clients.append(node("h3", "共享客户端"));
-  const clientNodes = node("div", "", "topology-nodes");
-  clients.append(clientNodes);
-  if (!topology.Clients.length)
-    clientNodes.append(node("div", "暂无共享客户端接入", "topology-empty"));
-  for (const client of topology.Clients) {
-    const extra =
-      connectedAt(client.Since) + (client.Aggregate ? " · 聚合客户端" : "");
-    clientNodes.append(
-      topologyNode(
-        client.Name || "未命名客户端",
-        remoteHost(client.RemoteAddr),
-        "folder",
-        true,
-        extra,
-      ),
-    );
-  }
-  const server = node("div", "", "topology-server");
-  server.append(
-    node("h3", "服务端"),
-    topologyNode(
-      topology.ServerName,
-      (topology.Local ? "本机 · " : "远端 · ") + topology.Address,
-      "network",
-      true,
-    ),
-  );
-  const mounts = node("div", "", "topology-group topology-mounts");
-  mounts.append(node("h3", "挂载端"));
-  const mountNodes = node("div", "", "topology-nodes");
-  mounts.append(mountNodes);
-  if (!topology.Mounts.length)
-    mountNodes.append(node("div", "挂载名额空闲", "topology-empty"));
-  for (const mount of topology.Mounts) {
-    const device = topologyNode(
-      mount.Name || "未命名挂载端",
-      remoteHost(mount.RemoteAddr),
-      "drive",
-      true,
-      connectedAt(mount.Since),
-    );
-    device.append(node("span", mount.MountPoint, "topology-path"));
-    mountNodes.append(device);
-  }
-  graph.append(clients, server, mounts);
-  card.append(graph);
-  const updated = new Date(topology.CheckedAt).toLocaleTimeString("zh-CN");
-  card.append(
-    node(
-      "p",
-      "最近更新 " +
-        updated +
-        " · 页面打开时每 15 秒刷新，断开的设备会从图中移除。",
-      "topology-footnote",
-    ),
-  );
+  viewport.append(canvas);card.append(viewport);
+  const legend=node("div","","graph-legend");legend.append(node("span","实线 · 已连接"),node("span","虚线 · 已配置，当前未连接"),node("span","设备身份按当前网络登记信息展示"));card.append(legend);
+  const errors=targets.filter(r=>topologies.get(r.ID)?.error || topologies.get(r.ID)?.topology?.Error);
+  if(errors.length){const details=node("details","","graph-diagnostics");details.append(node("summary",errors.length+" 个网络暂时无法查询 · 查看详情"));for(const r of errors)details.append(node("p",(r.Server||r.Listen)+"："+(topologies.get(r.ID)?.error||topologies.get(r.ID)?.topology?.Error)));card.append(details);}
   return card;
 }
 async function refreshTopology() {
-  const target = topologyTarget();
-  if (topologyLoading || busy || !target)
-    return;
+  const targets = topologyRoles();
+  if (topologyLoading || busy || !targets.length) return;
   topologyLoading = true;
-  topologyError = "";
   const currentRequest = ++topologyRequest;
-  if (
-    page === "network" &&
-    !modalResolve &&
-    !(document.activeElement instanceof HTMLInputElement)
-  )
-    render();
+  if (page === "network" && !modalResolve && !(document.activeElement instanceof HTMLInputElement)) render();
   try {
-    const reply = await request({ Action: "topology", ID: target.ID }, true);
-    if (currentRequest === topologyRequest) topology = reply.Topology;
-  } catch (err) {
-    if (currentRequest === topologyRequest) {
-      topology = null;
-      topologyError = err instanceof Error ? err.message : String(err);
+    // Independent networks may finish at different times; a failed server
+    // must not hide the topology of the others or refresh unrelated role state.
+    for (const target of targets) {
+      if (currentRequest !== topologyRequest) return;
+      try {
+        const reply = await invoke<Reply>("backend", {request:{Action:"topology",ID:target.ID}});
+        if (currentRequest === topologyRequest) topologies.set(target.ID, {role:target,topology:reply.Topology,error:reply.OK ? "" : reply.Error});
+      } catch (err) {
+        if (currentRequest === topologyRequest) topologies.set(target.ID, {role:target,topology:null,error:String(err)});
+      }
     }
   } finally {
     if (currentRequest === topologyRequest) topologyLoading = false;
-    if (
-      page === "network" &&
-      !busy &&
-      !modalResolve &&
-      !(document.activeElement instanceof HTMLInputElement)
-    )
-      render();
+    if (page === "network" && !busy && !modalResolve && !(document.activeElement instanceof HTMLInputElement)) render();
   }
 }
 async function maintenance(action: string) {
@@ -1699,6 +1608,7 @@ function render() {
   if (page === "setup" && setup) setupPage(main);
   else if (page === "mount" && editingMount) mountPointPage(main);
   else if (page === "server" && editingServer) serverListenPage(main);
+  else if (page === "mounts") mountsPage(main);
   else if (page === "shares") sharesPage(main);
   else if (page === "choose-share-network") chooseShareNetworkPage(main);
   else if (page === "excludes" && editingExcludes) excludesPage(main);
@@ -1754,7 +1664,7 @@ setInterval(() => {
     void refresh();
 }, 15000);
 setInterval(() => {
-  if (!document.hidden && !busy && !modalResolve && page !== "setup" && state?.Roles.some((r) => r.Indexing))
+  if (!document.hidden && !busy && !modalResolve && page !== "setup" && state?.Roles.some((r) => r.Indexing || r.Waiting || r.ConnectionPhase === "reconnecting"))
     void refresh();
 }, 2000);
 render();

@@ -216,6 +216,9 @@ func (m *FS) Read(path string, buf []byte, off int64, fh uint64) int {
 		// The kernel does issue these. An empty success, not an error.
 		return 0
 	}
+	if m.offline() {
+		return -EIO
+	}
 
 	// The handle is consulted under the lock, and everything needed is copied
 	// out there. The lock is released before any wire call: a read can take tens

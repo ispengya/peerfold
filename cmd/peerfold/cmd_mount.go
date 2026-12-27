@@ -158,6 +158,15 @@ func runMount(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	component := mountComponentForConfig(cfgPath)
+	opts.OnConnectionState = func(phase string, cause error) {
+		message := ""
+		if cause != nil {
+			message = cause.Error()
+		}
+		if err := service.WriteConnectionState(component, service.ConnectionState{PID: os.Getpid(), Phase: phase, Error: message}); err != nil {
+			logging.Errorf("mount: cannot save connection status: %v", err)
+		}
+	}
 	if f, err := logging.Open("peerfold-" + component + "/log.txt"); err == nil {
 		previous := log.Writer()
 		log.SetOutput(f)
@@ -289,7 +298,7 @@ func runMount(args []string, stdout, stderr io.Writer) int {
 	}
 
 	r := &mount.Runner{
-		OnReady:          func() { signalReady(stdout) },
+		OnReady:          func() { opts.OnConnectionState("connected", nil); signalReady(stdout) },
 		Mount:            mountPoint,
 		Caller:           caller,
 		Opts:             opts,

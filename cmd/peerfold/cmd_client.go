@@ -227,6 +227,7 @@ func cmdClientOnce(args []string, stdout, stderr io.Writer) int {
 	}
 	defer c.Close()
 	logging.Infof("client startup: server handshake completed")
+	_ = service.WriteConnectionState("client-"+clientName, service.ConnectionState{PID: os.Getpid(), Phase: "connected"})
 
 	// First login with the server's login code answers with this machine's own
 	// token. Persist it now, so later starts and reconnects do not need the
@@ -260,6 +261,7 @@ func cmdClientOnce(args []string, stdout, stderr io.Writer) int {
 			return 0
 		}
 		logging.Errorf("client startup: directory synchronization: %v", err)
+		_ = service.WriteConnectionState("client-"+clientName, service.ConnectionState{PID: os.Getpid(), Phase: "failed", Error: err.Error()})
 		if isBackground(stdout) {
 			_ = service.WriteIndexingState("client-"+clientName, service.IndexingState{PID: os.Getpid(), Phase: "failed", Error: err.Error()})
 		}
@@ -299,10 +301,8 @@ func cmdClientOnce(args []string, stdout, stderr io.Writer) int {
 	case <-stop:
 		// Stop producing changes before draining: a watcher event emitted while
 		// the connection is closing would be written to a socket nobody reads.
-		if watcher != nil {
-			_ = watcher.Close()
-		}
-		if err := c.Shutdown(client.DefaultShutdownGrace); err != nil {
+		logging.Infof("client shutdown: stop requested pid=%d", os.Getpid())
+		if err := c.ShutdownSync(watcher, client.DefaultShutdownGrace); err != nil {
 			fmt.Fprintf(stderr, "client: shutdown: %v\n", err)
 		}
 		fmt.Fprintln(stdout, "disconnected")
@@ -311,7 +311,7 @@ func cmdClientOnce(args []string, stdout, stderr io.Writer) int {
 		if isBackground(stdout) {
 			_ = watcher.Close()
 			_ = c.Close()
-			_ = setPaused(role{kind: "client", path: path, cfg: cfg}, true)
+			_ = service.WriteConnectionState("client-"+clientName, service.ConnectionState{PID: os.Getpid(), Phase: "failed", Error: "服务端连接已断开，共享已停止；请在服务端恢复后重新启动共享"})
 		}
 		if err := c.Err(); err != nil {
 			fmt.Fprintf(stderr, "client: the connection ended: %v\n", err)
@@ -337,9 +337,11 @@ func initializeClientSync(c *client.Client, stop <-chan struct{}, report func(cl
 	case ready := <-done:
 		return ready.watcher, ready.err
 	case <-stop:
+		logging.Infof("client shutdown: stop requested during indexing; canceling traversal and network")
 		cancel()
 		_ = c.Close()
 		ready := <-done
+		logging.Infof("client shutdown: indexing worker stopped")
 		if ready.watcher != nil {
 			_ = ready.watcher.Close()
 		}

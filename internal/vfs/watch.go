@@ -263,6 +263,20 @@ func (m *FS) applyEvent(b Batch) bool {
 		delete(m.pendingPaths, n.Path)
 		delete(m.pendingContent, n.Path)
 		delete(m.pendingUploaded, n.Path)
+		if n.Kind == node.KindFile {
+			for _, h := range m.files {
+				if h.path == n.Path && h.kind == node.KindFile && h.isClean() {
+					// Content invalidation alone is insufficient: an old length
+					// would truncate reads after growth or retain stale EOF after
+					// shrink. Dirty handles keep their private unsaved snapshot.
+					h.size, h.contentSize = n.Size, n.Size
+					discardSpool(h.spool)
+					h.spool = nil
+					h.writes = map[int64][]byte{}
+					h.loaded = n.Size == 0
+				}
+			}
+		}
 		if n.Nlink > 1 {
 			for _, h := range m.files {
 				if h.path == n.Path {

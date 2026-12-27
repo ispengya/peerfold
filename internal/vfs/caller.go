@@ -273,6 +273,9 @@ func New(caller Backend, opts Options) *FS {
 // arguments because the runner fills it from flags, the tests fill it from
 // constants, and both need every field to have a defined default.
 type Options struct {
+	// OnConnectionState reports reconnecting, connected and failed transitions.
+	// It runs outside filesystem locks and must return promptly.
+	OnConnectionState func(string, error)
 	// SpoolDir enables private local staging. Empty falls back to RecoveryDir/spool.
 	SpoolDir string
 	// WriteMemoryLimit is the per-handle spill threshold; WriteMemoryTotal is

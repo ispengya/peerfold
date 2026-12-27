@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"sync"
@@ -523,6 +524,13 @@ func (c *Client) Close() error {
 // A negative or zero grace means DefaultShutdownGrace. Shutdown is safe to call
 // more than once.
 func (c *Client) Shutdown(grace time.Duration) error {
+	return c.ShutdownSync(nil, grace)
+}
+
+// ShutdownSync cancels and joins directory monitoring as part of the same
+// shutdown budget. Closing the transport at the deadline also releases a
+// watcher publication or goodbye blocked behind another socket writer.
+func (c *Client) ShutdownSync(watcher io.Closer, grace time.Duration) error {
 	if grace <= 0 {
 		grace = DefaultShutdownGrace
 	}
@@ -546,15 +554,36 @@ func (c *Client) Shutdown(grace time.Duration) error {
 		c.idle = idle
 	}
 	c.mu.Unlock()
+	started := time.Now()
+	deadline := time.AfterFunc(grace+byeTimeout, func() {
+		logging.Infof("client shutdown: network deadline reached; closing connection")
+		_ = c.Close()
+	})
+	defer deadline.Stop()
+	if watcher != nil {
+		logging.Infof("client shutdown: stopping directory monitor")
+		if err := watcher.Close(); err != nil {
+			logging.Errorf("client shutdown: directory monitor close: %v", err)
+		}
+		logging.Infof("client shutdown: directory monitor stopped elapsed=%s", time.Since(started))
+	}
+	remaining := max(time.Duration(0), grace-time.Since(started))
+	drainTimer := time.NewTimer(remaining)
+	defer drainTimer.Stop()
+	logging.Infof("client shutdown: draining requests in_flight=%d", c.servingCount())
 
 	select {
 	case <-idle:
-	case <-time.After(grace):
+	case <-c.done:
+	case <-drainTimer.C:
 		logging.Infof("client: shutdown grace expired with %d request(s) in flight", c.servingCount())
 	}
 
+	logging.Infof("client shutdown: withdrawing shared tree")
 	c.sendBye(byeTimeout)
-	return c.Close()
+	err := c.Close()
+	logging.Infof("client shutdown: connection closed elapsed=%s error=%v", time.Since(started), err)
+	return err
 }
 
 // beginServe records that the read loop is starting one forwarded request.

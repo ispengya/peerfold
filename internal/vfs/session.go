@@ -28,6 +28,7 @@ func (m *FS) RunSession(ctx context.Context, reconnect ReconnectFunc) error {
 			continue
 		}
 		if reconnect == nil {
+			m.connectionState("failed", errors.New("服务端连接已断开"))
 			m.releaseMountPoint()
 			return errors.New("vfs: backend disconnected")
 		}
@@ -38,6 +39,7 @@ func (m *FS) RunSession(ctx context.Context, reconnect ReconnectFunc) error {
 }
 
 func (m *FS) reconnect(ctx context.Context, dial ReconnectFunc, giveUp time.Duration) error {
+	m.connectionState("reconnecting", nil)
 	schedule := m.schedule()
 	if giveUp <= 0 {
 		giveUp = schedule.GiveUp
@@ -62,6 +64,7 @@ func (m *FS) reconnect(ctx context.Context, dial ReconnectFunc, giveUp time.Dura
 				return ctx.Err()
 			}
 			m.gaveUp(last)
+			m.connectionState("failed", last)
 			return errors.Join(retryCtx.Err(), last)
 		}
 		c, err := dial(retryCtx)
@@ -76,6 +79,7 @@ func (m *FS) reconnect(ctx context.Context, dial ReconnectFunc, giveUp time.Dura
 		}
 		if err == nil {
 			m.adopt(c)
+			m.connectionState("connected", nil)
 			return nil
 		}
 		if closer, ok := c.(io.Closer); ok {
@@ -95,5 +99,11 @@ func (m *FS) reconnect(ctx context.Context, dial ReconnectFunc, giveUp time.Dura
 				wait *= 2
 			}
 		}
+	}
+}
+
+func (m *FS) connectionState(phase string, err error) {
+	if report := m.opts.OnConnectionState; report != nil {
+		report(phase, err)
 	}
 }
