@@ -10,7 +10,46 @@ import (
 	"os/exec"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/windows"
 )
+
+func TestShutdownEventRepeatedAndConcurrentContexts(t *testing.T) {
+	for round := 0; round < 3; round++ {
+		first, cancelFirst, err := ShutdownContext(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(cancelFirst)
+		second, cancelSecond, err := ShutdownContext(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(cancelSecond)
+		name, err := stopEventName(os.Getpid())
+		if err != nil {
+			t.Fatal(err)
+		}
+		event, err := windows.OpenEvent(windows.EVENT_MODIFY_STATE, false, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = windows.SetEvent(event)
+		windows.CloseHandle(event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ctx := range []context.Context{first, second} {
+			select {
+			case <-ctx.Done():
+			case <-time.After(3 * time.Second):
+				t.Fatal("stop event did not cancel all listeners")
+			}
+		}
+		cancelFirst()
+		cancelSecond()
+	}
+}
 
 func TestShutdownEventHelper(t *testing.T) {
 	if os.Getenv("PEERFOLD_TEST_SHUTDOWN_HELPER") != "1" {

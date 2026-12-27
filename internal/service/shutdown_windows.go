@@ -34,11 +34,15 @@ func ShutdownContext(parent context.Context) (context.Context, context.CancelFun
 		return nil, nil, err
 	}
 	handle, err := windows.CreateEvent(nil, 1, 0, name)
-	if err != nil {
+	// CreateEvent returns a usable handle together with ERROR_ALREADY_EXISTS
+	// when another context in this process is already listening.
+	if err != nil && err != windows.ERROR_ALREADY_EXISTS {
 		cancel()
 		return nil, nil, err
 	}
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		defer windows.CloseHandle(handle)
 		for ctx.Err() == nil {
 			status, err := windows.WaitForSingleObject(handle, 100)
@@ -48,7 +52,11 @@ func ShutdownContext(parent context.Context) (context.Context, context.CancelFun
 			}
 		}
 	}()
-	return ctx, cancel, nil
+	return ctx, func() {
+		cancel()
+		// Close the event before another role in this process starts listening.
+		<-done
+	}, nil
 }
 
 // RequestStop never kills. Older cores without the event must be stopped by

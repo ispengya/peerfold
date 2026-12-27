@@ -8,6 +8,23 @@ permissions:
   contents: read
 
 jobs:
+  validate:
+    name: Validate full Go suite
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: sudo apt-get update && sudo apt-get install -y libfuse3-dev
+      - name: Test, vet and build
+        env:
+          GOFLAGS: -tags=fuse3
+        run: |
+          go run ./tools/test -race -count=1 -timeout=180s ./...
+          go vet ./...
+          go build ./...
+
   linux-cli:
     name: Linux CLI (${{ matrix.target }})
     strategy:
@@ -104,10 +121,11 @@ jobs:
     secrets: inherit
     with:
       version: ${{ github.ref_type == 'tag' && github.ref_name || format('0.0.0-dev.{0}', github.run_number) }}
+      require-update-signing: ${{ github.ref_type == 'tag' }}
 
   publish-windows:
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: desktop-windows
+    needs: [desktop-windows, validate]
     permissions:
       contents: write
     uses: ./.github/workflows/publish-package.yml
@@ -116,7 +134,7 @@ jobs:
 
   publish-macos:
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: desktop-macos
+    needs: [desktop-macos, desktop-windows, validate]
     permissions:
       contents: write
     uses: ./.github/workflows/publish-package.yml
@@ -125,7 +143,7 @@ jobs:
 
   publish-linux:
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: linux-cli
+    needs: [linux-cli, desktop-windows, validate]
     permissions:
       contents: write
     uses: ./.github/workflows/publish-package.yml

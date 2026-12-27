@@ -98,6 +98,12 @@ func (f *FS) rootedPath(share, rel string, follow bool) (*os.Root, string, error
 	if err != nil || !filepath.IsLocal(name) || name == "." {
 		return nil, "", fmt.Errorf("client: invalid share-relative path %q", rel)
 	}
+	// Windows link resolution can expand an 8.3 share path (RUNNER~1) to its
+	// long form. Apply policy in the configured root's spelling as well, so
+	// an alias into an excluded directory cannot bypass relative rules.
+	if f.shares.Excluded(filepath.Join(configured, name)) {
+		return nil, "", tokenForOSError(os.ErrNotExist)
+	}
 	return root, name, nil
 }
 

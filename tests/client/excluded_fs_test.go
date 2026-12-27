@@ -70,8 +70,17 @@ func TestExcludedTargetCannotBeReadThroughSymlinkAlias(t *testing.T) {
 	}
 	f := client.NewFS(sh)
 	defer f.Close()
-	if _, _, err := f.ReadAt("S", "alias/data", 0, 10); err == nil {
-		t.Fatal("excluded target read through alias")
+	for name, check := range map[string]func() error{
+		"read":   func() error { _, _, err := f.ReadAt("S", "alias/data", 0, 10); return err },
+		"stat":   func() error { _, err := f.Stat("S", "alias/data"); return err },
+		"create": func() error { return f.Create("S", "alias/new") },
+		"remove": func() error { return f.Remove("S", "alias/data") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			if check() == nil {
+				t.Fatal("excluded target accessible through alias")
+			}
+		})
 	}
 }
 func TestOverlappingRootsRejectAmbiguousPerShareRules(t *testing.T) {

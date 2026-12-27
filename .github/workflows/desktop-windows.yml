@@ -13,6 +13,10 @@ on:
       version:
         required: true
         type: string
+      require-update-signing:
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -61,12 +65,16 @@ jobs:
         env:
           CGO_ENABLED: 0
         run: go run ./tools/test -count=1 -run '^Test(ClientStartupLogs|PrepareUpdate|DesktopIndexing|IndexingStop|DesktopTopology)' ./cmd/peerfold
+      - name: Test all Windows packages before bundling
+        env:
+          CGO_ENABLED: 0
+        run: go run ./tools/test -count=1 -timeout=180s ./...
       - name: Build and verify installer
         working-directory: desktop
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          PEERFOLD_REQUIRE_UPDATE_SIGNING: ${{ github.ref_type == 'tag' }}
+          PEERFOLD_REQUIRE_UPDATE_SIGNING: ${{ inputs.require-update-signing }}
         run: npm run desktop:release
       - name: Smoke test installed application
         shell: pwsh
