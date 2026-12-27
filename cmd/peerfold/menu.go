@@ -279,7 +279,7 @@ func (u console) stop(r role) error {
 	}
 	if alive {
 		stop := killProcess
-		if p, err := service.ReadIndexingState(r.id()); r.kind == "client" && err == nil && p.PID == pid && (p.Phase == "watching" || p.Phase == "scanning" || p.Phase == "reconciling") {
+		if p, err := service.ReadIndexingState(r.id()); r.kind == "client" && err == nil && p.PID == pid && (p.Phase == "counting" || p.Phase == "watching" || p.Phase == "scanning" || p.Phase == "reconciling") {
 			stop = func(pid int) error { return service.RequestStop(pid, 15*time.Second) }
 		}
 		if err := stop(pid); err != nil {

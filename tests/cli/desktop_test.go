@@ -214,6 +214,25 @@ func TestDesktopTopologyUsesServerSnapshotWithoutClaimingMount(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer mount.Close()
+	// Remote topology must use the selected saved connection, even when a
+	// different local server is configured. Reuse its viewer token without
+	// claiming another mount or rotating the mounted process's credential.
+	remotePath, _ := config.MountPath()
+	remoteCfg := config.Config{Server: s.Addr().String(), AuthName: "home-mac", TLSFingerprint: id.Fingerprint(), Token: mount.IssuedToken(), MountPoint: "/Users/test/Peerfold Drive"}
+	if err := config.Save(remotePath, remoteCfg); err != nil {
+		t.Fatal(err)
+	}
+	remote := callDesktopForTest(t, desktopRequest{Action: "topology", ID: "mount"})
+	if !remote.OK || remote.Topology == nil || !remote.Topology.Reachable || remote.Topology.Local || remote.Topology.Address != s.Addr().String() || len(remote.Topology.Mounts) != 1 {
+		t.Fatalf("remote topology: %+v", remote)
+	}
+	if len(s.Viewers()) != 1 {
+		t.Fatal("topology changed the active mount")
+	}
+	afterQuery, _ := config.Load(remotePath)
+	if afterQuery.Token != remoteCfg.Token {
+		t.Fatal("topology rotated the mounted credential")
+	}
 	reply := callDesktopForTest(t, desktopRequest{Action: "topology"})
 	if !reply.OK || reply.Topology == nil || !reply.Topology.Reachable {
 		t.Fatalf("%+v", reply)

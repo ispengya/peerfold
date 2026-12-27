@@ -248,7 +248,7 @@ func cmdClientOnce(args []string, stdout, stderr io.Writer) int {
 	stop := mergeStop(sig, ctx.Done())
 	report := indexingReporter(stdout, clientName)
 	if report != nil {
-		report(client.SyncProgress{Phase: "watching"})
+		report(client.SyncProgress{Phase: "counting"})
 	}
 	// The connection and credentials are ready. Indexing stays in this child
 	// while the launcher releases the desktop operation lock immediately.

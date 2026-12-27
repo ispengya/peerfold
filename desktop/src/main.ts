@@ -25,6 +25,7 @@ type Role = {
   Indexing: boolean;
   IndexPhase: string;
   IndexEntries: number;
+  IndexTotal: number;
   IndexError: string;
 };
 type Snapshot = {
@@ -57,6 +58,7 @@ type NetworkMount = {
   MountPoint: string;
 };
 type Topology = {
+  Local: boolean;
   Address: string;
   ServerName: string;
   Reachable: boolean;
@@ -116,6 +118,14 @@ let topology: Topology | null = null;
 let topologyLoading = false;
 let topologyError = "";
 let topologyRequest = 0;
+let topologyID = "";
+function topologyRoles() {
+  return state?.Roles.filter((r) => r.Kind === "server" || !!r.Server) || [];
+}
+function topologyTarget() {
+  const roles = topologyRoles();
+  return roles.find((r) => r.ID === topologyID) || roles.find((r) => r.Kind === "mount" && r.Running && !r.Waiting) || roles.find((r) => r.Kind === "client" && r.Running && !r.Waiting) || roles.find((r) => r.Running) || roles[0];
+}
 let setup: Setup | null = null;
 let editingRole: Role | null = null;
 let editingMount: { role: Role; point: string } | null = null;
@@ -290,7 +300,7 @@ function confirmAction(
 function changePage(next: string) {
   if (busy) return;
   page = next;
-  if (next === "network" && state?.Roles.some((r) => r.Kind === "server"))
+  if (next === "network" && topologyTarget())
     void refreshTopology();
   setup = null;
   editingRole = null;
@@ -444,14 +454,27 @@ function roleControl(r: Role) {
 function shareDetail(r: Role) {
   if (r.IndexError) return "建立索引失败：" + r.IndexError + "。可重试启动共享，详细原因见本机日志。";
   if (r.Indexing) {
+    if (r.IndexPhase === "counting") return "正在统计需要建立索引的条目，已发现 " + (r.IndexEntries || 0).toLocaleString() + " 个。排除目录不计入统计，可以继续使用程序或停止索引。";
     const phase = r.IndexPhase === "watching" ? "正在准备目录监听" : r.IndexPhase === "reconciling" ? "正在核对目录变化" : "正在扫描并发布目录";
-    return phase + "，已处理 " + (r.IndexEntries || 0).toLocaleString() + " 个条目。首次索引需要一些时间，可以继续使用程序或停止索引。";
+    const count = (r.IndexEntries || 0).toLocaleString() + (r.IndexPhase !== "reconciling" && r.IndexTotal ? " / " + r.IndexTotal.toLocaleString() : "");
+    return phase + "，已处理 " + count + " 个条目。目录变化时总数可能调整，核对完成后才会显示共享中。";
   }
   if (!Object.keys(r.Shares || {}).length) return "尚未添加共享文件夹";
   if (r.Waiting) return "正在等待服务端连接，文件夹暂未对外共享。";
   return r.Running
     ? "全部文件夹正在共享。暂停会停用整组共享；移除仅从列表中移除所选文件夹。"
     : "全部共享已暂停。下方是已保存的文件夹，恢复后会一起共享。";
+}
+function indexingProgress(r: Role) {
+  const progress = node("progress");
+  progress.setAttribute("aria-label", "共享索引进度");
+  progress.style.width = "100%";
+  progress.max = 100;
+  if (r.IndexTotal > 0 && (r.IndexPhase === "watching" || r.IndexPhase === "scanning")) {
+    const part = Math.min(1, r.IndexEntries / r.IndexTotal);
+    progress.value = Math.min(99, part * 100);
+  }
+  return progress;
 }
 
 function sidebar() {
@@ -556,7 +579,7 @@ function editExcludes(r: Role, name: string) {
   warning = "";
   render();
 }
-function excludeEditor(value: string, update: (value: string) => void) {
+function excludeEditor(value: string, update: (value: string) => void, root: () => string) {
   const section = node("div", "", "exclude-editor");
   const label = node("label", "排除规则 · 每行一个");
   const field = node("textarea");
@@ -576,6 +599,12 @@ function excludeEditor(value: string, update: (value: string) => void) {
   updateCount();
   label.append(field);
   const tools = actions(
+    button("选择排除文件夹…", () => {
+      if (!root().trim()) { warning = "请先选择共享文件夹，再选择要排除的子目录。"; render(); return; }
+      void invoke<string[]>("choose_excluded_folders", { root: root() }).then((selected) => {
+        if (selected.length) setValue([...new Set([...excludeLines(field.value), ...selected])].join("\n"));
+      }).catch((err) => { warning = String(err); render(); });
+    }),
     button("补充常见目录", () => setValue([...new Set([...excludeLines(field.value), ...commonExcludes])].join("\n"))),
     button("清空", () => setValue(""), "text-button"),
     count,
@@ -595,7 +624,7 @@ function excludesPage(main: HTMLElement) {
   card.classList.add("setup-panel");
   card.append(
     node("div", "排除的内容保留在本机，不扫描、不监听，也不显示在挂载目录中。", "info-box"),
-    excludeEditor(edit.paths, (v) => { edit.paths = v; }),
+    excludeEditor(edit.paths, (v) => { edit.paths = v; }, () => edit.role.Shares?.[edit.name] || ""),
     node("p", edit.role.Running ? "保存后会短暂重启这组共享，使新设置生效。" : "保存后保持当前暂停状态，下次启动共享时生效。", "small-copy"),
   );
   const end = actions(
@@ -749,6 +778,7 @@ function overview(main: HTMLElement) {
     );
     shares.append(label);
     if (!r.Running || r.Waiting || r.Indexing) shares.append(node("p", shareDetail(r), "small-copy"));
+    if (r.Indexing) shares.append(indexingProgress(r));
     for (const [name, path] of Object.entries(r.Shares || {}))
       shares.append(folderRow(r, name, path));
     const end = node("div", "", "panel-end");
@@ -780,6 +810,7 @@ function sharesPage(main: HTMLElement) {
   for (const r of clients) {
     const card = panel(r.Name, r.Server + " · " + status(r) + " · " + Object.keys(r.Shares || {}).length + " 个文件夹", "folder", actions(button("添加文件夹", () => addShareFor(r)), roleControl(r)));
     card.append(node("p", shareDetail(r), "body-copy"));
+    if (r.Indexing) card.append(indexingProgress(r));
     for (const [name, path] of Object.entries(r.Shares || {}))
       card.append(folderRow(r, name, path, true));
     main.append(card);
@@ -964,7 +995,8 @@ function networkPage(main: HTMLElement) {
       card.append(row);
     });
   }
-  if (server) main.append(card, topologyPanel());
+  if (server) main.append(card);
+  if (topologyTarget()) main.append(topologyPanel());
   for (const r of state?.Roles.filter((role) => role.Kind !== "server") || [])
     main.append(connectionCard(r));
 }
@@ -1037,6 +1069,23 @@ function topologyPanel(): HTMLElement {
     refreshButton,
   );
   card.classList.add("topology-panel");
+  const networks = topologyRoles();
+  const target = topologyTarget();
+  if (networks.length > 1) {
+    const label = node("label", "查询网络");
+    const select = node("select");
+    select.setAttribute("aria-label", "查询网络");
+    for (const r of networks) {
+      const option = node("option", r.Kind === "server" ? "本机服务端 · " + r.Listen : r.Server + " · " + r.Label);
+      option.value = r.ID; option.selected = r.ID === target?.ID; select.append(option);
+    }
+    select.disabled = busy;
+    select.onchange = () => {
+      topologyID = select.value; topology = null; topologyError = "";
+      topologyRequest++; topologyLoading = false; void refreshTopology();
+    };
+    label.append(select); card.append(label);
+  }
   if (topologyLoading && !topology) {
     card.append(node("p", "正在查询服务端在线设备…", "topology-message"));
     return card;
@@ -1084,7 +1133,7 @@ function topologyPanel(): HTMLElement {
     node("h3", "服务端"),
     topologyNode(
       topology.ServerName,
-      "本机 · " + topology.Address,
+      (topology.Local ? "本机 · " : "远端 · ") + topology.Address,
       "network",
       true,
     ),
@@ -1121,7 +1170,8 @@ function topologyPanel(): HTMLElement {
   return card;
 }
 async function refreshTopology() {
-  if (topologyLoading || busy || !state?.Roles.some((r) => r.Kind === "server"))
+  const target = topologyTarget();
+  if (topologyLoading || busy || !target)
     return;
   topologyLoading = true;
   topologyError = "";
@@ -1133,7 +1183,7 @@ async function refreshTopology() {
   )
     render();
   try {
-    const reply = await request({ Action: "topology" }, true);
+    const reply = await request({ Action: "topology", ID: target.ID }, true);
     if (currentRequest === topologyRequest) topology = reply.Topology;
   } catch (err) {
     if (currentRequest === topologyRequest) {
@@ -1521,7 +1571,7 @@ function setupPage(main: HTMLElement) {
     const summary = node("summary");
     const updateSummary = () => { summary.textContent = "排除内容 · " + excludeLines(s.excludes).length + " 个路径，可修改"; };
     updateSummary();
-    exclusions.append(summary, excludeEditor(s.excludes, (v) => { s.excludes = v; updateSummary(); }));
+    exclusions.append(summary, excludeEditor(s.excludes, (v) => { s.excludes = v; updateSummary(); }, () => s.folder));
     section.append(exclusions);
     card.append(section);
   }

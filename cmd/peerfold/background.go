@@ -149,7 +149,7 @@ func indexingReporter(out io.Writer, name string) func(client.SyncProgress) {
 			return
 		}
 		last, phase = time.Now(), p.Phase
-		if err := service.WriteIndexingState("client-"+name, service.IndexingState{PID: os.Getpid(), Phase: p.Phase, Entries: p.Entries}); err != nil {
+		if err := service.WriteIndexingState("client-"+name, service.IndexingState{PID: os.Getpid(), Phase: p.Phase, Entries: p.Entries, Total: p.Total}); err != nil {
 			logging.Errorf("client: cannot save indexing progress: %v", err)
 		}
 		if p.Phase == "ready" {

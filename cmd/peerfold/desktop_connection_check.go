@@ -45,6 +45,7 @@ func desktopCheckConnection(req desktopRequest) (desktopConnectionCheck, error) 
 	} else if err != nil {
 		return result, err
 	}
+	cfg.Server = address
 	dial, err := viewerDialConfig(cfg)
 	if err != nil {
 		return result, err
@@ -60,9 +61,9 @@ func desktopCheckConnection(req desktopRequest) (desktopConnectionCheck, error) 
 	defer stop()
 	if token := v.IssuedToken(); token != "" {
 		cfg.Token = token
-		if err := config.Save(path, cfg); err != nil {
-			return result, err
-		}
+	}
+	if err := config.Save(path, cfg); err != nil {
+		return result, err
 	}
 	mounts, err := v.ListMounts()
 	if err != nil {

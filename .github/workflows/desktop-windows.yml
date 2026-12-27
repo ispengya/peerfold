@@ -48,7 +48,7 @@ jobs:
       - name: Check directory watch registration
         env:
           CGO_ENABLED: 0
-        run: go run ./tools/test -count=1 -run '^Test(Watch|StartSync)' ./internal/client
+        run: go run ./tools/test -count=1 -run '^Test(Watch|StartSync|CountEntries)' ./internal/client
       - name: Check update discovery
         env:
           CGO_ENABLED: 0
@@ -56,7 +56,7 @@ jobs:
       - name: Check startup failure diagnostics
         env:
           CGO_ENABLED: 0
-        run: go run ./tools/test -count=1 -run '^Test(ClientStartupLogs|PrepareUpdate|DesktopIndexing|IndexingStop)' ./cmd/peerfold
+        run: go run ./tools/test -count=1 -run '^Test(ClientStartupLogs|PrepareUpdate|DesktopIndexing|IndexingStop|DesktopTopology)' ./cmd/peerfold
       - name: Build and verify installer
         working-directory: desktop
         env:

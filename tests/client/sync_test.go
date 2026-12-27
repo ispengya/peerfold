@@ -62,7 +62,7 @@ func TestStartSyncReportsPhasesAndStopsProgressAfterReady(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer w.Close()
-	if len(phases) != 4 || phases[0] != "watching" || phases[1] != "scanning" || phases[2] != "reconciling" || phases[3] != "ready" {
+	if len(phases) != 5 || phases[0] != "counting" || phases[1] != "watching" || phases[2] != "scanning" || phases[3] != "reconciling" || phases[4] != "ready" {
 		t.Fatalf("initialization phases: %v", phases)
 	}
 	if err := os.WriteFile(filepath.Join(root, "after.txt"), []byte("live"), 0600); err != nil {

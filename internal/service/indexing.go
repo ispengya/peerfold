@@ -13,6 +13,7 @@ type IndexingState struct {
 	PID     int
 	Phase   string
 	Entries int
+	Total   int
 	Error   string
 }
 

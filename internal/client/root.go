@@ -46,14 +46,20 @@ func (sh Shares) walkEntries(name, start string, directoriesOnly bool, visit fs.
 		if sh.context != nil && sh.context.Err() != nil {
 			return sh.context.Err()
 		}
-		if sh.progress != nil {
-			sh.progress()
-		}
 		if os.IsNotExist(walkErr) {
 			return nil
 		}
 		if walkErr != nil {
 			return visit(rel, entry, walkErr)
+		}
+		if rel != "." && sh.Excluded(filepath.Join(sh.roots[name], filepath.FromSlash(rel))) {
+			if entry.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if sh.progress != nil {
+			sh.progress()
 		}
 		if directoriesOnly && !entry.IsDir() {
 			return nil

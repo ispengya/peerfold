@@ -38,6 +38,7 @@ type desktopRole struct {
 	Indexing                                          bool
 	IndexPhase, IndexError                            string
 	IndexEntries                                      int
+	IndexTotal                                        int
 }
 type desktopSnapshot struct {
 	Version, Device, Home, DefaultShare, DefaultMount string
@@ -121,8 +122,9 @@ func desktopState() (desktopSnapshot, error) {
 			progress, err := service.ReadIndexingState(r.id())
 			pid, _, _ := readPID(r.id())
 			if err == nil && running && pid == progress.PID {
-				status.Indexing = progress.Phase == "watching" || progress.Phase == "scanning" || progress.Phase == "reconciling"
+				status.Indexing = progress.Phase == "counting" || progress.Phase == "watching" || progress.Phase == "scanning" || progress.Phase == "reconciling"
 				status.IndexPhase, status.IndexEntries = progress.Phase, progress.Entries
+				status.IndexTotal = progress.Total
 			} else if err == nil && !running && !r.cfg.Paused && progress.Phase == "failed" {
 				status.IndexError = progress.Error
 			}
@@ -152,7 +154,7 @@ func desktopOperation(req desktopRequest) (desktopReply, error) {
 		return reply, err
 	}
 	if req.Action == "topology" {
-		topology, err := desktopNetwork()
+		topology, err := desktopNetworkFor(req.ID)
 		reply.Topology = &topology
 		return reply, err
 	}

@@ -58,6 +58,7 @@ func (c *Client) StartSync() (io.Closer, error) {
 type SyncProgress struct {
 	Phase   string
 	Entries int
+	Total   int
 }
 
 // StartSyncContext can run after a desktop role has acknowledged its connection.
@@ -66,10 +67,19 @@ func (c *Client) StartSyncContext(ctx context.Context, report func(SyncProgress)
 	sh := c.shares
 	sh.context = ctx
 	progress := SyncProgress{}
+	total := 0
 	phase := func(name string) {
-		progress = SyncProgress{Phase: name}
+		progress = SyncProgress{Phase: name, Total: total}
 		if report != nil {
 			report(progress)
+		}
+	}
+	if report != nil {
+		phase("counting")
+		var err error
+		total, err = CountEntries(ctx, sh, func(n int) { progress.Entries = n; report(progress) })
+		if err != nil {
+			return nil, err
 		}
 	}
 	sh.progress = func() {
@@ -77,6 +87,10 @@ func (c *Client) StartSyncContext(ctx context.Context, report func(SyncProgress)
 			c.shares.progress()
 		}
 		progress.Entries++
+		if progress.Phase != "reconciling" && progress.Entries > progress.Total {
+			progress.Total = progress.Entries
+			total = progress.Total
+		}
 		if report != nil {
 			report(progress)
 		}
