@@ -100,6 +100,8 @@ var allTokens = []struct {
 	token string
 	errno int
 }{
+	{errtoken.Unsupported, -EOPNOTSUPP},
+	{errtoken.Conflict, -EIO},
 	{tokenNotFound, -ENOENT},
 	{tokenNotDir, -ENOTDIR},
 	{tokenIsDir, -EISDIR},

@@ -60,16 +60,14 @@ func (s *eventHub) broadcast(env proto.Envelope) {
 	for _, t := range targets {
 		if t.q != nil {
 			// The queue preserves the order updates were produced in. A full
-			// queue means this watcher has stopped reading; dropping the batch
-			// is visible to it as a sequence gap, which is exactly the signal
-			// it already knows how to handle.
+			// queue is replaced by an explicit reset so a final lost batch is
+			// observable even if no more filesystem changes occur.
 			if !t.q.enqueue(env) {
 				// Sample the report: a queue that stays full would otherwise
 				// write one line per update while the watcher is stuck.
 				if n := t.q.dropped.Add(1); n == 1 || n%256 == 0 {
 					logging.Errorf("server: a watcher's outbound queue is full; "+
-						"dropped %d update batch(es) so far (the mount will see a "+
-						"sequence gap)", n)
+						"dropped %d update batch(es) so far; requesting cache resynchronization", n)
 				}
 			}
 			continue
@@ -141,7 +139,9 @@ type watchQueue struct {
 	// dropped counts updates a full queue refused. It is sampled when logging:
 	// a watcher that has stopped reading would otherwise produce one error line
 	// per broadcast, which turns one peer's problem into a log flood.
-	dropped atomic.Int64
+	dropped       atomic.Int64
+	resync        atomic.Bool
+	requireResync bool
 }
 
 func newWatchQueue(c *proto.Conn) *watchQueue {
@@ -164,6 +164,13 @@ func (q *watchQueue) enqueue(env proto.Envelope) bool {
 	case q.ch <- env:
 		return true
 	default:
+		q.resync.Store(true)
+		// The sender may have removed the last queued item before observing the
+		// overflow flag. Always leave a wakeup, even when no later update arrives.
+		select {
+		case q.ch <- proto.Envelope{Kind: proto.KindEvent, Body: []byte("{\"resync\":true}")}:
+		default:
+		}
 		return false
 	}
 }
@@ -181,10 +188,28 @@ func (q *watchQueue) run(s *eventHub) {
 		case <-q.done:
 			return
 		case env := <-q.ch:
+			if q.resync.Swap(false) {
+				if q.requireResync && !q.conn.Supports(proto.CapResync) {
+					// Legacy viewers cannot interpret a reset. Disconnect explicitly
+					// instead of leaving them subscribed to an incomplete stream.
+					_ = q.conn.Close()
+					return
+				}
+				for remaining := len(q.ch); remaining > 0; remaining-- {
+					<-q.ch
+				}
+				env = proto.Envelope{Kind: proto.KindEvent, Body: []byte("{\"resync\":true}")}
+			}
 			sent := q.conn.SendWithin(env, s.broadcastTimeout) == nil
 
 			s.mu.Lock()
 			if sent {
+				if q.resync.Load() {
+					select {
+					case q.ch <- proto.Envelope{Kind: proto.KindEvent, Body: []byte("{\"resync\":true}")}:
+					default:
+					}
+				}
 				delete(s.watchFails, q.conn)
 				s.mu.Unlock()
 				continue
@@ -202,6 +227,9 @@ func (q *watchQueue) run(s *eventHub) {
 			s.mu.Unlock()
 			if retire {
 				q.stop()
+				if q.requireResync {
+					_ = q.conn.Close()
+				}
 				return
 			}
 		}
@@ -215,6 +243,7 @@ func (q *watchQueue) run(s *eventHub) {
 // broadcast never sees a watcher it cannot enqueue to.
 func (s *eventHub) watch(c *proto.Conn) (unwatch func()) {
 	q := newWatchQueue(c)
+	q.requireResync = true
 	s.mu.Lock()
 	s.watchers[c] = struct{}{}
 	s.watchQueues[c] = q

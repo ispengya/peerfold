@@ -330,6 +330,10 @@ func desktopOperation(req desktopRequest) (desktopReply, error) {
 			if err != nil {
 				return err
 			}
+			if _, err := client.NewSharesWithPatterns(shareArgs(shares), excludes, patterns); err != nil {
+				return err
+			}
+
 			if active {
 				if err := u.stop(*selected); err != nil {
 					return err

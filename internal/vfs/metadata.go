@@ -99,6 +99,9 @@ func statFor(n node.Node) Stat {
 	// entry for it). Files are 1. A zero here makes some tools conclude the
 	// filesystem is broken and skip the entry entirely.
 	nlink := uint32(1)
+	if n.Kind == node.KindFile && n.Nlink > 0 {
+		nlink = n.Nlink
+	}
 	if n.Kind == node.KindDir {
 		nlink = 2
 	}
@@ -264,6 +267,10 @@ func (m *FS) overlayLocalListing(dir string, children []node.Node) []node.Node {
 			continue
 		}
 		n := node.Node{Path: p, Kind: kind, Mode: 0o777, Mtime: time.Now().UnixNano()}
+		if event, ok := m.events[p]; ok && event.Kind != node.KindDeleted {
+			n = event
+		}
+		n.Size = m.pendingUploaded[p]
 		if body, ok := m.pendingContent[p]; ok {
 			n.Size = int64(len(body))
 		}

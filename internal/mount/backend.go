@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"github.com/ispengya/peerfold/internal/node"
+	"github.com/ispengya/peerfold/internal/proto"
 	"github.com/ispengya/peerfold/internal/viewer"
 )
 
@@ -84,6 +85,37 @@ func (c *viewerCaller) Put(path string, r io.Reader, durable bool) error {
 	return c.v.PutWithDurability(toIndexPath(path), r, durable)
 }
 
+func (c *viewerCaller) Revision(path string) (string, error) {
+	if c.pool != nil {
+		return c.pool.Revision(toIndexPath(path))
+	}
+	return c.v.Revision(toIndexPath(path))
+}
+func (c *viewerCaller) PutConditional(path string, r io.Reader, durable bool, expected string) error {
+	if c.pool != nil {
+		return c.pool.PutConditional(toIndexPath(path), r, durable, expected)
+	}
+	return c.v.PutConditional(toIndexPath(path), r, durable, expected)
+}
+func (c *viewerCaller) PutConditionalResult(path string, r io.Reader, durable bool, expected string) (proto.NodeJSON, error) {
+	if c.pool != nil {
+		return c.pool.PutConditionalResult(toIndexPath(path), r, durable, expected)
+	}
+	return c.v.PutConditionalResult(toIndexPath(path), r, durable, expected)
+}
+func (c *viewerCaller) Chtimes(path string, atime, mtime proto.FileTime) error {
+	if c.pool != nil {
+		return c.pool.Chtimes(toIndexPath(path), atime, mtime)
+	}
+	return c.v.Chtimes(toIndexPath(path), atime, mtime)
+}
+func (c *viewerCaller) ExtraTime(path, which string, value proto.FileTime) error {
+	if c.pool != nil {
+		return c.pool.ExtraTime(toIndexPath(path), which, value)
+	}
+	return c.v.ExtraTime(toIndexPath(path), which, value)
+}
+
 func (c *viewerCaller) Mkdir(path string) error {
 	if c.pool != nil {
 		return c.pool.Mkdir(toIndexPath(path))
@@ -105,6 +137,13 @@ func (c *viewerCaller) Rename(oldPath, newPath string) error {
 	return c.v.Rename(toIndexPath(oldPath), toIndexPath(newPath))
 }
 
+func (c *viewerCaller) RenameConditional(oldPath, newPath string, source, target *string) error {
+	if c.pool != nil {
+		return c.pool.RenameConditional(toIndexPath(oldPath), toIndexPath(newPath), source, target)
+	}
+	return c.v.RenameConditional(toIndexPath(oldPath), toIndexPath(newPath), source, target)
+}
+
 // Watch translates the viewer's event channel into the core's batch channel.
 //
 // viewer's Event and this package's Batch carry the same two things, and they are
@@ -124,7 +163,7 @@ func (c *viewerCaller) Watch() <-chan Batch {
 			defer close(c.batches)
 			for e := range events {
 				select {
-				case c.batches <- Batch{Seq: e.Seq, Nodes: e.Nodes}:
+				case c.batches <- Batch{Seq: e.Seq, Nodes: e.Nodes, Resync: e.Resync}:
 				case <-c.done:
 					return
 				}
@@ -139,4 +178,24 @@ func toIndexPath(p string) string {
 		return ""
 	}
 	return strings.TrimPrefix(p, "/")
+}
+
+func (c *viewerCaller) Link(oldPath, newPath string) error {
+	if c.pool != nil {
+		return c.pool.Link(toIndexPath(oldPath), toIndexPath(newPath))
+	}
+	return c.v.Link(toIndexPath(oldPath), toIndexPath(newPath))
+}
+
+func (c *viewerCaller) Symlink(target, path string) error {
+	if c.pool != nil {
+		return c.pool.Symlink(target, toIndexPath(path))
+	}
+	return c.v.Symlink(target, toIndexPath(path))
+}
+func (c *viewerCaller) Readlink(path string) (string, error) {
+	if c.pool != nil {
+		return c.pool.Readlink(toIndexPath(path))
+	}
+	return c.v.Readlink(toIndexPath(path))
 }

@@ -48,6 +48,7 @@ const (
 // Mtime is Unix nanoseconds. Size is the file's length in bytes and is 0 for
 // directories and for zero-byte files.
 type Node struct {
+	Nlink uint32
 	Path  string
 	Kind  Kind
 	Size  int64

@@ -38,6 +38,11 @@ const callTimeout = 30 * time.Second
 // rename it cannot perform.
 var ErrCrossClient = errtoken.ErrCrossClient
 
+type remoteError struct{ message string }
+
+func (e *remoteError) Error() string     { return "viewer: " + e.message }
+func businessError(message string) error { return &remoteError{message: message} }
+
 // Viewer is one remote connection to a server.
 //
 // One request is in flight at a time. The protocol has a single connection with
@@ -55,11 +60,13 @@ var ErrCrossClient = errtoken.ErrCrossClient
 // Zero means the update arrived unnumbered, which is what a sender that does not
 // number its events produces. It is not a hole.
 type Event struct {
-	Seq   uint64
-	Nodes []node.Node
+	Resync bool
+	Seq    uint64
+	Nodes  []node.Node
 }
 
 type Viewer struct {
+	eventOverflow bool
 	// server is the address this viewer dialled, kept so a pool can open
 	// further read-only connections to the same server.
 	server string
@@ -119,15 +126,8 @@ type Viewer struct {
 // fails to *deliver* an update; what fails is every call made while the tree is
 // quiet, which is most of them. `idleRead` was that mistake.
 //
-// Known limitation, deliberately not papered over: the window bounds the whole
-// frame read, not just the wait for its first byte. A pushed update large enough
-// not to finish arriving within it — a control frame may be up to MaxPayload,
-// 1 MiB — can leave the read stopped part-way through a frame, and the frame is
-// then resumed by whoever reads the connection next rather than by this reader.
-// The bound is not needed once bytes have started arriving; making it stop at
-// the first byte would close this, and that is a proto-level change (ReadFrame
-// would have to report how far it got, which it does not). It is left open here
-// rather than half-fixed, and it is recorded as a limitation.
+// Conn retains partial frame bytes when this window expires, so the next
+// reader resumes the same frame rather than losing protocol boundaries.
 const readWindow = 20 * time.Millisecond
 
 // Mount is one mount attached to a server, as the server describes it.
@@ -261,11 +261,12 @@ func (v *Viewer) NewReadViewer() (*Viewer, error) {
 // handshake sends the hello and requires a hello_ok back.
 func (v *Viewer) handshake(timeout time.Duration, name, mountPoint string, watch bool) error {
 	hb := proto.HelloBody{
-		Role:       proto.RoleViewer,
-		Name:       name,
-		MountPoint: mountPoint,
-		Compress:   true,
-		Token:      v.dialConfig.Token,
+		Capabilities: proto.Capabilities(),
+		Role:         proto.RoleViewer,
+		Name:         name,
+		MountPoint:   mountPoint,
+		Compress:     true,
+		Token:        v.dialConfig.Token,
 	}
 	if !watch {
 		hb.Watch = new(bool) // false: see HelloBody.Watching
@@ -302,6 +303,7 @@ func (v *Viewer) handshake(timeout time.Duration, name, mountPoint string, watch
 		if err := json.Unmarshal(env.Body, &ok); err != nil {
 			return fmt.Errorf("viewer: decode hello reply: %w", err)
 		}
+		v.pc.SetCapabilities(ok.Capabilities)
 		if ok.Compress {
 			v.pc.SetCompression(true)
 		}
@@ -309,6 +311,9 @@ func (v *Viewer) handshake(timeout time.Duration, name, mountPoint string, watch
 			v.issuedToken = ok.IssuedToken
 			v.dialConfig.Token = ok.IssuedToken
 		}
+	}
+	if mountPoint != "" && !v.pc.Supports(proto.CapResync) {
+		return fmt.Errorf("viewer: mount requires resync-v1 support; upgrade the server before mounting")
 	}
 	return nil
 }
@@ -402,11 +407,11 @@ func (v *Viewer) listBody(kind, kindOK, what string) ([]byte, error) {
 		if err != nil {
 			return fmt.Errorf("viewer: read %s reply: %w", what, err)
 		}
-		if env.Err != "" {
-			return fmt.Errorf("viewer: %s", env.Err)
-		}
 		if env.ID != id {
-			return fmt.Errorf("viewer: %s reply ID = %d, want %d: replies are out of step", what, env.ID, id)
+			return fmt.Errorf("viewer: reply ID = %d, want %d", env.ID, id)
+		}
+		if env.Err != "" {
+			return businessError(env.Err)
 		}
 		if env.Kind != kindOK {
 			return fmt.Errorf("viewer: %s reply kind = %q, want %q", what, env.Kind, kindOK)
@@ -451,11 +456,11 @@ func (v *Viewer) list(path string) ([]node.Node, error) {
 	if err != nil {
 		return nil, fmt.Errorf("viewer: read list reply for %q: %w", path, err)
 	}
-	if env.Err != "" {
-		return nil, fmt.Errorf("viewer: %s", env.Err)
-	}
 	if env.ID != id {
-		return nil, fmt.Errorf("viewer: list reply ID = %d, want %d: replies are out of step", env.ID, id)
+		return nil, fmt.Errorf("viewer: reply ID = %d, want %d", env.ID, id)
+	}
+	if env.Err != "" {
+		return nil, businessError(env.Err)
 	}
 	if env.Kind != proto.KindListOK {
 		return nil, fmt.Errorf("viewer: list reply kind = %q, want %q", env.Kind, proto.KindListOK)
@@ -474,6 +479,7 @@ func (v *Viewer) list(path string) ([]node.Node, error) {
 	out := make([]node.Node, 0, len(b.Nodes))
 	for _, n := range b.Nodes {
 		out = append(out, node.Node{
+			Nlink: n.Nlink,
 			Path:  n.Path,
 			Kind:  node.Kind(n.Kind),
 			Size:  n.Size,
@@ -506,6 +512,14 @@ func (v *Viewer) Read(path string, off int64, n int) ([]byte, error) {
 
 // read is Read with the connection already in hand.
 func (v *Viewer) read(path string, off int64, n int) ([]byte, error) {
+	return v.readRequest(path, off, n, false, nil)
+}
+
+func (v *Viewer) readRequest(path string, off int64, n int, versionOnly bool, revision *string) ([]byte, error) {
+	return v.readRequestKind(path, off, n, versionOnly, false, revision)
+}
+
+func (v *Viewer) readRequestKind(path string, off int64, n int, versionOnly, linkTarget bool, revision *string) ([]byte, error) {
 	if off < 0 {
 		return nil, fmt.Errorf("viewer: read %q: offset %d is negative", path, off)
 	}
@@ -514,7 +528,7 @@ func (v *Viewer) read(path string, off int64, n int) ([]byte, error) {
 		return nil, fmt.Errorf("viewer: read %q: a read needs a client and a path inside it", path)
 	}
 
-	body, err := json.Marshal(proto.ReadBody{Client: client, Path: rest, Off: off, N: n})
+	body, err := json.Marshal(proto.ReadBody{Client: client, Path: rest, Off: off, N: n, VersionOnly: versionOnly, LinkTarget: linkTarget})
 	if err != nil {
 		return nil, fmt.Errorf("viewer: encode read: %w", err)
 	}
@@ -526,6 +540,9 @@ func (v *Viewer) read(path string, off int64, n int) ([]byte, error) {
 	head, err := v.recv(callTimeout)
 	if err != nil {
 		return nil, fmt.Errorf("viewer: read reply for %q: %w", path, err)
+	}
+	if head.ID != id || head.Kind != proto.KindReadOK {
+		return nil, fmt.Errorf("viewer: invalid read reply correlation")
 	}
 	if head.Err != "" {
 		// The head frame is where "no such file" arrives. The content stream and
@@ -543,16 +560,14 @@ func (v *Viewer) read(path string, off int64, n int) ([]byte, error) {
 			return nil, fmt.Errorf("viewer: read reply for %q: %s (and its stream: %v)", path, head.Err, err)
 		}
 		v.conn.SetReadDeadline(time.Time{})
-		if _, err := v.recv(callTimeout); err != nil {
+		tail, err := v.recv(callTimeout)
+		if err != nil {
 			return nil, fmt.Errorf("viewer: read reply for %q: %s (and its closing frame: %v)", path, head.Err, err)
 		}
-		return nil, fmt.Errorf("viewer: %s", head.Err)
-	}
-	if head.ID != id {
-		return nil, fmt.Errorf("viewer: read reply ID = %d, want %d: replies are out of step", head.ID, id)
-	}
-	if head.Kind != proto.KindReadOK {
-		return nil, fmt.Errorf("viewer: read reply kind = %q, want %q", head.Kind, proto.KindReadOK)
+		if tail.ID != id || tail.Kind != proto.KindReadOK {
+			return nil, fmt.Errorf("viewer: invalid read closing frame")
+		}
+		return nil, businessError(head.Err)
 	}
 
 	// The content is a data stream, so it can exceed one frame. A zero-byte
@@ -568,8 +583,14 @@ func (v *Viewer) read(path string, off int64, n int) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("viewer: read reply for %q ended without its closing frame: %w", path, err)
 	}
+	if tail.ID != id || tail.Kind != proto.KindReadOK {
+		return nil, fmt.Errorf("viewer: invalid read closing frame")
+	}
 	if tail.Err != "" {
-		return nil, fmt.Errorf("viewer: %s", tail.Err)
+		return nil, businessError(tail.Err)
+	}
+	if revision != nil {
+		*revision = head.Revision
 	}
 	return data, nil
 }
@@ -647,11 +668,18 @@ func (v *Viewer) put(path string, r io.Reader, mode, durability string) error {
 // putBody sends a whole-file write-back in the given mode, with the connection
 // in hand.
 func (v *Viewer) putBody(path string, r io.Reader, mode, durability string) error {
+	return v.putBodyExpected(path, r, mode, durability, nil)
+}
+
+func (v *Viewer) putBodyExpected(path string, r io.Reader, mode, durability string, expected *string) error {
+	return v.putBodyResult(path, r, mode, durability, expected, nil)
+}
+func (v *Viewer) putBodyResult(path string, r io.Reader, mode, durability string, expected *string, result *proto.NodeJSON) error {
 	client, rest, err := splitWritePath("write", path)
 	if err != nil {
 		return err
 	}
-	body, err := json.Marshal(proto.WriteBody{Client: client, Path: rest, Mode: mode, Durability: durability})
+	body, err := json.Marshal(proto.WriteBody{Client: client, Path: rest, Mode: mode, Durability: durability, ExpectedRevision: expected})
 	if err != nil {
 		return fmt.Errorf("viewer: encode write: %w", err)
 	}
@@ -680,7 +708,7 @@ func (v *Viewer) putBody(path string, r io.Reader, mode, durability string) erro
 		_ = v.awaitWrite(id, "write to "+path)
 		return err
 	}
-	return v.awaitWrite(id, "write to "+path)
+	return v.awaitWriteResult(id, "write to "+path, result)
 }
 
 // Mkdir creates a directory on the owning client.
@@ -722,6 +750,10 @@ func (v *Viewer) Remove(path string) error {
 // not what was asked for. Both the viewer and the owner apply that rule, and the
 // viewer's is the one that can: see the comment inside.
 func (v *Viewer) Rename(oldPath, newPath string) error {
+	return v.renameExpected(oldPath, newPath, nil, nil)
+}
+
+func (v *Viewer) renameExpected(oldPath, newPath string, source, target *string) error {
 	oldClient, oldRest, err := splitWritePath("rename", oldPath)
 	if err != nil {
 		return err
@@ -744,7 +776,7 @@ func (v *Viewer) Rename(oldPath, newPath string) error {
 			oldPath, newPath, oldClient, newClient)
 	}
 	return v.stream(func() error {
-		body, err := json.Marshal(proto.RenameBody{Client: oldClient, OldPath: oldRest, NewPath: newRest})
+		body, err := json.Marshal(proto.RenameBody{Client: oldClient, OldPath: oldRest, NewPath: newRest, ExpectedSource: source, ExpectedTarget: target})
 		if err != nil {
 			return fmt.Errorf("viewer: encode rename: %w", err)
 		}
@@ -786,6 +818,9 @@ func (v *Viewer) writeRequest(kind string, body []byte, what string) error {
 // error the server had already sent would be lost in favour of "the connection
 // closed", which says less.
 func (v *Viewer) awaitWrite(id uint64, what string) error {
+	return v.awaitWriteResult(id, what, nil)
+}
+func (v *Viewer) awaitWriteResult(id uint64, what string, result *proto.NodeJSON) error {
 	head, err := v.recv(callTimeout)
 	if err != nil {
 		return fmt.Errorf("viewer: %s: %w", what, err)
@@ -810,13 +845,21 @@ func (v *Viewer) awaitWrite(id uint64, what string) error {
 	if err != nil {
 		return fmt.Errorf("viewer: %s ended without its closing frame: %w", what, err)
 	}
+	if tail.ID != id || tail.Kind != proto.KindWriteOK {
+		return fmt.Errorf("viewer: invalid write closing frame")
+	}
 	if head.Err != "" {
 		// The head carries the outcome, and it is reported after the answer has
 		// been consumed in full.
-		return fmt.Errorf("viewer: %s: %s", what, head.Err)
+		return businessError(what + ": " + head.Err)
 	}
 	if tail.Err != "" {
-		return fmt.Errorf("viewer: %s: %s", what, tail.Err)
+		return businessError(what + ": " + tail.Err)
+	}
+	if result != nil && len(head.Body) > 0 {
+		if err := json.Unmarshal(head.Body, result); err != nil {
+			return err
+		}
 	}
 	return nil
 }

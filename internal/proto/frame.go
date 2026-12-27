@@ -80,3 +80,38 @@ func ReadFrame(r io.Reader) (FrameKind, []byte, error) {
 	}
 	return FrameKind(header[0]), payload, nil
 }
+
+// frameReader retains partial frames across temporary read deadlines.
+type frameReader struct {
+	header   [frameHeaderLen]byte
+	headerN  int
+	payload  []byte
+	payloadN int
+}
+
+func (f *frameReader) read(r io.Reader) (FrameKind, []byte, error) {
+	if f.headerN < frameHeaderLen {
+		n, err := io.ReadFull(r, f.header[f.headerN:])
+		f.headerN += n
+		if err != nil {
+			return 0, nil, err
+		}
+	}
+	if f.payload == nil {
+		size := binary.BigEndian.Uint32(f.header[1:])
+		if size > MaxPayload {
+			return 0, nil, fmt.Errorf("proto: frame payload %d bytes too large (max %d)", size, MaxPayload)
+		}
+		f.payload = make([]byte, size)
+	}
+	if f.payloadN < len(f.payload) {
+		n, err := io.ReadFull(r, f.payload[f.payloadN:])
+		f.payloadN += n
+		if err != nil {
+			return 0, nil, err
+		}
+	}
+	kind, payload := FrameKind(f.header[0]), f.payload
+	*f = frameReader{}
+	return kind, payload, nil
+}

@@ -1,25 +1,38 @@
 package vfs
 
 import (
-	"bytes"
+	"io"
 	"log"
+	"os"
+	"sync"
 	"time"
 
 	"github.com/ispengya/peerfold/internal/node"
+	"github.com/ispengya/peerfold/internal/proto"
 )
 
 // openFile is one open handle: the writes it has accumulated but not yet
 // flushed, plus the size and kind it was opened with.
 //
-// Writes accumulate in memory because the wire has no partial write — a Put
-// carries a whole file. So a handle can be dirty for its entire life and the
-// flush happens at release, fsync, or before any operation that would move or
-// delete the path underneath it.
+// Writes accumulate in memory or a local staging file. The wire still carries
+// whole files; publication snapshots remain immutable while new writes arrive.
 type openFile struct {
-	path string
-	fh   uint64
-	kind node.Kind
-	size int64
+	linked     bool
+	spool      *os.File
+	spoolDir   string
+	storageErr error
+	// commitMu orders snapshots and publication for this handle.
+	commitMu         sync.Mutex
+	needsSync        bool
+	conflict         bool
+	revision         string
+	revisionKnown    bool
+	recoveredVersion uint64
+	recovered        bool
+	path             string
+	fh               uint64
+	kind             node.Kind
+	size             int64
 	// readOnly records the mode the handle was opened with. cgofuse passes it at
 	// open time and the kernel enforces it there too, but the mount is where the
 	// mode is known, and a write to a read-only handle is refused with EBADF
@@ -128,15 +141,20 @@ func (o *openFile) markFlushed(v uint64) bool {
 // exported and every caller is in this package, so a compile error is the only
 // enforcement available, and the name is what a reader has to go on.
 func (m *FS) newHandleLocked(path string, kind node.Kind) uint64 {
+	limit := m.opts.WriteLimit
+	if m.spoolDirectory() != "" && m.opts.SpoolFileLimit > 0 {
+		limit = m.opts.SpoolFileLimit
+	}
 	m.nextFh++
 	fh := m.nextFh
 	m.files[fh] = &openFile{
 		path:       path,
 		fh:         fh,
 		kind:       kind,
-		writeLimit: m.opts.WriteLimit,
+		writeLimit: limit,
 		writes:     map[int64][]byte{},
 		lastChunk:  -1,
+		spoolDir:   m.spoolDirectory(),
 	}
 	// Binding the handle to its path is what lets the cache survive close: the
 	// chunks belong to the file, not to this open.
@@ -158,6 +176,9 @@ func (m *FS) handle(fh uint64) (*openFile, bool) {
 // through its Locked form: taking the cache's mutex while holding this one is
 // the documented order, and the Locked form avoids re-entering it.
 func (m *FS) closeHandle(fh uint64) {
+	if h := m.files[fh]; h != nil {
+		discardSpool(h.spool)
+	}
 	delete(m.files, fh)
 	// The handle goes; its file's cached chunks stay. A later open of the same
 	// path reuses them, and invalidation is driven by events and local writes
@@ -206,11 +227,39 @@ func (m *FS) flushDurable(fh uint64) int {
 // Flush for a handle the kernel has already released, and refusing would turn a
 // harmless race into an input/output error on a save.
 func (m *FS) flushWithDurability(fh uint64, durable bool) int {
+	m.namespaceMu.RLock()
+	defer m.namespaceMu.RUnlock()
+	m.mu.Lock()
+	initial := m.files[fh]
+	m.mu.Unlock()
+	if initial == nil {
+		return 0
+	}
+	m.mu.Lock()
+	pathForLock := initial.path
+	m.mu.Unlock()
+	var hash uint64
+	for i := 0; i < len(pathForLock); i++ {
+		hash = hash*131 + uint64(pathForLock[i])
+	}
+	publication := &m.publishMu[hash%uint64(len(m.publishMu))]
+	publication.Lock()
+	defer publication.Unlock()
+	initial.commitMu.Lock()
+	defer initial.commitMu.Unlock()
 	m.mu.Lock()
 	h, ok := m.files[fh]
 	if !ok {
 		m.mu.Unlock()
 		return 0
+	}
+	if h.conflict {
+		m.mu.Unlock()
+		return -EIO
+	}
+	if h.storageErr != nil {
+		m.mu.Unlock()
+		return -EIO
 	}
 	if h.isClean() {
 		// A clean handle normally has nothing to send. The exception is a file
@@ -222,7 +271,7 @@ func (m *FS) flushWithDurability(fh uint64, durable bool) int {
 		//
 		// Another dirty handle on the same path means its own flush will carry
 		// the content; sending an empty body first would be a step backwards.
-		if !m.pendingCreateNeedsUploadLocked(h) {
+		if !m.pendingCreateNeedsUploadLocked(h) && !(durable && h.needsSync) {
 			m.mu.Unlock()
 			return 0
 		}
@@ -236,18 +285,63 @@ func (m *FS) flushWithDurability(fh uint64, durable bool) int {
 		m.mu.Unlock()
 		return -EIO
 	}
-	path, body, version := h.path, h.content(), h.version
+	if !h.revisionKnown {
+		m.mu.Unlock()
+		if err := m.ensureRevision(h); err != nil {
+			return errnoFor(err)
+		}
+		m.mu.Lock()
+		if m.files[fh] != h {
+			m.mu.Unlock()
+			return -EIO
+		}
+	}
+	if durable && h.isClean() && h.needsSync && !h.loaded {
+		m.mu.Unlock()
+		if err := m.ensureLoaded(h); err != nil {
+			return errnoFor(err)
+		}
+		m.mu.Lock()
+		if m.files[fh] != h {
+			m.mu.Unlock()
+			return -EIO
+		}
+	}
+	snapshot, err := m.snapshotLocked(h)
+	if err != nil {
+		m.mu.Unlock()
+		return -EIO
+	}
+	defer snapshot.close()
+	path, version := h.path, h.version
+	expected, known := h.revision, h.revisionKnown
 	c := m.caller
 	m.mu.Unlock()
 
 	started := time.Now()
-	err := c.Put(path, bytes.NewReader(body), durable)
+	var committed proto.NodeJSON
+	if versioned, ok := c.(interface {
+		PutConditionalResult(string, io.Reader, bool, string) (proto.NodeJSON, error)
+	}); ok {
+		if !known {
+			return -EIO
+		}
+		committed, err = versioned.PutConditionalResult(path, snapshot.reader, durable, expected)
+	} else if versioned, ok := c.(VersionedBackend); ok {
+		if !known {
+			return -EIO
+		}
+		err = versioned.PutConditional(path, snapshot.reader, durable, expected)
+	} else {
+		err = c.Put(path, snapshot.reader, durable)
+	}
 	took := time.Since(started)
 	if err != nil {
-		log.Printf("mount: flush %s bytes=%d took=%s failed: %v", path, len(body), took, err)
+		log.Printf("mount: flush %s bytes=%d took=%s failed: %v", path, snapshot.size, took, err)
 		return errnoFor(err)
 	}
-	log.Printf("mount: flush %s bytes=%d took=%s", path, len(body), took)
+	revision := snapshot.revision
+	log.Printf("mount: flush %s bytes=%d took=%s", path, snapshot.size, took)
 	// The name now holds these bytes. Any chunk cached for it describes the
 	// file as it was, including chunks another handle fetched before this
 	// flush, so the whole path is invalidated rather than just this handle.
@@ -255,25 +349,60 @@ func (m *FS) flushWithDurability(fh uint64, durable bool) int {
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if committed.Mtime != 0 {
+		n := node.Node{Path: path, Kind: node.KindFile, Size: committed.Size, Mode: committed.Mode, Mtime: committed.Mtime, Nlink: committed.Nlink}
+		if m.localCommits == nil {
+			m.localCommits = map[string]node.Node{}
+		}
+		m.localCommits[path] = n
+		m.events[path] = n
+	}
 	// The handle is looked up again rather than reused: it can have been released
 	// and reallocated while the upload was in flight, and marking a different
 	// handle clean would be worse than doing nothing.
 	if h2, ok := m.files[fh]; ok {
+		h2.revision, h2.revisionKnown = revision, true
 		h2.markFlushed(version)
+		h2.needsSync = !durable
+		for otherFH, other := range m.files {
+			if otherFH == fh || other.path != path {
+				continue
+			}
+			if !other.isClean() {
+				other.conflict = true
+			} else {
+				discardSpool(other.spool)
+				other.spool = nil
+				other.writes = map[int64][]byte{}
+				other.loaded = (snapshot.body != nil && other.spoolDir == "") || snapshot.size == 0
+				other.revision, other.revisionKnown = revision, true
+				other.needsSync = !durable
+				if snapshot.body != nil && other.spoolDir == "" {
+					other.writes[0] = snapshot.body
+				}
+				other.size = snapshot.size
+				other.contentSize = other.size
+			}
+		}
 	}
 	// A pending path's owner body is the last whole-file upload. Keeping it lets
 	// the kernel revalidate the new name immediately after Windows has accepted
 	// the write, without waiting for the client's watcher round trip; the entry
 	// is dropped when the watcher finally reports the path.
 	if _, pending := m.pendingPaths[path]; pending {
-		m.pendingContent[path] = append([]byte(nil), body...)
+		if snapshot.body != nil && h.spoolDir == "" {
+			m.pendingContent[path] = snapshot.body
+		} else {
+			delete(m.pendingContent, path)
+			m.pendingUploaded[path] = snapshot.size
+		}
 	}
 	// The file's size and mtime are new, and its parent listing carries them.
 	// Patch that one entry rather than dropping the directory: a save must not
 	// cost the next Readdir a whole-directory refetch. A name the listing does
 	// not know yet is left to the pending overlay, which carries the size the
 	// upload just gave it.
-	m.directories.updateListingChild(path, int64(len(body)), time.Now().UnixNano())
+	m.directories.updateListingChild(path, snapshot.size, time.Now().UnixNano())
 	return 0
 }
 
@@ -292,6 +421,9 @@ func (m *FS) pendingCreateNeedsUploadLocked(h *openFile) bool {
 		return false
 	}
 	if _, uploaded := m.pendingContent[h.path]; uploaded {
+		return false
+	}
+	if _, uploaded := m.pendingUploaded[h.path]; uploaded {
 		return false
 	}
 	for _, other := range m.files {
@@ -371,6 +503,9 @@ func (m *FS) flushAllHandles() {
 
 	for _, fh := range fhs {
 		if code := m.flush(fh); code != 0 {
+			if err := m.preserveFailedClose(fh); err != nil {
+				log.Printf("mount: unsaved recovery for handle %d failed: %v", fh, err)
+			}
 			log.Printf("mount: flushing handle %d on unmount failed (%d); the "+
 				"owner did not accept the last write", fh, code)
 		}
@@ -384,6 +519,9 @@ func (m *FS) flushAllHandles() {
 // limit would mean a file that saves without error and is quietly missing its
 // end. Reporting ENOSPC instead makes the writer see the failure.
 func (o *openFile) write(off int64, data []byte) int {
+	if o.storageErr != nil {
+		return -EIO
+	}
 	if off < 0 {
 		return -EINVAL
 	}
@@ -392,7 +530,15 @@ func (o *openFile) write(off int64, data []byte) int {
 	if code := o.reserveFor(off, len(data)); code != 0 {
 		return code
 	}
-	o.splice(off, data)
+	if o.spool != nil {
+		if _, err := o.spool.WriteAt(data, off); err != nil {
+			o.storageErr = err
+			o.markDirty()
+			return -ENOSPC
+		}
+	} else {
+		o.splice(off, data)
+	}
 	if end := off + int64(len(data)); end > o.size {
 		o.size = end
 	}
@@ -408,7 +554,7 @@ func (o *openFile) write(off int64, data []byte) int {
 // refuse an ordinary overwrite: an editor rewriting a 8 MiB file in place would
 // hit ENOSPC on bytes it is replacing, not growing.
 func (o *openFile) reserveFor(off int64, n int) int {
-	if o.footprintAfterSplice(off, n) > o.writeLimit {
+	if off < 0 || off > int64(o.writeLimit) || int64(n) > int64(o.writeLimit)-off || (o.spool == nil && o.footprintAfterSplice(off, n) > o.writeLimit) {
 		return -ENOSPC
 	}
 	return 0
@@ -462,6 +608,22 @@ func (o *openFile) footprintAfterSplice(off int64, n int) int {
 func (o *openFile) splice(off int64, data []byte) {
 	start := off
 	end := off + int64(len(data))
+	if len(o.writes) == 1 {
+		if current, ok := o.writes[0]; ok && off == int64(len(current)) {
+			needed := len(current) + len(data)
+			if needed > cap(current) {
+				capacity := max(needed, 2*cap(current))
+				if capacity > o.writeLimit {
+					capacity = o.writeLimit
+				}
+				grown := make([]byte, len(current), capacity)
+				copy(grown, current)
+				current = grown
+			}
+			o.writes[0] = append(current, data...)
+			return
+		}
+	}
 	next := make(map[int64][]byte, len(o.writes)+2)
 	for s, d := range o.writes {
 		e := s + int64(len(d))
@@ -520,8 +682,23 @@ func (o *openFile) heldBytes() int {
 
 // truncateTo sets the handle's size, dropping any held bytes past the new end.
 func (o *openFile) truncateTo(size int64) int {
+	if o.storageErr != nil {
+		return -EIO
+	}
 	if size < 0 {
 		return -EINVAL
+	}
+	if size > int64(o.writeLimit) {
+		return -ENOSPC
+	}
+	if o.spool != nil {
+		if err := o.spool.Truncate(size); err != nil {
+			return -ENOSPC
+		}
+		o.size = size
+		o.loaded = true
+		o.markDirty()
+		return 0
 	}
 	o.size = size
 	// Everything at or past the new end stops existing, and a run that straddles
@@ -559,6 +736,10 @@ func (o *openFile) truncateTo(size int64) int {
 // write arrived, while the surrounding bytes were still available to preserve.
 func (o *openFile) content() []byte {
 	out := make([]byte, o.size)
+	if o.spool != nil {
+		_, _ = o.spool.ReadAt(out, 0)
+		return out
+	}
 	for off, data := range o.writes {
 		if off >= int64(len(out)) {
 			continue

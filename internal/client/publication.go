@@ -31,7 +31,8 @@ func (c *Client) UploadTree() error { return c.uploadTree(nil) }
 
 func (c *Client) uploadTree(observe func([]node.Node)) error {
 	batch := c.batchSize()
-	pending := make([]node.Node, 0, batch)
+	pending := make([]json.RawMessage, 0, min(batch, DefaultBatch))
+	pendingBytes := len("{\"nodes\":[]}")
 	sent := 0
 
 	// ackBase is the acknowledgement count when the upload started. The window
@@ -41,7 +42,9 @@ func (c *Client) uploadTree(observe func([]node.Node)) error {
 	batchesSent := 0
 
 	encode := func() ([]byte, error) {
-		return json.Marshal(proto.TreeBatchBody{Nodes: toNodeJSON(pending)})
+		return json.Marshal(struct {
+			Nodes []json.RawMessage `json:"nodes"`
+		}{pending})
 	}
 
 	sendBatch := func(b []byte) error {
@@ -71,40 +74,29 @@ func (c *Client) uploadTree(observe func([]node.Node)) error {
 		}
 		sent += len(pending)
 		pending = pending[:0]
+		pendingBytes = len("{\"nodes\":[]}")
 		c.onBatchCount(sent)
 		return nil
 	}
 
-	// overflow reports whether pending, as it stands, is over the byte budget.
-	overflow := func() (bool, error) {
-		b, err := encode()
-		if err != nil {
-			return false, fmt.Errorf("client: encode tree batch: %w", err)
-		}
-		return len(b) > maxBatchBody, nil
-	}
-
-	// add buffers one node and flushes when either limit is reached.
+	// Encode each node once. Bound by bytes before appending it to the batch.
 	add := func(n node.Node) error {
-		// A lone node is always sent on its own, so a single path longer than
-		// the whole budget cannot wedge the upload: WriteFrame reports the real
-		// limit rather than the client looping for ever trying to fit it.
+		encoded, err := json.Marshal(toNodeJSON([]node.Node{n})[0])
+		if err != nil {
+			return err
+		}
+		extra := len(encoded)
 		if len(pending) > 0 {
-			over, err := overflow()
-			if err != nil {
+			extra++
+		}
+		if len(pending) > 0 && (len(pending) >= batch || pendingBytes+extra > maxBatchBody) {
+			if err := flush(); err != nil {
 				return err
 			}
-			if over || len(pending) >= batch {
-				// Whatever is buffered is what fits. A batch is bounded by
-				// bytes as well as by count, because a thousand long paths
-				// encode past one frame even though a thousand is the
-				// configured number of entries.
-				if err := flush(); err != nil {
-					return err
-				}
-			}
+			extra = len(encoded)
 		}
-		pending = append(pending, n)
+		pending = append(pending, encoded)
+		pendingBytes += extra
 		return nil
 	}
 
@@ -142,6 +134,7 @@ func toNodeJSON(nodes []node.Node) []proto.NodeJSON {
 	out := make([]proto.NodeJSON, 0, len(nodes))
 	for _, n := range nodes {
 		out = append(out, proto.NodeJSON{
+			Nlink: n.Nlink,
 			Path:  n.Path,
 			Kind:  uint8(n.Kind),
 			Size:  n.Size,

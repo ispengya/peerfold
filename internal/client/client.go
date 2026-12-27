@@ -182,7 +182,8 @@ func Dial(opt Options) (*Client, error) {
 		role = proto.RoleClient
 	}
 	body, err := json.Marshal(proto.HelloBody{
-		Name: opt.Name, Role: role, Aggregate: opt.Aggregate,
+		Capabilities: proto.Capabilities(),
+		Name:         opt.Name, Role: role, Aggregate: opt.Aggregate,
 		Compress: true, Token: opt.Token,
 	})
 	if err != nil {
@@ -393,7 +394,7 @@ func (c *Client) deliver(env proto.Envelope) {
 
 func isWriteRequest(kind string) bool {
 	switch kind {
-	case proto.KindWrite, proto.KindMkdir, proto.KindRemove, proto.KindRename:
+	case proto.KindWrite, proto.KindMkdir, proto.KindRemove, proto.KindRename, proto.KindChtimes, proto.KindSymlink, proto.KindLink:
 		return true
 	}
 	return false

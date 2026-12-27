@@ -286,6 +286,7 @@ func (s *Server) handleConn(conn net.Conn) {
 		return
 	}
 	_ = conn.SetReadDeadline(time.Time{})
+	c.SetCapabilities(hb.Capabilities)
 
 	if hb.Role != proto.RoleClient && hb.Role != proto.RoleViewer {
 		// An unrecognized role must not be quietly treated as a viewer: that
@@ -504,7 +505,8 @@ func (s *Server) handleConn(conn net.Conn) {
 // machine should use from now on.
 func (s *Server) replyHello(c *proto.Conn, id uint64, name string, aggregate, compress bool, issuedToken string) error {
 	body, err := json.Marshal(proto.HelloOKBody{
-		Name: name, Aggregate: aggregate, Compress: compress, IssuedToken: issuedToken,
+		Capabilities: proto.Capabilities(),
+		Name:         name, Aggregate: aggregate, Compress: compress, IssuedToken: issuedToken,
 	})
 	if err != nil {
 		return err
@@ -783,17 +785,7 @@ func (s *Server) applyEvent(name string, env proto.Envelope) {
 	// A deletion is not a node with a kind; it is an instruction to drop the
 	// path and everything under it. It is turned into the index's own removal
 	// here, so no other layer has to know the marker exists.
-	var keep []node.Node
-	for _, n := range nodes {
-		if n.Kind == node.KindDeleted {
-			s.ix.Remove(name, n.Path)
-			continue
-		}
-		keep = append(keep, n)
-	}
-	if len(keep) > 0 {
-		s.ix.Apply(name, keep)
-	}
+	s.ix.Apply(name, nodes)
 
 	// The update goes out with the client name on it, because a path is only
 	// meaningful inside one client's tree: "Documents/x.txt" names a different
@@ -830,6 +822,7 @@ func toNodeJSON(nodes []node.Node) []proto.NodeJSON {
 	out := make([]proto.NodeJSON, 0, len(nodes))
 	for _, n := range nodes {
 		out = append(out, proto.NodeJSON{
+			Nlink: n.Nlink,
 			Path:  n.Path,
 			Kind:  uint8(n.Kind),
 			Size:  n.Size,
@@ -845,6 +838,7 @@ func fromNodeJSON(in []proto.NodeJSON) []node.Node {
 	out := make([]node.Node, 0, len(in))
 	for _, n := range in {
 		out = append(out, node.Node{
+			Nlink: n.Nlink,
 			Path:  n.Path,
 			Kind:  node.Kind(n.Kind),
 			Size:  n.Size,
@@ -994,6 +988,10 @@ func (s *Server) replyRead(c *proto.Conn, env proto.Envelope) error {
 		fail = errors.New("bad read request: client is required")
 	case b.Off < 0:
 		fail = errors.New("bad read request: offset must not be negative")
+	case b.VersionOnly && !s.router.supports(b.Client, proto.CapConditionalWrite):
+		fail = errtoken.With(errtoken.Unsupported, errors.New("owner does not support file revisions"))
+	case b.LinkTarget && !s.router.supports(b.Client, proto.CapSymlink):
+		fail = errtoken.With(errtoken.Unsupported, errors.New("owner does not support symlinks"))
 	default:
 		// The owner is asked over its connection, and this handler runs on the
 		// server's connection to the requester — not on the owner's serve loop —
@@ -1035,7 +1033,7 @@ func (s *Server) replyRead(c *proto.Conn, env proto.Envelope) error {
 	// head over as soon as the owner announces the answer, and the chunks then
 	// follow the channel the owner's serve loop is filling. That ordering is
 	// what removes the wait for a whole unit before the reader sees anything.
-	if err := c.Send(proto.Envelope{ID: env.ID, Kind: proto.KindReadOK, Err: reply.Err}); err != nil {
+	if err := c.Send(proto.Envelope{ID: env.ID, Kind: proto.KindReadOK, Err: reply.Err, Revision: reply.Revision}); err != nil {
 		// The requester cannot receive the head. The owner's stream still has
 		// to be consumed, or its serve loop blocks on the content channel.
 		go func() {
@@ -1112,6 +1110,27 @@ func (s *Server) replyWrite(c *proto.Conn, env proto.Envelope) error {
 	switch env.Kind {
 	case proto.KindWrite:
 		return s.replyPut(c, env)
+	case proto.KindChtimes:
+		var b proto.ChtimesBody
+		if err := json.Unmarshal(env.Body, &b); err != nil {
+			return s.writeAnswer(c, env, err)
+		}
+		if !s.router.supports(b.Client, proto.CapChtimes) {
+			return s.writeAnswer(c, env, errtoken.With(errtoken.Unsupported, errors.New("owner does not support timestamps")))
+		}
+		if b.Extra != "" && !s.router.supports(b.Client, proto.CapExtraTime) {
+			return s.writeAnswer(c, env, errtoken.With(errtoken.Unsupported, errors.New("owner does not support extra timestamps")))
+		}
+		return s.replyNamed(c, env, b.Client, "chtimes")
+	case proto.KindSymlink:
+		var b proto.SymlinkBody
+		if err := json.Unmarshal(env.Body, &b); err != nil {
+			return s.writeAnswer(c, env, err)
+		}
+		if !s.router.supports(b.Client, proto.CapSymlink) {
+			return s.writeAnswer(c, env, errtoken.With(errtoken.Unsupported, errors.New("owner does not support symlinks")))
+		}
+		return s.replyNamed(c, env, b.Client, "symlink")
 	case proto.KindMkdir:
 		var b proto.MkdirBody
 		if err := json.Unmarshal(env.Body, &b); err != nil {
@@ -1133,6 +1152,15 @@ func (s *Server) replyWrite(c *proto.Conn, env proto.Envelope) error {
 		}
 		logging.Infof("server: rename %s/%s -> %s/%s", b.Client, b.OldPath, b.Client, b.NewPath)
 		return s.replyRename(c, env, b)
+	case proto.KindLink:
+		var b proto.RenameBody
+		if err := json.Unmarshal(env.Body, &b); err != nil {
+			return s.writeAnswer(c, env, err)
+		}
+		if !s.router.supports(b.Client, proto.CapHardlink) {
+			return s.writeAnswer(c, env, errtoken.With(errtoken.Unsupported, errors.New("owner does not support contained hard links")))
+		}
+		return s.replyNamed(c, env, b.Client, "link")
 	default:
 		return s.writeAnswer(c, env, fmt.Errorf("bad write request: unknown kind %q", env.Kind))
 	}
@@ -1167,6 +1195,9 @@ func (s *Server) replyNamed(c *proto.Conn, env proto.Envelope, client, what stri
 // owner applies the rule one level down — a rename stays inside one share —
 // because the share map is the owner's to know.
 func (s *Server) replyRename(c *proto.Conn, env proto.Envelope, b proto.RenameBody) error {
+	if (b.ExpectedSource != nil || b.ExpectedTarget != nil) && !s.router.supports(b.Client, proto.CapConditionalWrite) {
+		return s.writeAnswer(c, env, errtoken.With(errtoken.Unsupported, errors.New("owner does not support conditional rename")))
+	}
 	if b.Client == "" {
 		return s.writeAnswer(c, env, errors.New("bad rename request: client is required"))
 	}
@@ -1265,6 +1296,9 @@ func (s *Server) replyPut(c *proto.Conn, env proto.Envelope) error {
 	}
 
 	logging.Infof("server: write %s/%s", b.Client, b.Path)
+	if b.ExpectedRevision != nil && !s.router.supports(b.Client, proto.CapConditionalWrite) {
+		return s.drainThenAnswer(c, env, errtoken.With(errtoken.Unsupported, errors.New("owner does not support conditional writes")))
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
 	defer cancel()
@@ -1327,7 +1361,7 @@ func (s *Server) replyPut(c *proto.Conn, env proto.Envelope) error {
 	if reply.Err != "" {
 		return s.writeAnswer(c, env, errors.New(reply.Err))
 	}
-	return s.writeAnswer(c, env, nil)
+	return s.writeAnswerBody(c, env, nil, reply.Body)
 }
 
 // drainThenAnswer reads a put's content off the connection and then reports a
@@ -1378,7 +1412,10 @@ func (s *Server) drainThenAnswer(c *proto.Conn, env proto.Envelope, reason error
 // would make the answer and the next request the same thing on the wire, and the
 // requester's assertion that it got an answer would then hold for a request too.
 func (s *Server) writeAnswer(c *proto.Conn, env proto.Envelope, reason error) error {
-	head := proto.Envelope{ID: env.ID, Kind: proto.KindWriteOK}
+	return s.writeAnswerBody(c, env, reason, nil)
+}
+func (s *Server) writeAnswerBody(c *proto.Conn, env proto.Envelope, reason error, body json.RawMessage) error {
+	head := proto.Envelope{ID: env.ID, Kind: proto.KindWriteOK, Body: body}
 	if reason != nil {
 		head.Err = reason.Error()
 	}
@@ -1418,6 +1455,7 @@ func (s *Server) applyBatch(name string, env proto.Envelope) error {
 			return fmt.Errorf("bad tree batch: node %d has invalid kind %d", i, n.Kind)
 		}
 		nodes = append(nodes, node.Node{
+			Nlink: n.Nlink,
 			Path:  n.Path,
 			Kind:  kind,
 			Size:  n.Size,

@@ -10,8 +10,8 @@ import (
 
 func readOpenFlags() int { return os.O_RDONLY | syscall.O_NONBLOCK }
 
-// A hard link can alias an otherwise unshared file. Refuse content reads for
-// multiply linked files; atomic replacement writes never modify that inode.
+// Writable revisions and atomic replacement still require a single alias.
+// Contained hard-link reads use checkSharedLinks instead.
 func checkSingleLink(_ *os.File, info os.FileInfo) error {
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok || stat.Nlink != 1 {
@@ -19,3 +19,21 @@ func checkSingleLink(_ *os.File, info os.FileInfo) error {
 	}
 	return nil
 }
+
+func linkCount(_ *os.File, info os.FileInfo) (uint64, error) {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, fmt.Errorf("file identity unavailable")
+	}
+	return uint64(stat.Nlink), nil
+}
+
+func metadataLinks(info os.FileInfo) uint32 {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || !info.Mode().IsRegular() {
+		return 0
+	}
+	return uint32(stat.Nlink)
+}
+
+func enrichLinkInfo(_ *os.Root, _ string, info os.FileInfo) (os.FileInfo, error) { return info, nil }

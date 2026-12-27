@@ -498,7 +498,7 @@ func TestFlushDoesNotDiscardWritesThatArriveDuringIt(t *testing.T) {
 // flushPath must flush every dirty handle on that path, not just one. Two opens
 // of the same file both holding writes is what a rename or unlink before a flush
 // would otherwise lose.
-func TestFlushPathFlushesEveryHandleOnThePath(t *testing.T) {
+func TestFlushPathRejectsConflictingSnapshots(t *testing.T) {
 	m := newTestMount(t)
 	f := fakeOf(t, m)
 	f.addFile("/a.txt", 0)
@@ -520,12 +520,12 @@ func TestFlushPathFlushesEveryHandleOnThePath(t *testing.T) {
 	h2.write(0, []byte("two"))
 	m.mu.Unlock()
 
-	if code := m.flushPath("/a.txt"); code != 0 {
-		t.Fatalf("flushPath = %d", code)
+	// Independent dirty snapshots cannot both be committed without losing an edit.
+	if code := m.flushPath("/a.txt"); code != -EIO {
+		t.Fatalf("flushPath conflict = %d, want EIO", code)
 	}
-	if !h1.isClean() || !h2.isClean() {
-		t.Errorf("after flushPath: h1 clean=%v h2 clean=%v, want both clean",
-			h1.isClean(), h2.isClean())
+	if h1.isClean() == h2.isClean() {
+		t.Fatal("exactly one snapshot must remain unsaved")
 	}
 }
 

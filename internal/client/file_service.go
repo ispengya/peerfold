@@ -36,6 +36,7 @@ func (c *fileService) satisfyRead(env proto.Envelope) error {
 	started := time.Now()
 	var req proto.ReadBody
 	reason, data, ok := error(nil), []byte(nil), false
+	var revision string
 	if c.shuttingDown() {
 		// The request was read after Shutdown began, so it is refused rather than
 		// started. The answer keeps the three-part shape every read answer has,
@@ -52,7 +53,15 @@ func (c *fileService) satisfyRead(env proto.Envelope) error {
 		// the request; the share is the first component of the path, because
 		// everything after the client name belongs to this client's namespace.
 		var err error
-		data, _, err = c.fs.ReadAt(shareOf(req.Path), restOf(req.Path), req.Off, req.N)
+		if req.LinkTarget {
+			var target string
+			target, err = c.fs.Readlink(shareOf(req.Path), restOf(req.Path))
+			data = []byte(target)
+		} else if req.VersionOnly {
+			revision, err = c.fs.Revision(shareOf(req.Path), restOf(req.Path))
+		} else {
+			data, _, err = c.fs.ReadAt(shareOf(req.Path), restOf(req.Path), req.Off, req.N)
+		}
 		if err != nil {
 			logging.Errorf("client: read %s failed: %v", req.Path, err)
 			reason = err
@@ -69,7 +78,7 @@ func (c *fileService) satisfyRead(env proto.Envelope) error {
 			req.Path, req.Off, req.N, len(data), took, reason)
 	}
 
-	head := proto.Envelope{ID: env.ID, Kind: proto.KindReadOK}
+	head := proto.Envelope{ID: env.ID, Kind: proto.KindReadOK, Revision: revision}
 	if reason != nil {
 		// The reason is reported, not swallowed: this is the only place a user
 		// can learn why the read failed.
@@ -139,6 +148,12 @@ func (c *fileService) satisfyWrite(env proto.Envelope) error {
 			reason = c.serveRename(env)
 		case proto.KindWrite:
 			reason = c.servePut(env)
+		case proto.KindChtimes:
+			reason = c.serveChtimes(env)
+		case proto.KindSymlink:
+			reason = c.serveSymlink(env)
+		case proto.KindLink:
+			reason = c.serveLink(env)
 		default:
 			reason = fmt.Errorf("write request has unknown kind %q", env.Kind)
 		}
@@ -146,6 +161,14 @@ func (c *fileService) satisfyWrite(env proto.Envelope) error {
 	logging.Infof("client: %s took=%s err=%v", env.Kind, time.Since(started), reason)
 
 	head := proto.Envelope{ID: env.ID, Kind: proto.KindWriteOK}
+	if reason == nil && env.Kind == proto.KindWrite {
+		var req proto.WriteBody
+		if json.Unmarshal(env.Body, &req) == nil {
+			if info, err := c.fs.Stat(shareOf(req.Path), restOf(req.Path)); err == nil {
+				head.Body, _ = json.Marshal(proto.NodeJSON{Path: req.Path, Kind: 0, Size: info.Size(), Mode: uint32(info.Mode()), Mtime: info.ModTime().UnixNano(), Nlink: metadataLinks(info)})
+			}
+		}
+	}
 	if reason != nil {
 		head.Err = reason.Error()
 	}
@@ -190,6 +213,10 @@ func (c *fileService) servePut(env proto.Envelope) error {
 		_ = c.drainContent(env.ID)
 		return fmt.Errorf("write request is addressed to %q, not %q", req.Client, c.name)
 	}
+	if req.ExpectedRevision != nil && req.Mode == proto.WriteModeCreate {
+		_ = c.drainContent(env.ID)
+		return fmt.Errorf("conditional revision requires put mode")
+	}
 	share, rel := shareOf(req.Path), restOf(req.Path)
 	logging.Infof("client: write %s", req.Path)
 
@@ -202,6 +229,7 @@ func (c *fileService) servePut(env proto.Envelope) error {
 	// partially written temporary file, and the caller that asked for the write
 	// would never learn why.
 	var streamErr error
+	streamEnded := false
 	sink := func(w io.Writer) error {
 		for {
 			// A control frame that is not a pushed update is the sender telling
@@ -219,6 +247,7 @@ func (c *fileService) servePut(env proto.Envelope) error {
 				return nil
 			}
 			if done {
+				streamEnded = true
 				return nil
 			}
 			// Re-armed per accepted chunk, not once for the whole transfer. The
@@ -279,7 +308,7 @@ func (c *fileService) servePut(env proto.Envelope) error {
 			return nil
 		}
 	case proto.WriteModePut, "":
-		if err := c.fs.replaceAtomically(share, rel, sink, ended, durable); err != nil {
+		if err := c.fs.replaceConditional(share, rel, sink, ended, durable, req.ExpectedRevision); err != nil {
 			outErr = err
 		} else {
 			return nil
@@ -287,18 +316,20 @@ func (c *fileService) servePut(env proto.Envelope) error {
 	default:
 		// An unknown mode is refused before the content is written: guessing
 		// which of the two writes was meant could destroy a file.
+		_ = c.drainContent(env.ID)
 		return fmt.Errorf("write request has unknown mode %q", req.Mode)
 	}
 
 	// Only reached on a failure that may not have read the stream. Draining is
-	// safe when it did: the stream is already at its end marker, so this reads
-	// the marker and returns.
+	// required only if the end marker has not already been consumed.
 	//
 	// A failure to drain is returned in place of the original error, because it
 	// means the connection is out of step and that is the more serious of the
 	// two — the caller is about to lose this client entirely.
-	if err := c.drainContent(env.ID); err != nil {
-		return fmt.Errorf("%w (and the content could not be drained: %v)", outErr, err)
+	if !streamEnded {
+		if err := c.drainContent(env.ID); err != nil {
+			return fmt.Errorf("%w (and the content could not be drained: %v)", outErr, err)
+		}
 	}
 	return outErr
 }
@@ -370,7 +401,7 @@ func (c *fileService) serveRename(env proto.Envelope) error {
 		return fmt.Errorf("rename spans shares %q and %q: a rename stays inside one share", oldShare, newShare)
 	}
 	logging.Infof("client: rename %s -> %s", req.OldPath, req.NewPath)
-	reason := c.fs.Rename(oldShare, restOf(req.OldPath), restOf(req.NewPath))
+	reason := c.fs.renameConditional(oldShare, restOf(req.OldPath), restOf(req.NewPath), req.ExpectedSource, req.ExpectedTarget)
 	if err := c.drainContent(env.ID); err != nil {
 		return err
 	}

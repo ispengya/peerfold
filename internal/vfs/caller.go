@@ -22,8 +22,9 @@ import (
 // "not numbered" rather than "sequence zero", and a consumer must not read it as
 // a gap (D5).
 type Batch struct {
-	Seq   uint64
-	Nodes []node.Node
+	Resync bool
+	Seq    uint64
+	Nodes  []node.Node
 }
 
 // Backend is everything the operation core needs from a peerfold client. It is
@@ -116,7 +117,9 @@ type FS struct {
 	// own mutex. A method holding FS.mu calls only the cache's *Locked
 	// helpers; a method that wants only the cache takes just that lock and
 	// never FS.mu. Nothing takes them in the other order.
-	mu sync.Mutex
+	mu          sync.Mutex
+	namespaceMu sync.RWMutex
+	publishMu   [64]sync.Mutex
 
 	// fh numbers are never reused within a run: the kernel can hold a stale
 	// number after a release, and handing the same number to a different file
@@ -167,7 +170,8 @@ type FS struct {
 	// deletion continues to shadow the listing. Without the tombstone, the entry
 	// would be indistinguishable from "never heard of it" and the next listing
 	// would resurrect it.
-	events map[string]node.Node
+	events       map[string]node.Node
+	localCommits map[string]node.Node
 
 	// pendingPaths records names this mount itself created but whose owning
 	// client has not pushed them back yet, and what each one is. It exists for
@@ -182,7 +186,8 @@ type FS struct {
 	// when the watcher reports the path or the path is removed. It exists so a
 	// just-created name can be read back immediately after the flush, before the
 	// owner's watcher has updated the index.
-	pendingContent map[string][]byte
+	pendingContent  map[string][]byte
+	pendingUploaded map[string]int64
 
 	// lastSeq is the sequence number of the last numbered batch. A jump means the
 	// transport dropped events, which is what isStale records.
@@ -213,7 +218,8 @@ type FS struct {
 	// beforeApply, when set, runs at the start of applyEvent, outside the lock.
 	// It exists so a test can hold the watch loop at a known point and queue
 	// batches behind it; production leaves it nil.
-	beforeApply func()
+	beforeApply        func()
+	beforeSnapshotCopy func()
 
 	// onGiveUp is called when the supervisor stops retrying, to unmount. It is
 	// nil until the host adapter sets it, which is why every call is guarded.
@@ -246,18 +252,20 @@ func New(caller Backend, opts Options) *FS {
 		prefetch = 1
 	}
 	return &FS{
-		caller:         caller,
-		opts:           opts,
-		files:          map[uint64]*openFile{},
-		cache:          newChunkCache(opts.BufferLimit, opts.BufferTotal),
-		directories:    newDirectoryCache(opts.ListingTimeout),
-		inflight:       map[chunkKey]*chunkFlight{},
-		prefetchTokens: make(chan struct{}, prefetch),
-		events:         map[string]node.Node{},
-		pendingPaths:   map[string]node.Kind{},
-		pendingContent: map[string][]byte{},
-		handed:         map[string]struct{}{},
-		disconnects:    make(chan struct{}, 1),
+		caller:          caller,
+		opts:            opts,
+		files:           map[uint64]*openFile{},
+		cache:           newChunkCache(opts.BufferLimit, opts.BufferTotal),
+		directories:     newDirectoryCache(opts.ListingTimeout),
+		inflight:        map[chunkKey]*chunkFlight{},
+		prefetchTokens:  make(chan struct{}, prefetch),
+		events:          map[string]node.Node{},
+		localCommits:    map[string]node.Node{},
+		pendingPaths:    map[string]node.Kind{},
+		pendingContent:  map[string][]byte{},
+		pendingUploaded: map[string]int64{},
+		handed:          map[string]struct{}{},
+		disconnects:     make(chan struct{}, 1),
 	}
 }
 
@@ -265,6 +273,17 @@ func New(caller Backend, opts Options) *FS {
 // arguments because the runner fills it from flags, the tests fill it from
 // constants, and both need every field to have a defined default.
 type Options struct {
+	// SpoolDir enables private local staging. Empty falls back to RecoveryDir/spool.
+	SpoolDir string
+	// WriteMemoryLimit is the per-handle spill threshold; WriteMemoryTotal is
+	// the aggregate retained write-buffer budget. Transient snapshots and read
+	// chunks are separate bounded allocations.
+	WriteMemoryLimit int
+	WriteMemoryTotal int
+	// SpoolFileLimit is the logical file ceiling when disk staging is enabled.
+	SpoolFileLimit int
+	// RecoveryDir stores failed close snapshots outside the mounted tree.
+	RecoveryDir string
 	// BufferLimit is the read cache for a single file, and BufferTotal is the
 	// read cache for every file together. The two are the D3 pair and they
 	// bound different things: one alone is not a bound on the process, because
@@ -279,8 +298,8 @@ type Options struct {
 	// version targets: the limit counts bytes held, and a file that is opened
 	// for a partial edit also holds the untouched content loaded before the
 	// write. A larger file is still refused visibly rather than silently
-	// truncated; the disk-spooled write path that removes the ceiling is a
-	// later change.
+	// truncated. SpoolFileLimit overrides this logical ceiling for mounts with
+	// disk staging enabled.
 	WriteLimit int
 	// ReadConcurrency is how many extra viewer connections a mount may open for
 	// reads and writes. One connection carries one request at a time, so this
@@ -384,20 +403,22 @@ type Options struct {
 // that a genuinely transient outage does not cost the user their mount.
 func DefaultOptions() Options {
 	return Options{
-		BufferLimit:     64 << 20,
-		BufferTotal:     256 << 20,
-		WriteLimit:      16 << 20,
-		ReadConcurrency: 4,
-		ChunkSize:       chunkSize,
-		AttrTimeout:     5 * time.Second,
-		EntryTimeout:    5 * time.Second,
-		ListingTimeout:  30 * time.Second,
-		ListingPrefetch: 8,
-		RootMode:        0o755,
-		InvalidateTable: 4096,
-		ReconnectMin:    time.Second,
-		ReconnectMax:    30 * time.Second,
-		GiveUpAfter:     2 * time.Minute,
+		WriteMemoryLimit: 1 << 20,
+		WriteMemoryTotal: 64 << 20,
+		BufferLimit:      64 << 20,
+		BufferTotal:      256 << 20,
+		WriteLimit:       16 << 20,
+		ReadConcurrency:  4,
+		ChunkSize:        chunkSize,
+		AttrTimeout:      5 * time.Second,
+		EntryTimeout:     5 * time.Second,
+		ListingTimeout:   30 * time.Second,
+		ListingPrefetch:  8,
+		RootMode:         0o755,
+		InvalidateTable:  4096,
+		ReconnectMin:     time.Second,
+		ReconnectMax:     30 * time.Second,
+		GiveUpAfter:      2 * time.Minute,
 	}
 }
 

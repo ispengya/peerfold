@@ -32,6 +32,7 @@ func (v *Viewer) emit(nodes []node.Node) {
 	select {
 	case v.events <- Event{Seq: v.seq, Nodes: nodes}:
 	default:
+		v.eventOverflow = true
 		// Refused, and the counter has already moved on, so the next accepted
 		// batch is numbered one past the gap.
 	}
@@ -158,15 +159,33 @@ func (v *Viewer) publishEvent(env proto.Envelope) {
 	if json.Unmarshal(env.Body, &b) != nil {
 		return
 	}
+	if b.Resync {
+		v.mu.Lock()
+		if v.events != nil && !v.closed {
+		drain:
+			for {
+				select {
+				case <-v.events:
+				default:
+					break drain
+				}
+			}
+			v.events <- Event{Resync: true}
+		}
+		v.mu.Unlock()
+		return
+	}
 	nodes := nodeJSONToNodes(b.Nodes)
 	if b.Seq != 0 {
 		// The sender numbered it, so the number it chose is carried through: it
 		// is the sender's view of its own stream, and renumbering would erase the
 		// gaps it is reporting.
 		v.emitSeq(b.Seq, nodes)
+		v.publishOverflowReset()
 		return
 	}
 	v.emit(nodes)
+	v.publishOverflowReset()
 }
 
 // emitSeq publishes a batch carrying a sequence number chosen by the sender,
@@ -185,6 +204,7 @@ func (v *Viewer) emitSeq(seq uint64, nodes []node.Node) {
 	select {
 	case v.events <- Event{Seq: seq, Nodes: nodes}:
 	default:
+		v.eventOverflow = true
 	}
 }
 
@@ -193,6 +213,7 @@ func nodeJSONToNodes(in []proto.NodeJSON) []node.Node {
 	out := make([]node.Node, 0, len(in))
 	for _, n := range in {
 		out = append(out, node.Node{
+			Nlink: n.Nlink,
 			Path:  n.Path,
 			Kind:  node.Kind(n.Kind),
 			Size:  n.Size,
@@ -226,4 +247,22 @@ func (v *Viewer) Watch() <-chan Event {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	return v.events
+}
+
+func (v *Viewer) publishOverflowReset() {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if !v.eventOverflow || v.events == nil || v.closed {
+		return
+	}
+	v.eventOverflow = false
+drain:
+	for {
+		select {
+		case <-v.events:
+		default:
+			break drain
+		}
+	}
+	v.events <- Event{Resync: true}
 }

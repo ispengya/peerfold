@@ -33,6 +33,13 @@ func (m *FS) InvalidateAll() { m.invalidateAll() }
 // The host must flush buffered writes first if it intends to save them.
 func (m *FS) Close() error {
 	m.StopWatch()
+	m.mu.Lock()
+	for fh, h := range m.files {
+		if h.isClean() {
+			m.closeHandle(fh)
+		}
+	}
+	m.mu.Unlock()
 	if c, ok := m.call().(io.Closer); ok {
 		return c.Close()
 	}

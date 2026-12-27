@@ -1,6 +1,7 @@
 package vfs
 
 import (
+	"errors"
 	"log"
 	"path"
 	"strings"
@@ -32,7 +33,18 @@ func (m *FS) listDir(dir string) (children []node.Node, cached bool, err error) 
 // entries, and a failure nobody asked for is not worth a log line either. The
 // cache mechanics are identical, including singleflight, so a real lookup that
 // arrives while a prefetch is in flight waits for the same answer.
+var errListingChanged = errors.New("directory changed during listing")
+
 func (m *FS) listDirLogged(dir string, logAccess bool) (children []node.Node, cached bool, err error) {
+	for attempt := 0; attempt < 4; attempt++ {
+		children, cached, err = m.loadListing(dir, logAccess)
+		if !errors.Is(err, errListingChanged) {
+			return
+		}
+	}
+	return nil, false, errListingChanged
+}
+func (m *FS) loadListing(dir string, logAccess bool) (children []node.Node, cached bool, err error) {
 	ttl := m.directories.listingTTL()
 
 	m.directories.mu.Lock()
@@ -57,6 +69,7 @@ func (m *FS) listDirLogged(dir string, logAccess bool) (children []node.Node, ca
 		m.directories.inflight = map[string]*listingCall{}
 	}
 	m.directories.inflight[dir] = call
+	revision := m.directories.revision
 	m.directories.mu.Unlock()
 
 	started := time.Now()
@@ -93,6 +106,13 @@ func (m *FS) listDirLogged(dir string, logAccess bool) (children []node.Node, ca
 		call.children = fetchedCopy
 
 		m.directories.mu.Lock()
+		if revision != m.directories.revision {
+			call.err = errListingChanged
+			delete(m.directories.inflight, dir)
+			close(call.done)
+			m.directories.mu.Unlock()
+			return nil, false, errListingChanged
+		}
 		if m.directories.entries == nil {
 			m.directories.entries = map[string]dirCacheEntry{}
 		}
@@ -447,6 +467,9 @@ func (m *FS) lookupEntry(p string, linkMetadata bool) (node.Node, int) {
 		return node.Node{}, -ENOENT
 	}
 	if n, ok := m.pendingNode(cleaned); ok {
+		if n.Kind == node.KindSymlink && !linkMetadata {
+			return node.Node{}, -ELOOP
+		}
 		// This name was created by this mount and the owning client has not
 		// reported it back yet. The index does not know it, but Windows is
 		// already using it: a fresh Mkdir or Create is revalidated by the
@@ -525,7 +548,7 @@ func (m *FS) pendingNode(cleaned string) (node.Node, bool) {
 	if !ok {
 		return node.Node{}, false
 	}
-	return node.Node{Path: cleaned, Kind: kind}, true
+	return node.Node{Path: cleaned, Kind: kind, Size: m.pendingUploaded[cleaned]}, true
 }
 
 // childNamed finds the child whose base name is name.

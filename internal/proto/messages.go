@@ -6,11 +6,12 @@ import "encoding/json"
 // error, correlated by ID. Body is left as raw JSON so each kind can decode
 // into its own struct.
 type Envelope struct {
-	ID   uint64          `json:"id"`
-	Kind string          `json:"kind"`
-	Body json.RawMessage `json:"body,omitempty"`
-	Err  string          `json:"err,omitempty"`
-	EOF  bool            `json:"eof,omitempty"`
+	ID       uint64          `json:"id"`
+	Kind     string          `json:"kind"`
+	Body     json.RawMessage `json:"body,omitempty"`
+	Err      string          `json:"err,omitempty"`
+	EOF      bool            `json:"eof,omitempty"`
+	Revision string          `json:"revision,omitempty"`
 }
 
 // Control message kinds. Every kind is a plain string so it can travel in
@@ -40,6 +41,9 @@ const (
 	KindMkdir   = "mkdir"
 	KindRename  = "rename"
 	KindRemove  = "remove"
+	KindChtimes = "chtimes"
+	KindSymlink = "symlink"
+	KindLink    = "link"
 
 	// KindViewers asks the server which mounts are currently attached to it.
 	// It is answered with KindViewersOK, whose body lists them. The question is
@@ -85,10 +89,11 @@ const (
 
 // HelloBody is the first message a client sends.
 type HelloBody struct {
-	Name      string   `json:"name"`
-	Role      string   `json:"role"`
-	Shares    []string `json:"shares"`
-	Aggregate bool     `json:"aggregate"`
+	Capabilities []string `json:"capabilities,omitempty"`
+	Name         string   `json:"name"`
+	Role         string   `json:"role"`
+	Shares       []string `json:"shares"`
+	Aggregate    bool     `json:"aggregate"`
 
 	// MountPoint is set by a mount viewer: the directory it exposes on its
 	// own machine. It is what distinguishes a mount from the short-lived
@@ -130,8 +135,9 @@ func (h HelloBody) Watching() bool {
 // client asking to aggregate is downgraded to a plain supplier rather than
 // rejected.
 type HelloOKBody struct {
-	Name      string `json:"name"`
-	Aggregate bool   `json:"aggregate"`
+	Capabilities []string `json:"capabilities,omitempty"`
+	Name         string   `json:"name"`
+	Aggregate    bool     `json:"aggregate"`
 
 	// Compress is the server's ruling on the connection's compression. True
 	// means both directions of this connection may carry compressed data
@@ -150,6 +156,7 @@ type HelloOKBody struct {
 // an index update can be carried without a translation layer. Its field types
 // must stay in step with node.Node.
 type NodeJSON struct {
+	Nlink uint32 `json:"nlink,omitempty"`
 	Path  string `json:"path"`
 	Kind  uint8  `json:"kind"`
 	Size  int64  `json:"size"`
@@ -184,9 +191,11 @@ type ListOKBody struct {
 
 // ReadBody asks the owning client for a byte range of a file.
 type ReadBody struct {
-	Client string `json:"client"`
-	Path   string `json:"path"`
-	Off    int64  `json:"off"`
+	LinkTarget  bool   `json:"link_target,omitempty"`
+	VersionOnly bool   `json:"version_only,omitempty"`
+	Client      string `json:"client"`
+	Path        string `json:"path"`
+	Off         int64  `json:"off"`
 	// N is the largest number of bytes wanted, or negative for "to the end of
 	// the file". It is an int rather than an int64 because it reaches the
 	// owner's filesystem layer as a count, not an offset.
@@ -206,15 +215,52 @@ type ReadBody struct {
 // means "make this the file's content" or "make this file, and only if it is
 // not already there".
 type WriteBody struct {
-	Client string `json:"client"`
-	Path   string `json:"path"`
-	Mode   string `json:"mode"`
+	// A non-nil expected revision requires conditional publication. Empty
+	// requires the destination to be absent. Omission preserves CLI overwrite.
+	ExpectedRevision *string `json:"expected_revision,omitempty"`
+	Client           string  `json:"client"`
+	Path             string  `json:"path"`
+	Mode             string  `json:"mode"`
 	// Durability says whether the owner must flush the bytes to stable storage
 	// before publishing the name. The zero value means "durable", which keeps
 	// the promise an older viewer relied on; a newer viewer sends "relaxed" for
 	// an ordinary close and "durable" only when the caller asked for fsync.
 	// An owner that does not know the field ignores it and keeps syncing.
 	Durability string `json:"durability,omitempty"`
+}
+
+const (
+	CapConditionalWrite = "conditional-write-v1"
+	CapChtimes          = "chtimes-v1"
+	CapResync           = "resync-v1"
+	CapSymlink          = "relative-symlink-v1"
+	CapHardlink         = "contained-hardlink-v1"
+	CapExtraTime        = "extra-time-v1"
+)
+
+func Capabilities() []string {
+	return []string{CapConditionalWrite, CapChtimes, CapResync, CapSymlink, CapHardlink, CapExtraTime}
+}
+
+type SymlinkBody struct {
+	Client string `json:"client"`
+	Path   string `json:"path"`
+	Target string `json:"target"`
+}
+
+// FileTime preserves explicit epoch zero, NOW and OMIT without ambiguity.
+type FileTime struct {
+	Sec  int64  `json:"sec,omitempty"`
+	Nsec int64  `json:"nsec,omitempty"`
+	Mode string `json:"mode,omitempty"`
+}
+
+type ChtimesBody struct {
+	Extra  string   `json:"extra,omitempty"`
+	Client string   `json:"client"`
+	Path   string   `json:"path"`
+	Atime  FileTime `json:"atime"`
+	Mtime  FileTime `json:"mtime"`
 }
 
 // Write durability values. Empty means the legacy behaviour, which is durable.
@@ -231,9 +277,11 @@ type MkdirBody struct {
 
 // RenameBody asks the owning client to rename within its own tree.
 type RenameBody struct {
-	Client  string `json:"client"`
-	OldPath string `json:"old_path"`
-	NewPath string `json:"new_path"`
+	ExpectedSource *string `json:"expected_source,omitempty"`
+	ExpectedTarget *string `json:"expected_target,omitempty"`
+	Client         string  `json:"client"`
+	OldPath        string  `json:"old_path"`
+	NewPath        string  `json:"new_path"`
 }
 
 // RemoveBody asks the owning client to remove a path.
@@ -256,8 +304,9 @@ type RemoveBody struct {
 // same bytes as before this field existed. Zero means "not numbered" rather than
 // "sequence zero", so an older peer's events are not read as a gap of one.
 type EventBody struct {
-	Seq   uint64     `json:"seq,omitempty"`
-	Nodes []NodeJSON `json:"nodes"`
+	Resync bool       `json:"resync,omitempty"`
+	Seq    uint64     `json:"seq,omitempty"`
+	Nodes  []NodeJSON `json:"nodes"`
 }
 
 // ViewerInfo describes one mount connected to the server.

@@ -169,3 +169,28 @@ func TestDesktopGlobRulesRoundTripAndClear(t *testing.T) {
 		t.Fatalf("clear lost other settings: %+v", saved)
 	}
 }
+
+func TestDesktopLiteralWildcardExclusionKeepsItsType(t *testing.T) {
+	root := filepath.Join(guideHome(t), "project")
+	cfg := config.Config{Shares: map[string]string{"S": root}, Exclude: []string{filepath.Join(root, "*.log")}}
+	paths, patterns, err := desktopUpdateExcludes(cfg, cfg.Shares, desktopShareExcludes(cfg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(paths, cfg.Exclude) || len(patterns["S"]) != 0 {
+		t.Fatalf("literal became pattern: %v %v", paths, patterns)
+	}
+}
+
+func TestDesktopEditingOuterExclusionsPreservesInnerLiteral(t *testing.T) {
+	root := filepath.Join(guideHome(t), "project")
+	inner := filepath.Join(root, "sub")
+	cfg := config.Config{Shares: map[string]string{"outer": root, "inner": inner}, Exclude: []string{filepath.Join(inner, "cache")}}
+	paths, _, err := desktopUpdateExcludes(cfg, cfg.Shares, map[string][]string{"outer": {}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(paths, cfg.Exclude) {
+		t.Fatalf("inner exclusion lost: %v", paths)
+	}
+}

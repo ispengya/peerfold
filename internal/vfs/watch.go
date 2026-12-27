@@ -190,6 +190,8 @@ func (m *FS) applyEvent(b Batch) bool {
 				"events were lost and the tree cannot be trusted", m.lastSeq, b.Seq)
 			m.isStale = true
 			gap = true
+			clear(m.events)
+			clear(m.localCommits)
 			// A lost batch may have changed any directory. The per-path
 			// invalidation below cannot name what was missed, so every cached
 			// listing is suspect until it is fetched again.
@@ -198,6 +200,12 @@ func (m *FS) applyEvent(b Batch) bool {
 		m.lastSeq = b.Seq
 	}
 
+	if b.Resync {
+		clear(m.events)
+		clear(m.localCommits)
+		m.directories.clearListings()
+		gap = true
+	}
 	withdrawn := false
 	// notify collects what the kernel has to forget. The hook is called after the
 	// lock is released: Notify crosses into the FUSE/WinFsp host, and holding the
@@ -224,6 +232,12 @@ func (m *FS) applyEvent(b Batch) bool {
 			invalidPaths++
 			continue
 		}
+		if saved, ok := m.localCommits[n.Path]; ok {
+			if n.Kind != node.KindDeleted && n.Mtime < saved.Mtime {
+				continue
+			}
+			delete(m.localCommits, n.Path)
+		}
 
 		// A create for a path under a directory this mount already knows is
 		// gone is stale. It can happen when a batch boundary or an out-of-order
@@ -248,6 +262,14 @@ func (m *FS) applyEvent(b Batch) bool {
 		}
 		delete(m.pendingPaths, n.Path)
 		delete(m.pendingContent, n.Path)
+		delete(m.pendingUploaded, n.Path)
+		if n.Nlink > 1 {
+			for _, h := range m.files {
+				if h.path == n.Path {
+					h.linked = true
+				}
+			}
+		}
 		m.addNotifyLocked(notify, n.Path)
 		if n.Kind == node.KindDeleted {
 			// The tombstone is kept rather than the entry being deleted: see the
@@ -320,6 +342,11 @@ func (m *FS) forgetSubtreeLocked(p string, notify map[string]struct{}) {
 	within := func(k string) bool {
 		return p == "/" || k == p || strings.HasPrefix(k, p+"/")
 	}
+	for k := range m.localCommits {
+		if within(k) {
+			delete(m.localCommits, k)
+		}
+	}
 	for k := range m.events {
 		if within(k) {
 			delete(m.events, k)
@@ -333,6 +360,11 @@ func (m *FS) forgetSubtreeLocked(p string, notify map[string]struct{}) {
 	for k := range m.pendingContent {
 		if within(k) {
 			delete(m.pendingContent, k)
+		}
+	}
+	for k := range m.pendingUploaded {
+		if within(k) {
+			delete(m.pendingUploaded, k)
 		}
 	}
 	for k := range m.handed {

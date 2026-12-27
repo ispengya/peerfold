@@ -59,6 +59,12 @@ func desktopUpdateExcludes(cfg config.Config, shares map[string]string, changes 
 			if err := client.ValidateExcludePattern(rel); err != nil {
 				return nil, nil, fmt.Errorf("排除规则 %q 无效：请填写相对路径；支持 *、? 和独立一层的 **，例如 **/node_modules 或 **/*.log", entry)
 			}
+			// Existing absolute exclusions are literal even when their basename has glob characters.
+			literal := filepath.Join(root, filepath.FromSlash(rel))
+			if containsPath(cfg.Exclude, literal) {
+				paths = append(paths, literal)
+				continue
+			}
 			if strings.ContainsAny(rel, "*?") {
 				if !containsPath(patterns[name], rel) {
 					patterns[name] = append(patterns[name], rel)
@@ -69,7 +75,14 @@ func desktopUpdateExcludes(cfg config.Config, shares map[string]string, changes 
 		}
 		kept := result[:0]
 		for _, old := range result {
-			if !node.IsUnder(root, old) {
+			ownedByInner := false
+			for other, otherRoot := range cfg.Shares {
+				if other != name && otherRoot != root && node.IsUnder(root, otherRoot) && node.IsUnder(otherRoot, old) {
+					ownedByInner = true
+					break
+				}
+			}
+			if !node.IsUnder(root, old) || ownedByInner {
 				kept = append(kept, old)
 			}
 		}

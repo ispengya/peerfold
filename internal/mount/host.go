@@ -10,6 +10,8 @@ package mount
 
 import (
 	"fmt"
+	"github.com/ispengya/peerfold/internal/proto"
+	"runtime"
 	"sync"
 	"time"
 
@@ -448,18 +450,29 @@ func (h *cgofuseHost) Access(path string, mask uint32) int {
 	return 0
 }
 
-// Symlink creation is refused explicitly rather than falling through to the base
-// class's ENOSYS. Windows reports ENOSYS from this callback as STATUS_NOT_
-// SUPPORTED, and the Win32 layer turns that into a missing path, so a refusal
-// that cannot be told apart from a failed save is the wrong answer.
+// Relative symlinks are created on the owner. Both peers validate the text before
+// returning it to the kernel, which performs ordinary link resolution.
 func (h *cgofuseHost) Symlink(target string, newpath string) int {
-	h.trace("Symlink", newpath, "-EOPNOTSUPP")
-	return -EOPNOTSUPP
+	code := h.m.Symlink(target, newpath)
+	h.trace("Symlink", newpath, fmt.Sprint(code))
+	return code
+}
+
+func (h *cgofuseHost) Readlink(path string) (int, string) {
+	code, target := h.m.Readlink(path)
+	h.trace("Readlink", path, fmt.Sprint(code))
+	return code, target
 }
 
 func (h *cgofuseHost) Link(oldpath, newpath string) int {
-	h.trace("Link", newpath, "-EOPNOTSUPP")
-	return -EOPNOTSUPP
+	// FSKit returns EIO after a successful remote link. Refuse before mutation
+	// until the bridge can preserve kernel file identity reliably.
+	if runtime.GOOS == "darwin" {
+		return -EOPNOTSUPP
+	}
+	code := h.m.Link(oldpath, newpath)
+	h.trace("Link", newpath, fmt.Sprint(code))
+	return code
 }
 
 // Getpath reports the case of a path that Windows has normalized. This mount
@@ -471,12 +484,9 @@ func (h *cgofuseHost) Getpath(path string, fh uint64) (int, string) {
 	return 0, path
 }
 
-// Chflags, Utimens, and the two timestamp setters are issued by Windows as part
-// of an ordinary create. WinFsp turns an ENOSYS into a failed create before the
-// mount gets to write the file, so they report harmless success instead.
+// Utimens applies access/modification times remotely, including pending creates.
 func (h *cgofuseHost) Utimens(path string, tmsp []fuse.Timespec) int {
-	h.trace("Utimens", path, "0")
-	return 0
+	return h.Utimens3(path, tmsp, noHandle)
 }
 
 func (h *cgofuseHost) Chflags(path string, flags uint32) int {
@@ -485,13 +495,15 @@ func (h *cgofuseHost) Chflags(path string, flags uint32) int {
 }
 
 func (h *cgofuseHost) Setcrtime(path string, tmsp fuse.Timespec) int {
-	h.trace("Setcrtime", path, "0")
-	return 0
+	code := h.m.ExtraTime(path, "creation", proto.FileTime{Sec: int64(tmsp.Sec), Nsec: int64(tmsp.Nsec)}, noHandle)
+	h.trace("Setcrtime", path, fmt.Sprint(code))
+	return code
 }
 
 func (h *cgofuseHost) Setchgtime(path string, tmsp fuse.Timespec) int {
-	h.trace("Setchgtime", path, "0")
-	return 0
+	code := h.m.ExtraTime(path, "change", proto.FileTime{Sec: int64(tmsp.Sec), Nsec: int64(tmsp.Nsec)}, noHandle)
+	h.trace("Setchgtime", path, fmt.Sprint(code))
+	return code
 }
 
 func (h *cgofuseHost) Setvolume(path string, label string) int {
@@ -582,8 +594,29 @@ func (h *cgofuseHost) Seteainfo(path string, info *EaInfo) int {
 }
 
 func (h *cgofuseHost) Utimens3(path string, tmsp []fuse.Timespec, fh uint64) int {
-	h.trace("Utimens3", path, "0")
-	return 0
+	var times [2]proto.FileTime
+	if len(tmsp) == 0 {
+		times[0].Mode, times[1].Mode = "now", "now"
+	} else if len(tmsp) != 2 {
+		return -EINVAL
+	} else {
+		for i, t := range tmsp {
+			switch t.Nsec {
+			case fuse.UTIME_NOW:
+				times[i].Mode = "now"
+			case fuse.UTIME_OMIT:
+				times[i].Mode = "omit"
+			default:
+				if t.Nsec < 0 || t.Nsec >= 1e9 {
+					return -EINVAL
+				}
+				times[i].Sec, times[i].Nsec = int64(t.Sec), int64(t.Nsec)
+			}
+		}
+	}
+	code := h.m.Chtimes(path, times[0], times[1], fh)
+	h.trace("Utimens3", path, fmt.Sprint(code))
+	return code
 }
 
 func (h *cgofuseHost) Chmod3(path string, mode uint32, fh uint64) int {
@@ -597,18 +630,15 @@ func (h *cgofuseHost) Chown3(path string, uid, gid, fh uint32) int {
 }
 
 func (h *cgofuseHost) Setchgtime3(path string, tmsp fuse.Timespec, fh uint64) int {
-	h.trace("Setchgtime3", path, "0")
-	return 0
+	return h.Setchgtime(path, tmsp)
 }
 
 func (h *cgofuseHost) Setcrtime3(path string, tmsp fuse.Timespec, fh uint64) int {
-	h.trace("Setcrtime3", path, "0")
-	return 0
+	return h.Setcrtime(path, tmsp)
 }
 
 func (h *cgofuseHost) Setbkuptime3(path string, tmsp fuse.Timespec, fh uint64) int {
-	h.trace("Setbkuptime3", path, "0")
-	return 0
+	return h.m.ExtraTime(path, "backup", proto.FileTime{Sec: int64(tmsp.Sec), Nsec: int64(tmsp.Nsec)}, fh)
 }
 
 // Mknod is left to the base class: this mount creates files through the create
@@ -618,20 +648,16 @@ func (h *cgofuseHost) Mknod(path string, mode uint32, dev uint64) int {
 	return -ENOSYS
 }
 
-// Lock, Flock, Setxattr, Removexattr, and the Windows metadata callbacks below
-// accept the request and discard it because Windows issues them as part of
-// ordinary writes and creates, and WinFsp turns ENOSYS into a failed write or
-// create before the mount's own path runs. The federation does not preserve
-// locks or those attributes, so harmless success is the answer that keeps an
-// editor's save alive.
+// Locks are explicitly unsupported until distributed ownership and lifetime
+// semantics are implemented. Success here would falsely promise protection.
 func (h *cgofuseHost) Lock(path string, cmd int, lock *Lock_t, fh uint64) int {
-	h.trace("Lock", path, "0")
-	return 0
+	h.trace("Lock", path, "-EOPNOTSUPP")
+	return -EOPNOTSUPP
 }
 
 func (h *cgofuseHost) Flock(path string, cmd int, fh uint64) int {
-	h.trace("Flock", path, "0")
-	return 0
+	h.trace("Flock", path, "-EOPNOTSUPP")
+	return -EOPNOTSUPP
 }
 
 // Bmap is left to the base class: Windows does not issue block mapping for this

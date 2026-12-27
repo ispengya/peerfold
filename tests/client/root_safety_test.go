@@ -250,8 +250,8 @@ func TestHardLinkCannotExposeAnUnsharedFile(t *testing.T) {
 	if _, _, err := files.ReadAt("S", "alias", 0, -1); err == nil {
 		t.Fatal("read an unshared inode through a hard link")
 	}
-	if _, err := files.WriteAll("S", "alias", strings.NewReader("replacement")); err != nil {
-		t.Fatal(err)
+	if _, err := files.WriteAll("S", "alias", strings.NewReader("replacement")); err == nil {
+		t.Fatal("replaced a hard-link alias without preserving its inode relationship")
 	}
 	got, err := os.ReadFile(victim)
 	if err != nil || string(got) != "private" {

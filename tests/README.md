@@ -24,3 +24,15 @@ Linux 挂载适配器仍需 FUSE3 编译依赖，运行全量测试时使用 `-t
 
 新增测试文件放到对应分组，保留原始包名、`_test.go` 文件名和平台构建条件。
 新增分组时同时更新 `packages.json`。跨模块流程测试放 `e2e/`，真实驱动挂载测试放 `mount/`。
+
+macOS 的 FSKit 实机验收（会建立独立临时挂载，需已启用 macFUSE）：
+
+```sh
+PEERFOLD_E2E_WORKLOADS=1 go run ./tools/test -v -count=1 -timeout=8m -run '^TestDarwinRealBuildWorkloads$' ./internal/mount
+```
+
+该测试使用 `/private/tmp/peerfold-workloads-*` 隔离目录与动态 localhost 端口，退出时
+卸载磁盘，保留日志及构建产物。npm 使用本地构造的 300 文件包并离线 install/ci；
+Maven 使用独立临时仓库，首次运行会下载插件。需 PATH 中有 npm、node、mvn、java。
+覆盖创建、时间戳、软链接、明确拒绝的 FSKit 硬链接、依赖重装、内容校验、打包及
+再次构建。这是小型固定场景，不代表所有 npm/Maven 项目兼容。

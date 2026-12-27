@@ -91,6 +91,9 @@ func (f *FS) rootedPath(share, rel string, follow bool) (*os.Root, string, error
 	if err != nil {
 		return nil, "", err
 	}
+	if f.shares.Excluded(full) {
+		return nil, "", tokenForOSError(os.ErrNotExist)
+	}
 	name, err := filepath.Rel(f.realRoot(share), full)
 	if err != nil || !filepath.IsLocal(name) || name == "." {
 		return nil, "", fmt.Errorf("client: invalid share-relative path %q", rel)
@@ -319,7 +322,7 @@ func (f *FS) ReadAt(share, rel string, off int64, n int) ([]byte, os.FileInfo, e
 	if !info.Mode().IsRegular() {
 		return nil, nil, fmt.Errorf("client: refusing non-regular file %q", rel)
 	}
-	if err := checkSingleLink(fh, info); err != nil {
+	if err := f.checkSharedLinks(share, fh, info); err != nil {
 		return nil, nil, tokenForOSError(err)
 	}
 
@@ -348,6 +351,13 @@ func (f *FS) ReadAt(share, rel string, off int64, n int) ([]byte, os.FileInfo, e
 	// ReadAt returns io.EOF when it filled the buffer exactly to the end;
 	// the bytes are still valid, and the short-read semantics above mean EOF
 	// is not reported here.
+	after, err := fh.Stat()
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := f.checkSharedLinks(share, fh, after); err != nil {
+		return nil, nil, err
+	}
 	return buf[:got], info, nil
 }
 
@@ -374,13 +384,13 @@ const tempSuffix = ".peerfold.tmp"
 // existing name outright, symlink or not. The randomness also keeps two
 // concurrent writes to the same target from sharing one temporary file and
 // publishing each other's half-written bytes.
-func openTempFile(parent *os.Root, base string) (*os.File, string, error) {
+func openTempFile(parent *os.Root, _ string) (*os.File, string, error) {
 	for attempt := 0; attempt < 10; attempt++ {
 		var b [8]byte
 		if _, err := rand.Read(b[:]); err != nil {
-			return nil, "", fmt.Errorf("client: temporary file for %q: %w", base, err)
+			return nil, "", fmt.Errorf("client: temporary file: %w", err)
 		}
-		name := "." + base + "." + hex.EncodeToString(b[:]) + tempSuffix
+		name := ".peerfold-" + hex.EncodeToString(b[:]) + tempSuffix
 		fh, err := parent.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 		if err == nil {
 			return fh, name, nil
@@ -389,7 +399,7 @@ func openTempFile(parent *os.Root, base string) (*os.File, string, error) {
 			return nil, "", err
 		}
 	}
-	return nil, "", fmt.Errorf("client: temporary file for %q: no unique name after 10 attempts", base)
+	return nil, "", fmt.Errorf("client: temporary file: no unique name after 10 attempts")
 }
 
 // WriteAll replaces the file at rel with everything r produces, and returns how
@@ -445,14 +455,40 @@ func (f *FS) WriteAll(share, rel string, r io.Reader) (int64, error) {
 // then have to delete it, which is not the same operation at all: deleting can
 // fail, and what it deletes may be something else by then.
 func (f *FS) replaceAtomically(share, rel string, sink func(io.Writer) error, verify func() error, durable bool) error {
+	return f.replaceConditional(share, rel, sink, verify, durable, nil)
+}
+
+func (f *FS) replaceConditional(share, rel string, sink func(io.Writer) error, verify func() error, durable bool, expected *string) error {
 	parent, base, err := f.parentRoot(share, rel)
 	if err != nil {
 		return err
 	}
 	defer parent.Close()
+	mode := os.FileMode(0)
+	var originalInfo os.FileInfo
+	preserveMode := false
+	if old, statErr := parent.Lstat(base); statErr == nil && old.Mode().IsRegular() {
+		originalInfo = old
+		mode = old.Mode().Perm()
+		preserveMode = true
+	}
 	fh, tmp, err := openTempFile(parent, base)
 	if err != nil {
 		return err
+	}
+	if preserveMode {
+		if err := fh.Chmod(mode); err != nil {
+			_ = fh.Close()
+			_ = parent.Remove(tmp)
+			return err
+		}
+	}
+	if originalInfo != nil {
+		if err := preserveCreationTime(fh, originalInfo); err != nil {
+			_ = fh.Close()
+			_ = parent.Remove(tmp)
+			return err
+		}
 	}
 	// Every failure from here on has to remove the temporary file: a stray
 	// ".name.peerfold.tmp" would be indexed as a file of its own on the next
@@ -486,7 +522,39 @@ func (f *FS) replaceAtomically(share, rel string, sink func(io.Writer) error, ve
 		return fmt.Errorf("client: closing %q: %w", rel, err)
 	}
 	f.publishMu.Lock()
-	err = parent.Rename(tmp, base)
+	// Replacing one hard-link name would silently split its inode relationship.
+	if existing, openErr := parent.OpenFile(base, readOpenFlags(), 0); openErr == nil {
+		info, statErr := existing.Stat()
+		if statErr != nil {
+			err = statErr
+		} else if info.Mode().IsRegular() {
+			if singleErr := checkSingleLink(existing, info); singleErr != nil {
+				err = errtoken.With(errtoken.Unsupported, fmt.Errorf("cannot atomically replace a hard-linked file"))
+			}
+		}
+		_ = existing.Close()
+	}
+	if expected != nil && err == nil {
+		var current string
+		current, err = revisionAt(parent, base)
+		if err == nil && current != *expected {
+			err = revisionConflict()
+		}
+	}
+	if err == nil {
+		if expected != nil && *expected == "" {
+			// Hard-link publication is atomic create-if-absent on the owner.
+			err = parent.Link(tmp, base)
+			if os.IsExist(err) {
+				err = revisionConflict()
+			}
+			if err == nil {
+				err = parent.Remove(tmp)
+			}
+		} else {
+			err = parent.Rename(tmp, base)
+		}
+	}
 	f.publishMu.Unlock()
 	if err != nil {
 		_ = parent.Remove(tmp)
@@ -647,6 +715,10 @@ func (f *FS) Mkdir(share, rel string) error {
 
 // Rename moves a name inside the same pinned share.
 func (f *FS) Rename(share, oldRel, newRel string) error {
+	return f.renameConditional(share, oldRel, newRel, nil, nil)
+}
+
+func (f *FS) renameConditional(share, oldRel, newRel string, source, target *string) error {
 	root, oldName, err := f.rootedPath(share, oldRel, false)
 	if err != nil {
 		return err
@@ -654,6 +726,23 @@ func (f *FS) Rename(share, oldRel, newRel string) error {
 	_, newName, err := f.rootedPath(share, newRel, false)
 	if err != nil {
 		return err
+	}
+	f.publishMu.Lock()
+	defer f.publishMu.Unlock()
+	for _, check := range []struct {
+		name     string
+		expected *string
+	}{{oldName, source}, {newName, target}} {
+		if check.expected == nil {
+			continue
+		}
+		actual, err := revisionAt(root, check.name)
+		if err != nil {
+			return err
+		}
+		if actual != *check.expected {
+			return revisionConflict()
+		}
 	}
 	return tokenForOSError(root.Rename(oldName, newName))
 }

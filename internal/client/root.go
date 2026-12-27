@@ -36,10 +36,23 @@ func (sh Shares) walk(name, start string, visit fs.WalkDirFunc) error {
 	}
 	defer root.Close()
 	return fs.WalkDir(root.FS(), filepath.ToSlash(start), func(rel string, entry fs.DirEntry, walkErr error) error {
+		if os.IsNotExist(walkErr) {
+			return nil
+		}
 		if walkErr != nil {
 			return visit(rel, entry, walkErr)
 		}
 		info, err := root.Lstat(filepath.FromSlash(rel))
+		if os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil {
+			return visit(rel, entry, err)
+		}
+		info, err = enrichLinkInfo(root, filepath.FromSlash(rel), info)
+		if os.IsNotExist(err) {
+			return nil
+		}
 		if err != nil {
 			return visit(rel, entry, err)
 		}
@@ -59,7 +72,11 @@ func (sh Shares) lookup(path string) (os.FileInfo, error) {
 		return nil, err
 	}
 	defer root.Close()
-	return root.Lstat(rel)
+	info, err := root.Lstat(rel)
+	if err != nil {
+		return nil, err
+	}
+	return enrichLinkInfo(root, rel, info)
 }
 
 func (sh Shares) relative(path string) (string, string, error) {

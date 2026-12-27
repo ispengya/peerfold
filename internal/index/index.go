@@ -67,7 +67,11 @@ func (ix *Index) Apply(client string, nodes []node.Node) {
 			ix.clients[client] = m
 		}
 		if _, exists := m[n.Path]; !exists {
-			ix.addKidLocked(client, parentOf(n.Path), n.Path)
+			// Index implicit ancestors too: removal must include a subtree even
+			// when a peer published a child before its parent.
+			for child := n.Path; child != ""; child = parentOf(child) {
+				ix.addKidLocked(client, parentOf(child), child)
+			}
 		}
 		m[n.Path] = n
 	}
@@ -123,9 +127,9 @@ func (ix *Index) dropKidLocked(client, dir, p string) {
 // Remove deletes path and everything beneath it on client.
 //
 // The comparison is by path component, not by raw string prefix: removing
-// "Documents/sub" must not also delete "Documents/subway". Removing a path that
-// is not indexed is a no-op, and the empty path is not a stored key, so it
-// removes nothing; RemoveClient is what drops a whole client.
+// "Documents/sub" must not also delete "Documents/subway". A missing parent
+// still removes indexed descendants. An empty or invalid path removes nothing;
+// RemoveClient is what drops a whole client.
 func (ix *Index) Remove(client, path string) {
 	ix.mu.Lock()
 	defer ix.mu.Unlock()
@@ -133,21 +137,38 @@ func (ix *Index) Remove(client, path string) {
 }
 
 func (ix *Index) removeLocked(client, path string) {
+	if !validPath(path) {
+		return
+	}
 	m := ix.clients[client]
 	if m == nil {
 		return
 	}
-	ix.removeOneLocked(client, m, path)
-	prefix := path + "/"
-	for p := range m {
-		if strings.HasPrefix(p, prefix) {
-			ix.removeOneLocked(client, m, p)
+
+	// Walk the children index, including orphan subtrees whose parent is absent.
+	pending := []string{path}
+	for len(pending) > 0 {
+		p := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		for child := range ix.kids[client][p] {
+			pending = append(pending, child)
 		}
+		ix.removeOneLocked(client, m, p)
+		delete(ix.kids[client], p)
 	}
+
 	// The removed directory's own child set goes with it. A later path of the
 	// same name starts with no children, which is what a recreated empty
 	// directory looks like.
 	delete(ix.kids[client], path)
+	// Prune implicit ancestors once their last descendant is gone. They are
+	// traversal links, not real nodes, and must not retain deleted filenames.
+	for p := parentOf(path); p != ""; p = parentOf(p) {
+		if _, exists := m[p]; exists || len(ix.kids[client][p]) != 0 {
+			break
+		}
+		ix.dropKidLocked(client, parentOf(p), p)
+	}
 	// A client with no nodes left is gone as a key too. This keeps the
 	// comment on Clients honest, and stops a client that removed everything
 	// from looking present-but-empty.
@@ -160,9 +181,6 @@ func (ix *Index) removeLocked(client, path string) {
 // removeOneLocked deletes one node and its entry in its parent's child set.
 // The caller holds the write lock and is responsible for the subtree.
 func (ix *Index) removeOneLocked(client string, m map[string]node.Node, path string) {
-	if _, ok := m[path]; !ok {
-		return
-	}
 	delete(m, path)
 	ix.dropKidLocked(client, parentOf(path), path)
 }

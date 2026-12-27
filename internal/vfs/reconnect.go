@@ -112,12 +112,9 @@ func (m *FS) gaveUp(last error) {
 //     new counter starts low is not a reason to keep the old one -- it is the
 //     reason to drop it.
 //
-//  3. Dirty handles are discarded, and every path handed to the kernel is
-//     invalidated. The discard is the hard part and it is honest rather than
-//     clever: the buffer holds content the owner never received, and replaying it
-//     over whatever the owner's copy became while the connection was down would
-//     destroy data with no way to recover it. Each discarded path is reported so
-//     the loss is at least visible.
+//  3. Unsaved production snapshots are preserved and marked conflicted, so
+//     reconnect cannot replay them over a changed owner. Kernel paths are
+//     invalidated. Legacy non-versioned backends retain discard notifications.
 //
 // The refresh is the point of reconnecting at all. Events were missed while
 // disconnected, so the tree cannot be assumed unchanged; the kernel has to be told
@@ -138,6 +135,7 @@ func (m *FS) adopt(c Backend) {
 		delete(m.events, k)
 	}
 	m.lastSeq = 0
+	clear(m.localCommits)
 	m.mu.Unlock()
 
 	// The old connection is finished: its watch loop has been stopped, and the
@@ -155,19 +153,35 @@ func (m *FS) adopt(c Backend) {
 	m.startWatch()
 }
 
-// discardDirtyOnDisconnect drops every dirty handle and reports each path.
-//
-// The report is not optional. The write that filled the buffer reported success,
-// the mount is still there, and the content is now gone; a discard with nothing
-// in the log is indistinguishable from a save that worked. The hook is nil when
-// no host adapter is installed, which is the case for a FS built by a test,
-// and the discard still happens.
-//
-// The buffers are zeroed rather than left to the garbage collector, and each
-// entry is deleted rather than the map being replaced: a replacement would be one
-// assignment, but a concurrent write to the old map would then be lost with no
-// trace at all, while delete is safe under the lock this holds.
+// discardDirtyOnDisconnect preserves production snapshots and blocks replay.
+// Backends without versioning or a recovery directory use the legacy discard
+// notification path below.
 func (m *FS) discardDirtyOnDisconnect() {
+	// Production mounts retain versioned edits across reconnect. They must not
+	// be replayed automatically against a possibly changed owner.
+	_, versioned := m.call().(VersionedBackend)
+	if m.opts.RecoveryDir != "" || versioned {
+		m.namespaceMu.Lock()
+		defer m.namespaceMu.Unlock()
+		m.mu.Lock()
+		var handles []uint64
+		for fh, h := range m.files {
+			if !h.isClean() {
+				h.conflict = true
+				handles = append(handles, fh)
+			}
+		}
+		m.mu.Unlock()
+		for _, fh := range handles {
+			if err := m.preserveFailedClose(fh); err != nil {
+				log.Printf("mount: retaining handle %d after disconnect; recovery failed: %v", fh, err)
+			}
+		}
+		if len(handles) > 0 {
+			log.Printf("mount: retained %d unsaved handle(s) after disconnect; review recovery copies before saving", len(handles))
+		}
+		return
+	}
 	m.mu.Lock()
 	paths := make([]string, 0, len(m.files))
 	for _, h := range m.files {

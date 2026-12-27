@@ -96,6 +96,20 @@ func NewSharesWithPatterns(pairs []string, exclude []string, patterns map[string
 		}
 		sh.excluded = append(sh.excluded, filepath.Clean(abs))
 	}
+	for name, rules := range patterns {
+		if len(rules) == 0 {
+			continue
+		}
+		root, exists := sh.roots[name]
+		if !exists {
+			continue
+		}
+		for other, otherRoot := range sh.roots {
+			if other != name && (node.IsUnder(root, otherRoot) || node.IsUnder(otherRoot, root)) {
+				return Shares{}, fmt.Errorf("client: per-share exclusion rules require non-overlapping roots: %q and %q", name, other)
+			}
+		}
+	}
 	sh.patterns = make(map[string][]*regexp.Regexp, len(patterns))
 	for name, rules := range patterns {
 		if _, exists := sh.roots[name]; !exists {
@@ -283,6 +297,7 @@ func Scan(sh Shares, batch int, emit func([]node.Node) error) error {
 				return err
 			}
 			n := node.Node{
+				Nlink: metadataLinks(info),
 				Path:  name + "/" + filepath.ToSlash(rel),
 				Mode:  uint32(info.Mode()),
 				Mtime: info.ModTime().UnixNano(),

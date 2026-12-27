@@ -103,7 +103,8 @@ type chunkCache struct {
 	fhPath map[uint64]string
 	// gen is the current content generation of each path. It is bumped by
 	// invalidation; a chunk stored under an older generation is never read.
-	gen map[string]uint64
+	gen     map[string]uint64
+	nextGen uint64
 
 	// mu guards everything above.
 	//
@@ -149,9 +150,14 @@ func (c *chunkCache) bind(fh uint64, path string) {
 }
 
 func (c *chunkCache) bindLocked(fh uint64, path string) {
+	old := c.fhPath[fh]
 	c.fhPath[fh] = path
+	if old != "" && old != path {
+		c.pruneGenerationLocked(old)
+	}
 	if _, ok := c.gen[path]; !ok {
-		c.gen[path] = 1
+		c.nextGen++
+		c.gen[path] = c.nextGen
 	}
 }
 
@@ -163,7 +169,26 @@ func (c *chunkCache) unbind(fh uint64) {
 	c.unbindLocked(fh)
 }
 
-func (c *chunkCache) unbindLocked(fh uint64) { delete(c.fhPath, fh) }
+func (c *chunkCache) unbindLocked(fh uint64) {
+	p := c.fhPath[fh]
+	delete(c.fhPath, fh)
+	c.pruneGenerationLocked(p)
+}
+func (c *chunkCache) pruneGenerationLocked(path string) {
+	if len(c.byPath[path]) > 0 {
+		return
+	}
+	for _, p := range c.fhPath {
+		if p == path {
+			return
+		}
+	}
+	delete(c.gen, path)
+}
+func (c *chunkCache) bumpLocked(path string) {
+	c.nextGen++
+	c.gen[path] = c.nextGen
+}
 
 // generation returns the current content generation for a handle's path, or 0
 // when the handle is not bound. A fill remembers this value and stores its
@@ -243,7 +268,22 @@ func (c *chunkCache) getAt(fh uint64, unit int, chunk int64) ([]byte, bool) {
 	}
 	gen := c.gen[path]
 	first := chunk * int64(unit) / int64(cacheBlock)
-	out := make([]byte, 0, unit)
+	// Confirm presence before allocating; return a single immutable block directly.
+	size := 0
+	for i := 0; i < unit/cacheBlock; i++ {
+		data, ok := c.items[blockKey{path: path, gen: gen, block: first + int64(i)}]
+		if !ok {
+			return nil, false
+		}
+		size += len(data)
+		if len(data) < cacheBlock {
+			break
+		}
+	}
+	if size <= cacheBlock {
+		return c.getBlockLocked(blockKey{path: path, gen: gen, block: first})
+	}
+	out := make([]byte, 0, size)
 	for i := 0; i < unit/cacheBlock; i++ {
 		data, ok := c.getBlockLocked(blockKey{path: path, gen: gen, block: first + int64(i)})
 		if !ok {
@@ -380,6 +420,7 @@ func (c *chunkCache) removeElement(el *list.Element) {
 		}
 	}
 	c.order.Remove(el)
+	c.pruneGenerationLocked(k.path)
 }
 
 // invalidate discards every cached chunk for one path and starts a new
@@ -387,8 +428,9 @@ func (c *chunkCache) removeElement(el *list.Element) {
 func (c *chunkCache) invalidate(path string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.gen[path]++
+	c.bumpLocked(path)
 	c.dropPathLocked(path)
+	c.pruneGenerationLocked(path)
 }
 
 // invalidateTree discards path and everything beneath it, for a tombstone.
@@ -400,18 +442,20 @@ func (c *chunkCache) invalidateTree(path string) {
 	}
 	for p := range c.byPath {
 		if under(p) {
-			c.gen[p]++
+			c.bumpLocked(p)
 			c.dropPathLocked(p)
+			c.pruneGenerationLocked(p)
 		}
 	}
 	// A bound path with nothing cached still needs its generation bumped: a
 	// fill for it may be in flight, and a handle reading it may be open.
 	for _, p := range c.fhPath {
 		if under(p) {
-			c.gen[p]++
+			c.bumpLocked(p)
 		}
 	}
-	c.gen[path]++
+	c.bumpLocked(path)
+	c.pruneGenerationLocked(path)
 }
 
 // clear discards every cached byte. It is what a reconnect uses: events were
@@ -429,12 +473,10 @@ func (c *chunkCache) clear() {
 	c.order = list.New()
 	c.index = map[blockKey]*list.Element{}
 	c.byPath = map[string]map[blockKey]struct{}{}
-	for p := range c.gen {
-		c.gen[p]++
-	}
+	clear(c.gen)
 	for _, p := range c.fhPath {
 		if _, ok := c.gen[p]; !ok {
-			c.gen[p] = 1
+			c.bumpLocked(p)
 		}
 	}
 }
@@ -467,6 +509,7 @@ func (c *chunkCache) dropOpenLocked(fh uint64) {
 	}
 	c.dropPathLocked(path)
 	delete(c.fhPath, fh)
+	c.pruneGenerationLocked(path)
 }
 
 // total is the cached bytes across every file, which is the number the global
@@ -491,4 +534,33 @@ func (c *chunkCache) openTotal(fh uint64) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.bytes[c.fhPath[fh]]
+}
+
+// readRange copies a cached byte range without assembling a whole transfer unit.
+func (c *chunkCache) readRange(fh uint64, dst []byte, off int64) (int, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	path, ok := c.fhPath[fh]
+	if !ok {
+		return 0, false
+	}
+	gen := c.gen[path]
+	for total := 0; total < len(dst); {
+		pos := off + int64(total)
+		block := pos / int64(cacheBlock)
+		within := int(pos % int64(cacheBlock))
+		data, ok := c.getBlockLocked(blockKey{path: path, gen: gen, block: block})
+		if !ok {
+			return 0, false
+		}
+		if within >= len(data) {
+			return total, true
+		}
+		n := copy(dst[total:], data[within:])
+		total += n
+		if len(data) < cacheBlock || total == len(dst) {
+			return total, true
+		}
+	}
+	return 0, true
 }

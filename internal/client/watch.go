@@ -316,6 +316,7 @@ func (w *watch) addAndEmitTree(dir string) {
 		// vanished from a tree the scan had put it in.
 		kind := classify(info.Mode(), d.IsDir())
 		n := node.Node{
+			Nlink: metadataLinks(info),
 			Path:  rel,
 			Kind:  kind,
 			Mode:  uint32(info.Mode()),
@@ -415,6 +416,7 @@ func (w *watch) handle(ev fsnotify.Event) {
 		return
 	}
 	if info.IsDir() {
+		w.enqueue([]node.Node{{Path: rel, Kind: node.KindDir, Mode: uint32(info.Mode()), Mtime: info.ModTime().UnixNano()}})
 		if ev.Op&fsnotify.Create != 0 {
 			// Watch the new directory and report what is already inside it.
 			//
@@ -429,7 +431,6 @@ func (w *watch) handle(ev fsnotify.Event) {
 			// would have carried.
 			w.addAndEmitTree(ev.Name)
 		}
-		w.enqueue([]node.Node{{Path: rel, Kind: node.KindDir, Mode: uint32(info.Mode())}})
 		return
 	}
 	if !info.Mode().IsRegular() {
@@ -449,6 +450,7 @@ func (w *watch) handle(ev fsnotify.Event) {
 	w.enqueue([]node.Node{{
 		Path:  rel,
 		Kind:  node.KindFile,
+		Nlink: metadataLinks(info),
 		Size:  info.Size(),
 		Mode:  uint32(info.Mode()),
 		Mtime: info.ModTime().UnixNano(),
@@ -511,6 +513,7 @@ func (w *watch) flush() {
 		}
 		if info, err := w.sh.lookup(path); err == nil && info.Mode().IsRegular() {
 			n.Size, n.Mode, n.Mtime = info.Size(), uint32(info.Mode()), info.ModTime().UnixNano()
+			n.Nlink = metadataLinks(info)
 			w.pending[rel] = n
 		}
 	}

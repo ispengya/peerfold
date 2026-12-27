@@ -149,17 +149,17 @@ func TestCreateTimeOperationsDoNotFailTheMount(t *testing.T) {
 	if code := h.Chown("/a", 0, 0); code != 0 {
 		t.Errorf("Chown = %d, want 0: Windows sends this during create and an ENOSYS fails the create", code)
 	}
-	if code := h.Utimens("/a", []fuse.Timespec{{Sec: 1}, {Sec: 1}}); code != 0 {
-		t.Errorf("Utimens = %d, want 0: Windows sends this during create and an ENOSYS fails the create", code)
+	if code := h.Utimens("/a", []fuse.Timespec{{Sec: 1}, {Sec: 1}}); code != -EOPNOTSUPP {
+		t.Errorf("Utimens = %d, want unsupported when backend cannot apply timestamps", code)
 	}
 	if code := h.Chflags("/a", 0); code != 0 {
 		t.Errorf("Chflags = %d, want 0: Windows sends this during create and an ENOSYS fails the create", code)
 	}
-	if code := h.Setcrtime("/a", fuse.Timespec{Sec: 1}); code != 0 {
-		t.Errorf("Setcrtime = %d, want 0: Windows sends this during create and an ENOSYS fails the create", code)
+	if code := h.Setcrtime("/a", fuse.Timespec{Sec: 1}); code != -EOPNOTSUPP {
+		t.Errorf("Setcrtime = %d, want unsupported", code)
 	}
-	if code := h.Setchgtime("/a", fuse.Timespec{Sec: 1}); code != 0 {
-		t.Errorf("Setchgtime = %d, want 0: Windows sends this during create and an ENOSYS fails the create", code)
+	if code := h.Setchgtime("/a", fuse.Timespec{Sec: 1}); code != -EOPNOTSUPP {
+		t.Errorf("Setchgtime = %d, want unsupported", code)
 	}
 	if code := h.Setvolume("/a", "peerfold"); code != 0 {
 		t.Errorf("Setvolume = %d, want 0: Windows sends this during create and an ENOSYS fails the create", code)
@@ -176,14 +176,14 @@ func TestCreateTimeOperationsDoNotFailTheMount(t *testing.T) {
 	if code := h.Mkdir("/a", 0o755); code != 0 {
 		t.Errorf("Mkdir = %d, want 0: Windows sends directory creation during create and an ENOSYS fails it", code)
 	}
-	if code := h.Setchgtime3("/a", fuse.Timespec{Sec: 1}, 0); code != 0 {
-		t.Errorf("Setchgtime3 = %d, want 0: Windows sends this during create and an ENOSYS fails the create", code)
+	if code := h.Setchgtime3("/a", fuse.Timespec{Sec: 1}, 0); code != -EOPNOTSUPP {
+		t.Errorf("Setchgtime3 = %d, want unsupported", code)
 	}
-	if code := h.Setcrtime3("/a", fuse.Timespec{Sec: 1}, 0); code != 0 {
-		t.Errorf("Setcrtime3 = %d, want 0: Windows sends this during create and an ENOSYS fails the create", code)
+	if code := h.Setcrtime3("/a", fuse.Timespec{Sec: 1}, 0); code != -EOPNOTSUPP {
+		t.Errorf("Setcrtime3 = %d, want unsupported", code)
 	}
-	if code := h.Setbkuptime3("/a", fuse.Timespec{Sec: 1}, 0); code != 0 {
-		t.Errorf("Setbkuptime3 = %d, want 0: Windows sends this during create and an ENOSYS fails the create", code)
+	if code := h.Setbkuptime3("/a", fuse.Timespec{Sec: 1}, 0); code != -EOPNOTSUPP {
+		t.Errorf("Setbkuptime3 = %d, want unsupported", code)
 	}
 }
 

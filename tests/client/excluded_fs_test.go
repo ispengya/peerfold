@@ -54,3 +54,31 @@ func TestExcludedPathsCannotBeAccessedOrRecreated(t *testing.T) {
 		t.Fatalf("visible file inaccessible: %q %v", data, err)
 	}
 }
+
+func TestExcludedTargetCannotBeReadThroughSymlinkAlias(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "cache"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(root, "cache/data"), []byte("hidden"), 0600)
+	if err := os.Symlink("cache", filepath.Join(root, "alias")); err != nil {
+		t.Skip(err)
+	}
+	sh, err := client.NewSharesWithPatterns([]string{"S=" + root}, nil, map[string][]string{"S": {"cache"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := client.NewFS(sh)
+	defer f.Close()
+	if _, _, err := f.ReadAt("S", "alias/data", 0, 10); err == nil {
+		t.Fatal("excluded target read through alias")
+	}
+}
+func TestOverlappingRootsRejectAmbiguousPerShareRules(t *testing.T) {
+	root := t.TempDir()
+	inner := filepath.Join(root, "sub")
+	os.Mkdir(inner, 0700)
+	if _, err := client.NewSharesWithPatterns([]string{"outer=" + root, "inner=" + inner}, nil, map[string][]string{"outer": {"**/cache"}}); err == nil {
+		t.Fatal("ambiguous per-share policy accepted")
+	}
+}

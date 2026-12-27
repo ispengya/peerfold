@@ -31,6 +31,11 @@ type Router struct {
 	clients map[string]*clientLink
 }
 
+func (r *Router) supports(name, capability string) bool {
+	c, ok := r.connOf(name)
+	return ok && c.Supports(capability)
+}
+
 // clientLink is one connected client as the router sees it: the connection to
 // write on and the forwarded requests waiting for an answer.
 type clientLink struct {
@@ -234,6 +239,8 @@ func (r *Router) complete(name string, env proto.Envelope, onEvent func(proto.En
 			if streamErr == nil {
 				streamErr = err
 			}
+		} else if tail.ID != env.ID || tail.Kind != env.Kind {
+			streamErr = fmt.Errorf("read acknowledgement is out of order")
 		} else if tail.Err != "" && env.Err == "" {
 			streamErr = fmt.Errorf("%s", tail.Err)
 		}
@@ -265,8 +272,15 @@ func (r *Router) complete(name string, env proto.Envelope, onEvent func(proto.En
 	//
 	// RecvEvent, not Recv: this is the other place an update can land, and Recv
 	// would skip it into nothing.
-	if _, err := link.conn.RecvEvent(handle); err != nil {
-		_ = err
+	tail, err := link.conn.RecvEvent(handle)
+	if env.Err == "" {
+		if err != nil {
+			env.Err = fmt.Sprintf("incomplete write acknowledgement: %v", err)
+		} else if tail.ID != env.ID || tail.Kind != env.Kind {
+			env.Err = "write acknowledgement is out of order"
+		} else {
+			env.Err = tail.Err
+		}
 	}
 	f.ch <- settled{env: env}
 	return true
@@ -327,7 +341,7 @@ func (r *Router) settle(name string, id uint64, reply proto.Envelope, reason err
 // matched both would have the server read its own request as the answer to it.
 func isWriteRequest(kind string) bool {
 	switch kind {
-	case proto.KindWrite, proto.KindMkdir, proto.KindRemove, proto.KindRename:
+	case proto.KindWrite, proto.KindMkdir, proto.KindRemove, proto.KindRename, proto.KindChtimes, proto.KindSymlink, proto.KindLink:
 		return true
 	}
 	return false

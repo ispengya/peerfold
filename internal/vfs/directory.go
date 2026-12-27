@@ -12,6 +12,7 @@ import (
 // It never performs remote IO; FS coordinates fetches outside this lock.
 type directoryCache struct {
 	mu              sync.Mutex
+	revision        uint64
 	entries         map[string]dirCacheEntry
 	inflight        map[string]*listingCall
 	prefetchTokens  chan struct{}
@@ -36,9 +37,10 @@ func newDirectoryCache(ttl time.Duration) *directoryCache {
 // because Explorer refreshes attributes far more often than a directory
 // actually changes.
 type dirCacheEntry struct {
-	children []node.Node
-	byName   map[string]node.Node
-	fetched  time.Time
+	children  []node.Node
+	byName    map[string]node.Node
+	positions map[string]int
+	fetched   time.Time
 }
 
 // listingCall is one in-flight List for a directory. Concurrent callers that
@@ -81,6 +83,7 @@ func (d *directoryCache) invalidateListings(path string) {
 		return
 	}
 	d.mu.Lock()
+	d.revision++
 	delete(d.entries, path)
 	if parent, _, err := SplitParent(path); err == nil {
 		delete(d.entries, parent)
@@ -107,6 +110,7 @@ func (d *directoryCache) applyListingEvents(changed []node.Node, subtrees []stri
 
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.revision++
 
 	deleted := make(map[string]struct{}, len(subtrees))
 	for _, p := range subtrees {
@@ -137,7 +141,6 @@ func (d *directoryCache) applyListingEvents(changed []node.Node, subtrees []stri
 			continue
 		}
 		d.upsertListingChildLocked(&e, base, n)
-		e.fetched = time.Now()
 		d.entries[parent] = e
 	}
 }
@@ -148,13 +151,19 @@ func (d *directoryCache) applyListingEvents(changed []node.Node, subtrees []stri
 // full path. Both are safe only because listDir stores children under the
 // mount's own path spelling; see the rebuild there.
 func (d *directoryCache) upsertListingChildLocked(e *dirCacheEntry, base string, n node.Node) {
+
 	e.byName[base] = n
-	for i := range e.children {
-		if e.children[i].Path == n.Path {
-			e.children[i] = n
-			return
+	if e.positions == nil {
+		e.positions = make(map[string]int, len(e.children))
+		for i, c := range e.children {
+			e.positions[c.Path] = i
 		}
 	}
+	if i, ok := e.positions[n.Path]; ok {
+		e.children[i] = n
+		return
+	}
+	e.positions[n.Path] = len(e.children)
 	e.children = append(e.children, n)
 }
 
@@ -176,7 +185,7 @@ func (d *directoryCache) removeListingChildLocked(p string) {
 		}
 	}
 	e.children = kept
-	e.fetched = time.Now()
+	e.positions = nil
 	d.entries[parent] = e
 }
 
@@ -187,6 +196,7 @@ func (d *directoryCache) removeListingChildLocked(p string) {
 // pending overlay is what makes the new name visible there.
 func (d *directoryCache) forgetListing(p string) {
 	d.mu.Lock()
+	d.revision++
 	delete(d.entries, p)
 	d.mu.Unlock()
 }
@@ -219,6 +229,7 @@ func (d *directoryCache) updateListingChild(p string, size, mtime int64) {
 	if !ok {
 		return
 	}
+	d.revision++
 	n.Size = size
 	n.Mtime = mtime
 	e.byName[base] = n
@@ -254,6 +265,7 @@ func (d *directoryCache) dropListingSubtreeLocked(path string) {
 // tree, so an entry from the old connection must not answer for the new one.
 func (d *directoryCache) clearListings() {
 	d.mu.Lock()
+	d.revision++
 	d.entries = map[string]dirCacheEntry{}
 	d.mu.Unlock()
 }

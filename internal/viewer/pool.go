@@ -178,7 +178,8 @@ func (p *ConnPool) release(v *Viewer, callErr error) {
 	closed := p.closed
 	p.mu.Unlock()
 
-	if callErr != nil || closed {
+	var remote *remoteError
+	if (callErr != nil && !errors.As(callErr, &remote)) || closed {
 		_ = v.Close()
 		p.mu.Lock()
 		p.created--

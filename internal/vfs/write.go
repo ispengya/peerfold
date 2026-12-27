@@ -1,7 +1,12 @@
 package vfs
 
 import (
+	"fmt"
+	"log"
+	"strings"
+
 	"github.com/ispengya/peerfold/internal/node"
+	"github.com/ispengya/peerfold/internal/proto"
 )
 
 // ---------------------------------------------------------------- the write path
@@ -89,10 +94,25 @@ func (m *FS) Create(path string, mode uint32, access int) (uint64, int) {
 	if lookupCode == 0 && existing.Kind == node.KindDir {
 		return 0, -EISDIR
 	}
+	if lookupCode == 0 && existing.Nlink > 1 {
+		return 0, -EOPNOTSUPP
+	}
+	var revision string
+	versioned, hasVersions := m.call().(VersionedBackend)
+	if hasVersions {
+		if lookupCode != 0 && lookupCode != -ENOENT {
+			return 0, lookupCode
+		}
+		revision, err = versioned.Revision(cleaned)
+		if err != nil {
+			return 0, errnoFor(err)
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	fh := m.newHandleLocked(cleaned, node.KindFile)
 	h, _ := m.files[fh]
+	h.revision, h.revisionKnown = revision, hasVersions
 	h.readOnly = access != OReadWrite
 	if lookupCode != 0 {
 		// The name is not in the index: this is a create, and the new name is
@@ -126,9 +146,27 @@ func (m *FS) Create(path string, mode uint32, access int) (uint64, int) {
 		h.dirtyVersion = h.version
 		h.loaded = true
 	}
+	if hasVersions {
+		size, err := proto.RevisionSize(revision)
+		if err != nil {
+			m.closeHandle(fh)
+			return 0, -EIO
+		}
+		h.size, h.contentSize = size, size
+		h.loaded = size == 0
+		h.writes = map[int64][]byte{}
+	}
+	if !hasVersions {
+		if size, ok := m.pendingUploaded[cleaned]; ok {
+			h.size = size
+			h.contentSize = size
+			h.loaded = size == 0
+		}
+	}
 	// A tombstone from an earlier delete must not shadow a name the caller is
 	// creating again before the owner's event arrives.
 	delete(m.events, cleaned)
+	delete(m.localCommits, cleaned)
 	// The parent listing is deliberately kept. A name this mount creates is
 	// visible through pendingPaths to lookup and through the pending overlay to
 	// Readdir, and the owner's event upserts it into the cached listing when it
@@ -169,10 +207,12 @@ func (m *FS) Write(path string, buf []byte, off int64, fh uint64) int {
 		return -EIO
 	}
 
+	m.namespaceMu.RLock()
 	m.mu.Lock()
 	h, ok := m.files[fh]
 	if !ok {
 		m.mu.Unlock()
+		m.namespaceMu.RUnlock()
 		// A path-form write on a name whose index entry has not caught up still
 		// has to become a whole-file upload. writeThroughPath handles that via
 		// the pending table, so the fallback is reached below without holding
@@ -180,6 +220,28 @@ func (m *FS) Write(path string, buf []byte, off int64, fh uint64) int {
 		if fh != noHandle {
 			return m.writeThroughPath(path, buf, off)
 		}
+		return -EBADF
+	}
+	defer m.namespaceMu.RUnlock()
+	if h.kind == node.KindDir {
+		m.mu.Unlock()
+		return -EISDIR
+	}
+	if h.readOnly {
+		m.mu.Unlock()
+		return -EBADF
+	}
+	if h.linked {
+		m.mu.Unlock()
+		return -EOPNOTSUPP
+	}
+	m.mu.Unlock()
+	if err := m.ensureRevision(h); err != nil {
+		return errnoFor(err)
+	}
+	m.mu.Lock()
+	if m.files[fh] != h {
+		m.mu.Unlock()
 		return -EBADF
 	}
 	if h.kind == node.KindDir {
@@ -200,10 +262,8 @@ func (m *FS) Write(path string, buf []byte, off int64, fh uint64) int {
 	// A write that covers the whole existing file is the exception: there are
 	// no untouched bytes to preserve, so a tool that rewrites a large file in
 	// one go does not have to fetch the copy it is replacing.
-	if !h.loaded && off == 0 && int64(len(buf)) >= h.size {
-		h.loaded = true
-	}
-	if !h.loaded {
+	fullOverwrite := !h.loaded && off == 0 && int64(len(buf)) >= h.size
+	if !h.loaded && !fullOverwrite {
 		m.mu.Unlock()
 		if err := m.ensureLoaded(h); err != nil {
 			return errnoFor(err)
@@ -228,7 +288,18 @@ func (m *FS) Write(path string, buf []byte, off int64, fh uint64) int {
 	// converted here rather than making the handle carry both meanings: a handle
 	// status of zero and a byte count of zero are different answers, and a caller
 	// that confused them would report every successful write as a no-op.
+	if off > int64(h.writeLimit) || int64(len(buf)) > int64(h.writeLimit)-off {
+		m.mu.Unlock()
+		return -ENOSPC
+	}
+	if err := m.prepareBufferLocked(h, max(h.size, off+int64(len(buf)))); err != nil {
+		m.mu.Unlock()
+		return -ENOSPC
+	}
 	code := h.write(off, buf)
+	if code == 0 && fullOverwrite {
+		h.loaded = true
+	}
 	m.mu.Unlock()
 	if code != 0 {
 		return code
@@ -286,7 +357,13 @@ func (m *FS) writeThroughPath(path string, buf []byte, off int64) int {
 	} else if pending {
 		// A pending name with no uploaded body is a file this mount created and
 		// has not flushed. Its complete content is empty.
-		h.loaded = true
+		if size, uploaded := m.pendingUploaded[cleaned]; uploaded {
+			h.size = size
+			h.contentSize = size
+			h.loaded = size == 0
+		} else {
+			h.loaded = true
+		}
 	}
 	m.mu.Unlock()
 	// The owner's bytes are loaded so a partial write does not become the whole
@@ -301,6 +378,11 @@ func (m *FS) writeThroughPath(path string, buf []byte, off int64) int {
 	}
 
 	m.mu.Lock()
+	if err := m.prepareBufferLocked(h, max(h.size, off+int64(len(buf)))); err != nil {
+		m.closeHandle(fh)
+		m.mu.Unlock()
+		return -ENOSPC
+	}
 	code = h.write(off, buf)
 	m.mu.Unlock()
 
@@ -311,6 +393,11 @@ func (m *FS) writeThroughPath(path string, buf []byte, off int64) int {
 		return code
 	}
 	flushed := m.flush(fh)
+	if flushed != 0 {
+		if err := m.preserveFailedClose(fh); err != nil {
+			return flushed
+		}
+	}
 	m.mu.Lock()
 	m.closeHandle(fh)
 	m.mu.Unlock()
@@ -330,15 +417,30 @@ func (m *FS) writeThroughPath(path string, buf []byte, off int64) int {
 // A file the index believed was empty is allowed to be non-empty on the owner,
 // which is what a stale index looks like; that is trusted and seeded.
 //
-// Any other failure leaves the buffer empty, which would make the write that
-// follows replace the file with itself. An error from a caller that answered at
-// least partly is treated as a success for that reason: the partial content is
-// closer to the truth than zeros. A caller that failed outright is reported, so
-// the caller of this function can refuse the operation rather than destroy the
-// file.
+// A read-modify-write requires the entire original. A partial read must never
+// be promoted to a complete writable snapshot.
 func (m *FS) loadContent(h *openFile) error {
-	body, _, err := m.readPath(h.path)
-	if err != nil && len(body) == 0 {
+	if err := m.ensureRevision(h); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	path, expected, limit, version := h.path, h.contentSize, h.writeLimit, h.version
+	threshold := m.opts.WriteMemoryLimit
+	if threshold <= 0 {
+		threshold = 1 << 20
+	}
+	spooled := h.spoolDir != "" && expected > int64(threshold)
+	// A known revision pins the original length. Do not allocate up to the
+	// larger configured ceiling if a concurrently replaced owner file grows.
+	if h.revisionKnown && expected >= 0 && expected < int64(limit) {
+		limit = int(expected)
+	}
+	m.mu.Unlock()
+	if spooled {
+		return m.loadSpoolContent(h, path, expected, limit, version)
+	}
+	body, _, err := m.readPathBounded(path, limit)
+	if err != nil {
 		return err
 	}
 	m.mu.Lock()
@@ -349,8 +451,27 @@ func (m *FS) loadContent(h *openFile) error {
 		// installing this copy would overwrite it.
 		return nil
 	}
+	if h.path != path || h.version != version {
+		return fmt.Errorf("file changed while loading original content")
+	}
+	if int64(len(body)) < expected {
+		return fmt.Errorf("incomplete original content: got %d bytes, expected at least %d", len(body), expected)
+	}
+	if h.revisionKnown && contentRevision(body) != h.revision {
+		return fmt.Errorf("econflict: original content changed while loading")
+	}
 	if len(body) > 0 {
-		h.writes[0] = append([]byte(nil), body...)
+		if err := m.prepareBufferLocked(h, int64(len(body))); err != nil {
+			return err
+		}
+		if h.spool != nil {
+			if _, err := h.spool.WriteAt(body, 0); err != nil {
+				h.storageErr = err
+				return err
+			}
+		} else {
+			h.writes[0] = body
+		}
 		h.size = int64(len(body))
 	}
 	h.loaded = true
@@ -367,10 +488,12 @@ func (m *FS) loadContent(h *openFile) error {
 // over everything the write did not cover. A handle whose size is zero needs
 // nothing fetched -- empty is complete -- and is simply marked loaded.
 //
-// loadMu collapses concurrent first writes on one handle into one load. The
-// second caller waits, then finds loaded set and writes into the buffer the
-// first one installed.
+// loadMu prevents duplicate initial content loads. Publication is ordered
+// separately so network IO never holds the filesystem state lock.
 func (m *FS) ensureLoaded(h *openFile) error {
+	if err := m.ensureRevision(h); err != nil {
+		return err
+	}
 	m.mu.Lock()
 	if h.loaded || h.size == 0 {
 		h.loaded = true
@@ -400,18 +523,19 @@ func (m *FS) ensureLoaded(h *openFile) error {
 // count as an empty result rather than an error, so forwarding -1 would work by
 // accident and forwarding 0 would silently return nothing.
 func (m *FS) readPath(path string) ([]byte, int64, error) {
+	return m.readPathBounded(path, m.opts.WriteLimit)
+}
+func (m *FS) readPathBounded(path string, limit int) ([]byte, int64, error) {
 	var out []byte
 	var off int64
 	unit := m.readChunk()
 	for {
 		chunk, err := m.call().Read(path, off, unit)
 		if err != nil {
-			if len(out) > 0 {
-				// A partial read is worth more than none: it is at least the
-				// file's beginning.
-				return out, int64(len(out)), nil
-			}
-			return nil, 0, err
+			return out, int64(len(out)), err
+		}
+		if len(chunk) > limit-len(out) {
+			return nil, 0, fmt.Errorf("file exceeds write buffer limit")
 		}
 		if len(chunk) == 0 {
 			return out, int64(len(out)), nil
@@ -436,9 +560,52 @@ func (m *FS) Truncate(path string, size int64, fh uint64) int {
 		return -EINVAL
 	}
 
+	m.namespaceMu.RLock()
 	m.mu.Lock()
 	h, ok := m.files[fh]
 	if ok {
+		defer m.namespaceMu.RUnlock()
+		if h.linked {
+			m.mu.Unlock()
+			return -EOPNOTSUPP
+		}
+		if h.readOnly {
+			m.mu.Unlock()
+			return -EBADF
+		}
+		if h.kind == node.KindDir {
+			m.mu.Unlock()
+			return -EISDIR
+		}
+		if m.isDisconnected {
+			m.mu.Unlock()
+			return -EIO
+		}
+		m.mu.Unlock()
+		if err := m.ensureRevision(h); err != nil {
+			return errnoFor(err)
+		}
+		m.mu.Lock()
+		if m.files[fh] != h {
+			m.mu.Unlock()
+			return -EBADF
+		}
+		if h.readOnly {
+			m.mu.Unlock()
+			return -EBADF
+		}
+		if h.kind == node.KindDir {
+			m.mu.Unlock()
+			return -EISDIR
+		}
+		if m.isDisconnected {
+			m.mu.Unlock()
+			return -EIO
+		}
+		if size > int64(h.writeLimit) {
+			m.mu.Unlock()
+			return -ENOSPC
+		}
 		clean := h.isClean()
 		loaded := h.loaded
 		m.mu.Unlock()
@@ -466,11 +633,16 @@ func (m *FS) Truncate(path string, size int64, fh uint64) int {
 			m.mu.Unlock()
 			return -EBADF
 		}
+		if err := m.prepareBufferLocked(h, size); err != nil {
+			m.mu.Unlock()
+			return -ENOSPC
+		}
 		n := h.truncateTo(size)
 		m.mu.Unlock()
 		return n
 	}
 	m.mu.Unlock()
+	m.namespaceMu.RUnlock()
 
 	cleaned, err := Clean(path)
 	if err != nil {
@@ -483,6 +655,9 @@ func (m *FS) Truncate(path string, size int64, fh uint64) int {
 	if n.Kind == node.KindDir {
 		return -EISDIR
 	}
+	if n.Nlink > 1 {
+		return -EOPNOTSUPP
+	}
 
 	m.mu.Lock()
 	tmp := m.newHandleLocked(cleaned, n.Kind)
@@ -490,6 +665,12 @@ func (m *FS) Truncate(path string, size int64, fh uint64) int {
 	th.size = n.Size
 	th.contentSize = n.Size
 	m.mu.Unlock()
+	if err := m.ensureRevision(th); err != nil {
+		m.mu.Lock()
+		m.closeHandle(tmp)
+		m.mu.Unlock()
+		return errnoFor(err)
+	}
 
 	// Truncating to zero needs no bytes at all. Anything longer keeps a prefix
 	// of the current content, so it has to be fetched first.
@@ -503,6 +684,11 @@ func (m *FS) Truncate(path string, size int64, fh uint64) int {
 	}
 
 	m.mu.Lock()
+	if err := m.prepareBufferLocked(th, size); err != nil {
+		m.closeHandle(tmp)
+		m.mu.Unlock()
+		return -ENOSPC
+	}
 	res := th.truncateTo(size)
 	m.mu.Unlock()
 
@@ -513,6 +699,11 @@ func (m *FS) Truncate(path string, size int64, fh uint64) int {
 		return res
 	}
 	code = m.flush(tmp)
+	if code != 0 {
+		if err := m.preserveFailedClose(tmp); err != nil {
+			return code
+		}
+	}
 	m.mu.Lock()
 	m.closeHandle(tmp)
 	m.mu.Unlock()
@@ -554,12 +745,22 @@ func (m *FS) Flush(path string, fh uint64) int {
 
 // Release uploads the handle's writes and then forgets the handle.
 //
-// The handle is freed even when the upload fails. Leaving it in the table would
-// leak it for the life of the mount, and the kernel has already finished with
-// the descriptor, so a later write could arrive for a handle it believes is
-// gone. The failure is still reported, because the content did not land.
+// Production mounts preserve failed snapshots in RecoveryDir before freeing
+// the handle. A recovery failure retains the last in-memory copy and returns
+// the original save error. Backends without recovery retain legacy behaviour.
 func (m *FS) Release(path string, fh uint64) int {
 	code := m.flush(fh)
+	m.mu.Lock()
+	if h := m.files[fh]; h != nil && !h.isClean() && code == 0 {
+		code = -EIO
+	}
+	m.mu.Unlock()
+	if code != 0 {
+		if err := m.preserveFailedClose(fh); err != nil {
+			log.Printf("mount: retaining unsaved handle %d: recovery failed: %v", fh, err)
+			return code
+		}
+	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -571,6 +772,9 @@ func (m *FS) Release(path string, fh uint64) int {
 	blocked := ""
 	if !h.isClean() {
 		blocked = h.path
+		if m.opts.RecoveryDir != "" && (!h.recovered || h.recoveredVersion != h.version) {
+			return -EIO
+		}
 	}
 	m.closeHandle(fh)
 	if code == 0 && blocked != "" {
@@ -716,7 +920,7 @@ func (m *FS) Unlink(path string) int {
 		if !pending {
 			return -ENOENT
 		}
-		if pendingKind != node.KindFile {
+		if pendingKind == node.KindDir {
 			return -EISDIR
 		}
 	} else if kind == node.KindDir {
@@ -725,6 +929,17 @@ func (m *FS) Unlink(path string) int {
 	if code := m.flushPath(cleaned); code != 0 {
 		return code
 	}
+	m.namespaceMu.Lock()
+	defer m.namespaceMu.Unlock()
+	m.mu.Lock()
+	for _, h := range m.files {
+		if h.path == cleaned && !h.isClean() {
+			m.mu.Unlock()
+			return -EIO
+		}
+	}
+	m.mu.Unlock()
+
 	if err := m.call().Remove(cleaned); err != nil && errnoFor(err) != -ENOENT {
 		return errnoFor(err)
 	}
@@ -736,6 +951,8 @@ func (m *FS) Unlink(path string) int {
 	// the exact window the tombstone exists to close.
 	delete(m.pendingPaths, cleaned)
 	delete(m.pendingContent, cleaned)
+	delete(m.pendingUploaded, cleaned)
+	delete(m.localCommits, cleaned)
 	// The owner's watch event arrives a round trip later. Until then the
 	// server's index still lists this name, so the tombstone is what keeps
 	// lookup and Readdir from bringing it back.
@@ -748,11 +965,8 @@ func (m *FS) Unlink(path string) int {
 
 // Rmdir removes an empty directory.
 //
-// The emptiness check is the index's, not the owner's, so a directory that grew
-// on the owner since the last scan can be reported as empty and then refused by
-// the owner. That refusal is passed through rather than flattened: the caller
-// gets the truth from the layer that has it. The proactive check exists so the
-// common case does not cost a round trip.
+// Emptiness is checked by the owner's Remove, atomically with deletion. An index
+// listing can still contain children this mount has just removed during a clean.
 func (m *FS) Rmdir(path string) int {
 	if m.offline() {
 		return -EIO
@@ -792,13 +1006,8 @@ func (m *FS) Rmdir(path string) int {
 	if n.Kind != node.KindDir {
 		return -ENOTDIR
 	}
-	children, err := m.call().List(cleaned)
-	if err != nil {
-		return errnoFor(err)
-	}
-	if len(children) > 0 {
-		return -ENOTEMPTY
-	}
+	// Only the owner can decide emptiness atomically. Its index may still list
+	// children that this mount has just removed during npm ci / clean.
 	if err := m.call().Remove(cleaned); err != nil {
 		return errnoFor(err)
 	}
@@ -849,9 +1058,18 @@ func (m *FS) Rename(oldPath, newPath string) int {
 	// source through the wire would report ENOENT even though the caller just
 	// created it. The pending table is therefore the authority for a pending
 	// source's existence; the wire is asked only when the source is not pending.
+	sourceSize := int64(0)
+	resolvedKind := node.KindFile
+	if n, code := m.lookupEntry(oldClean, true); code == 0 {
+		sourceSize = n.Size
+		resolvedKind = n.Kind
+	}
 	m.mu.Lock()
 	sourceKind, sourcePending := m.pendingPaths[oldClean]
 	_, sourceFlushed := m.pendingContent[oldClean]
+	if _, ok := m.pendingUploaded[oldClean]; ok {
+		sourceFlushed = true
+	}
 	m.mu.Unlock()
 	if !sourcePending {
 		if _, present := m.kindAt(oldClean); !present {
@@ -869,24 +1087,78 @@ func (m *FS) Rename(oldPath, newPath string) int {
 	if _, _, code := m.lookupParent(newClean); code != 0 {
 		return code
 	}
+	var sourceRevision, targetRevision *string
+	conditional, hasConditional := m.call().(interface {
+		RenameConditional(string, string, *string, *string) error
+	})
+	if versioned, ok := m.call().(VersionedBackend); ok && resolvedKind == node.KindFile {
+		if !hasConditional {
+			return -EOPNOTSUPP
+		}
+		source, err := versioned.Revision(oldClean)
+		if err != nil {
+			return errnoFor(err)
+		}
+		target, err := versioned.Revision(newClean)
+		if err != nil {
+			return errnoFor(err)
+		}
+		sourceRevision, targetRevision = &source, &target
+	}
 	// The source's content has to reach the owner before the name does. The
 	// target is flushed as well: its bytes are about to be replaced, and a handle
 	// still holding them would put them back.
-	if code := m.flushPath(oldClean); code != 0 {
+	if code := m.flushSubtree(oldClean); code != 0 {
 		return code
 	}
 	if code := m.flushPath(newClean); code != 0 {
 		return code
 	}
+	// Finish all old-path commits before moving the namespace. No save may publish
+	// to the old spelling after this point.
+	m.namespaceMu.Lock()
+	defer m.namespaceMu.Unlock()
+	m.mu.Lock()
+	for _, h := range m.files {
+		if h.path == oldClean {
+			sourceSize = h.size
+			if h.revisionKnown && sourceRevision != nil {
+				value := h.revision
+				sourceRevision = &value
+			}
+		}
+		if h.path == newClean && h.revisionKnown && targetRevision != nil {
+			value := h.revision
+			targetRevision = &value
+		}
+		if (h.path == oldClean || strings.HasPrefix(h.path, oldClean+"/") || h.path == newClean) && !h.isClean() {
+			m.mu.Unlock()
+			return -EIO
+		}
+	}
+	m.mu.Unlock()
+
 	// The wire is authoritative for a name the owner knows. A name in the index
 	// is known; a name this mount created becomes known when its create reaches
 	// the owner, which for a file is its flush -- and the flushes above have
 	// already run. The wire rename is skipped only for a pending file whose
 	// flush has not run: an owner that has genuinely never heard the name, where
 	// the wire would answer ENOENT and the local move below is the truth.
-	sourceOnOwner := !sourcePending || sourceFlushed
+	m.mu.Lock()
+	_, sourceFlushed = m.pendingContent[oldClean]
+	if _, ok := m.pendingUploaded[oldClean]; ok {
+		sourceFlushed = true
+	}
+	m.mu.Unlock()
+	sourceOnOwner := !sourcePending || sourceFlushed || sourceKind != node.KindFile
 	if sourceOnOwner {
-		if err := m.call().Rename(oldClean, newClean); err != nil {
+		var err error
+		if sourceRevision != nil {
+			err = conditional.RenameConditional(oldClean, newClean, sourceRevision, targetRevision)
+		} else {
+			err = m.call().Rename(oldClean, newClean)
+		}
+		if err != nil {
 			return errnoFor(err)
 		}
 	}
@@ -907,19 +1179,49 @@ func (m *FS) Rename(oldPath, newPath string) int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, h := range m.files {
+		if strings.HasPrefix(h.path, oldClean+"/") {
+			h.path = newClean + strings.TrimPrefix(h.path, oldClean)
+			m.cache.bind(h.fh, h.path)
+			continue
+		}
 		switch h.path {
 		case oldClean:
 			h.path = newClean
 			m.cache.bind(h.fh, newClean)
 		case newClean:
+			// A write may have arrived while the remote rename was in flight. Keep
+			// that unsaved snapshot and report a conflict rather than clearing it.
+			if !h.isClean() {
+				h.conflict = true
+				continue
+			}
 			h.path = newClean
+			discardSpool(h.spool)
+			h.spool = nil
 			h.writes = map[int64][]byte{}
-			h.size = 0
-			h.contentSize = 0
-			h.loaded = true
+			h.size = sourceSize
+			h.contentSize = sourceSize
+			h.loaded = sourceSize == 0
+			h.revision, h.revisionKnown = "", false
+			h.needsSync = true
+			h.version++
 			h.dirtyVersion = h.version
 			h.dirty = false
 			m.cache.bind(h.fh, newClean)
+		}
+	}
+	for p, kind := range m.pendingPaths {
+		if strings.HasPrefix(p, oldClean+"/") {
+			q := newClean + strings.TrimPrefix(p, oldClean)
+			m.pendingPaths[q] = kind
+			delete(m.pendingPaths, p)
+		}
+	}
+	for p, body := range m.pendingContent {
+		if strings.HasPrefix(p, oldClean+"/") {
+			q := newClean + strings.TrimPrefix(p, oldClean)
+			m.pendingContent[q] = body
+			delete(m.pendingContent, p)
 		}
 	}
 	// The bytes under the old name now live under the new one, and the new name
@@ -946,11 +1248,37 @@ func (m *FS) Rename(oldPath, newPath string) int {
 	}
 	delete(m.pendingPaths, oldClean)
 	delete(m.pendingContent, oldClean)
+	delete(m.pendingUploaded, newClean)
+	for p, size := range m.pendingUploaded {
+		if p == oldClean || strings.HasPrefix(p, oldClean+"/") {
+			m.pendingUploaded[newClean+strings.TrimPrefix(p, oldClean)] = size
+			delete(m.pendingUploaded, p)
+		}
+	}
 	// The old name is gone on the owner, but its event has not arrived; the
 	// destination replaces whatever was there, so any tombstone must go.
 	m.events[oldClean] = node.Node{Path: oldClean, Kind: node.KindDeleted}
 	delete(m.events, newClean)
+	delete(m.localCommits, oldClean)
+	delete(m.localCommits, newClean)
 	m.directories.invalidateListings(oldClean)
 	m.directories.invalidateListings(newClean)
+	return 0
+}
+
+func (m *FS) flushSubtree(path string) int {
+	m.mu.Lock()
+	var handles []uint64
+	for fh, h := range m.files {
+		if h.path == path || strings.HasPrefix(h.path, path+"/") {
+			handles = append(handles, fh)
+		}
+	}
+	m.mu.Unlock()
+	for _, fh := range handles {
+		if code := m.flush(fh); code != 0 {
+			return code
+		}
+	}
 	return 0
 }

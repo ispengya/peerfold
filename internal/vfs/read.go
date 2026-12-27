@@ -64,9 +64,13 @@ func (m *FS) Open(path string, mode int) (uint64, int) {
 	if n.Kind == node.KindDir {
 		return 0, -EISDIR
 	}
+	if n.Nlink > 1 && mode == OReadWrite {
+		return 0, -EOPNOTSUPP
+	}
 	m.mu.Lock()
 	fh := m.newHandleLocked(cleaned, n.Kind)
 	h, _ := m.files[fh]
+	h.linked = n.Nlink > 1
 	// The size is seeded from the index so a read of a file that is never written
 	// still knows where the end is without asking the owner. contentSize records
 	// the same number as the pre-modification length, which is what the truncate
@@ -84,7 +88,19 @@ func (m *FS) Open(path string, mode int) (uint64, int) {
 	// question the mount asks is whether writes are allowed, and only OReadWrite
 	// allows them.
 	h.readOnly = mode != OReadWrite
+	writable := !h.readOnly
 	m.mu.Unlock()
+	if writable {
+		if err := m.ensureRevision(h); err != nil {
+			m.mu.Lock()
+			m.closeHandle(fh)
+			m.mu.Unlock()
+			return 0, errnoFor(err)
+		}
+		if _, ok := m.call().(VersionedBackend); ok {
+			m.cache.invalidate(cleaned)
+		}
+	}
 	// The kernel has an open handle on this path and will read its attributes
 	// from here. Recording it is what makes a later reconnect able to tell the
 	// kernel to drop them.
@@ -205,9 +221,18 @@ func (m *FS) Read(path string, buf []byte, off int64, fh uint64) int {
 	// out there. The lock is released before any wire call: a read can take tens
 	// of seconds, and holding the mount's lock for that would block every other
 	// operation, including the ones that would notice a dead connection.
-	t, code := m.readTarget(path, fh)
+	t, code := m.readTargetRange(path, fh, off, len(buf))
 	if code != 0 {
 		return code
+	}
+	if t.linked && t.content == nil {
+		// Mutable inode aliases require current owner authorization and cannot
+		// trust path-keyed cached data after another alias changes locally.
+		data, err := m.call().Read(t.path, off, min(len(buf), m.readChunk()))
+		if err != nil {
+			return errnoFor(err)
+		}
+		return copy(buf, data)
 	}
 	// A handle that is not dirty can still need the pending body: the path was
 	// uploaded, then Windows re-opened it before the watcher caught up. A dirty
@@ -237,8 +262,11 @@ func (m *FS) Read(path string, buf []byte, off int64, fh uint64) int {
 	// discard the dirty flag this branch was chosen from, and a read that raced a
 	// flush would then serve zeros from the clean path.
 	if t.content != nil {
-		if off >= int64(len(t.content)) {
+		if (t.ranged && off >= t.size) || (!t.ranged && off >= int64(len(t.content))) {
 			return 0
+		}
+		if t.ranged {
+			return copy(buf, t.content)
 		}
 		return copy(buf, t.content[off:])
 	}
@@ -251,6 +279,13 @@ func (m *FS) Read(path string, buf []byte, off int64, fh uint64) int {
 		return 0
 	}
 
+	requested := buf
+	if t.size > 0 && int64(len(requested)) > t.size-off {
+		requested = requested[:t.size-off]
+	}
+	if n, ok := m.cache.readRange(fh, requested, off); ok {
+		return n
+	}
 	unit := m.readChunk()
 	firstIdx := off / int64(unit)
 	lastIdx := (off + int64(len(buf)) - 1) / int64(unit)
@@ -359,7 +394,7 @@ func (m *FS) Read(path string, buf []byte, off int64, fh uint64) int {
 	if !eof && (sequential || len(buf) >= unit) {
 		next := firstIdx + int64(len(fills))
 		if t.size <= 0 || next*int64(unit) < t.size {
-			m.startPrefetch(fh, t.path, next, unit)
+			m.startPrefetch(fh, t.path, next, unit, t.size)
 		}
 	}
 	return total
@@ -369,13 +404,15 @@ func (m *FS) Read(path string, buf []byte, off int64, fh uint64) int {
 // captured under one lock so the answer cannot change between the decision and
 // the use.
 type readSnapshot struct {
-	path string
-	kind node.Kind
-	size int64
+	linked bool
+	path   string
+	kind   node.Kind
+	size   int64
 	// content is the handle's whole buffer when the handle is dirty, and nil
 	// otherwise. Nil rather than an empty slice on purpose: an empty file is a
 	// legitimate dirty state, so "has content" cannot be tested by length.
 	content []byte
+	ranged  bool
 }
 
 // readTarget resolves what a read should use, and captures the handle's state in
@@ -386,15 +423,52 @@ type readSnapshot struct {
 // makes a read of a path that does not exist ENOENT rather than a silent empty
 // success.
 func (m *FS) readTarget(path string, fh uint64) (readSnapshot, int) {
+	return m.readTargetRange(path, fh, 0, -1)
+}
+func (m *FS) readTargetRange(path string, fh uint64, off int64, length int) (readSnapshot, int) {
 	m.mu.Lock()
 	if h, ok := m.files[fh]; ok {
-		t := readSnapshot{path: h.path, kind: h.kind, size: h.size}
+		t := readSnapshot{path: h.path, kind: h.kind, size: h.size, linked: h.linked}
 		if !h.isClean() {
+			if h.storageErr != nil {
+				m.mu.Unlock()
+				return readSnapshot{}, -EIO
+			}
 			// Materialising now, under the lock, is what keeps the bytes
 			// consistent with the dirty state that selected this branch. It costs
 			// a copy of a buffer already bounded by the write limit, and it is
 			// the same buffer the flush will send.
-			t.content = h.content()
+			if length < 0 {
+				t.content = h.content()
+			} else {
+				t.ranged = true
+				end := off + int64(length)
+				if end > h.size {
+					end = h.size
+				}
+				size := end - off
+				if size < 0 {
+					size = 0
+				}
+				t.content = make([]byte, int(size))
+				if h.spool != nil {
+					if len(t.content) > 0 {
+						n, err := h.spool.ReadAt(t.content, off)
+						if err != nil || n != len(t.content) {
+							m.mu.Unlock()
+							return readSnapshot{}, -EIO
+						}
+					}
+					m.mu.Unlock()
+					return t, 0
+				}
+				for start, data := range h.writes {
+					lo, hi := max(start, off), min(start+int64(len(data)), end)
+					if hi > lo {
+						copy(t.content[lo-off:hi-off], data[lo-start:hi-start])
+					}
+				}
+			}
 		}
 		m.mu.Unlock()
 		return t, 0
@@ -416,7 +490,7 @@ func (m *FS) readTarget(path string, fh uint64) (readSnapshot, int) {
 		}
 		return readSnapshot{}, code
 	}
-	return readSnapshot{path: cleaned, kind: n.Kind, size: n.Size}, 0
+	return readSnapshot{path: cleaned, kind: n.Kind, size: n.Size, linked: n.Nlink > 1}, 0
 }
 
 // pendingContentSnapshot returns the last whole-file body uploaded for a path

@@ -31,6 +31,8 @@ var ErrCrossClient = errors.New("viewer: rename across clients")
 // rather than its cause. internal/mount matches these case-sensitively and only
 // as a whole token: "enoentish: ..." and "ENOENT: ..." are both unclassified.
 const (
+	Unsupported = "eopnotsupp"
+	Conflict    = "econflict"
 	// NotFound is "this path does not exist".
 	NotFound = "enoent"
 	// NotDir is "a component of this path is not a directory".

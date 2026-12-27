@@ -26,10 +26,12 @@ const dataHeaderLen = 8
 // error rather than appending another frame behind a truncated one and letting
 // the peer desynchronise silently. Callers must Close the Conn and dial again.
 type Conn struct {
-	rw io.ReadWriteCloser
+	capabilities atomic.Pointer[map[string]bool]
+	rw           io.ReadWriteCloser
 
-	rmu sync.Mutex
-	wmu sync.Mutex
+	frame frameReader
+	rmu   sync.Mutex
+	wmu   sync.Mutex
 
 	// werr is the first write error, remembered so later writes fail loudly
 	// instead of continuing on a stream whose frame boundaries are lost.
@@ -47,6 +49,20 @@ type Conn struct {
 	// compression attempt per frame. It is guarded by wmu, like werr, because
 	// only sendDataLocked touches it.
 	compressSkip map[uint64]struct{}
+}
+
+// SetCapabilities records peer-advertised capabilities during the handshake.
+func (c *Conn) SetCapabilities(names []string) {
+	m := make(map[string]bool, len(names))
+	for _, name := range names {
+		m[name] = true
+	}
+	c.capabilities.Store(&m)
+}
+
+func (c *Conn) Supports(name string) bool {
+	m := c.capabilities.Load()
+	return m != nil && (*m)[name]
 }
 
 // NewConn wraps rw. The Conn owns rw: Close closes it.
@@ -187,7 +203,7 @@ func (c *Conn) recvControl(handle func(Envelope)) (Envelope, error) {
 // readControl reads exactly one frame and requires it to be a control frame. The
 // caller holds rmu.
 func (c *Conn) readControl() (Envelope, error) {
-	kind, payload, err := ReadFrame(c.rw)
+	kind, payload, err := c.frame.read(c.rw)
 	if err != nil {
 		return Envelope{}, err
 	}
@@ -278,7 +294,7 @@ func (c *Conn) RecvDataEvent(id uint64, handle func(Envelope)) ([]byte, bool, er
 	c.rmu.Lock()
 	defer c.rmu.Unlock()
 	for {
-		kind, payload, err := ReadFrame(c.rw)
+		kind, payload, err := c.frame.read(c.rw)
 		if err != nil {
 			return nil, false, err
 		}

@@ -450,3 +450,15 @@ func paths(nodes []node.Node) []string {
 	}
 	return out
 }
+
+func TestRemoveSubtreeWithMissingIntermediateNodes(t *testing.T) {
+	var ix index.Index
+	ix.Apply("owner", []node.Node{{Path: "S/a/missing/deep/file", Kind: node.KindFile}, {Path: "S/keep", Kind: node.KindFile}})
+	ix.Remove("owner", "S/a")
+	if _, ok := ix.Lookup("owner", "S/a/missing/deep/file"); ok {
+		t.Fatal("orphan subtree survived")
+	}
+	if _, ok := ix.Lookup("owner", "S/keep"); !ok {
+		t.Fatal("sibling removed")
+	}
+}

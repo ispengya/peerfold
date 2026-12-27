@@ -233,6 +233,15 @@ func runMount(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	caller := mount.NewPooledViewerCaller(v, opts.ReadConcurrency)
+	if dir, err := paths.UserComponentDir(component); err == nil {
+		opts.RecoveryDir = filepath.Join(dir, "recovery")
+		opts.SpoolDir = filepath.Join(dir, "spool")
+		opts.SpoolFileLimit = 1 << 30
+	} else {
+		_ = caller.Close()
+		fmt.Fprintf(stderr, "mount: recovery directory: %v\n", err)
+		return 1
+	}
 	defer caller.Close()
 
 	// Each mount profile owns independent PID and runtime state files.

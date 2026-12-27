@@ -100,7 +100,7 @@ func (m *FS) noteChunkAccess(fh uint64, chunkIdx int64) bool {
 // connection pool the data path uses. Filling them one after another left every
 // extra connection idle and made read-ahead finish only after the reader had
 // already caught up.
-func (m *FS) startPrefetch(fh uint64, path string, from int64, unit int) {
+func (m *FS) startPrefetch(fh uint64, path string, from int64, unit int, size int64) {
 	select {
 	case m.prefetchTokens <- struct{}{}:
 	default:
@@ -119,6 +119,9 @@ func (m *FS) startPrefetch(fh uint64, path string, from int64, unit int) {
 		var wg sync.WaitGroup
 		for i := int64(0); i < int64(depth); i++ {
 			idx := from + i
+			if size >= 0 && idx*int64(unit) >= size {
+				break
+			}
 			// Stop if the handle was closed, reused for another file, or made
 			// dirty: the cached bytes would no longer describe what a reader
 			// should see.
