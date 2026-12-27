@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -26,6 +27,7 @@ type Shares struct {
 	identities map[string]os.FileInfo
 	names      []string
 	excluded   []string
+	patterns   map[string][]*regexp.Regexp
 }
 
 // NewShares parses share specs of the form "NAME=/absolute/path".
@@ -34,6 +36,12 @@ type Shares struct {
 // unique, and the exclude list is resolved to absolute, cleaned paths. Paths in
 // exclude do not have to exist yet: the mountpoint may be created later.
 func NewShares(pairs []string, exclude []string) (Shares, error) {
+	return NewSharesWithPatterns(pairs, exclude, nil)
+}
+
+// NewSharesWithPatterns adds per-share relative glob rules without changing
+// the literal absolute exclusions accepted by NewShares and the CLI.
+func NewSharesWithPatterns(pairs []string, exclude []string, patterns map[string][]string) (Shares, error) {
 	sh := Shares{roots: make(map[string]string, len(pairs)), identities: make(map[string]os.FileInfo, len(pairs))}
 	for _, pair := range pairs {
 		name, root, ok := strings.Cut(pair, "=")
@@ -88,6 +96,19 @@ func NewShares(pairs []string, exclude []string) (Shares, error) {
 		}
 		sh.excluded = append(sh.excluded, filepath.Clean(abs))
 	}
+	sh.patterns = make(map[string][]*regexp.Regexp, len(patterns))
+	for name, rules := range patterns {
+		if _, exists := sh.roots[name]; !exists {
+			return Shares{}, fmt.Errorf("client: exclusion rules refer to unknown share %q", name)
+		}
+		for _, rule := range rules {
+			compiled, err := compileExcludePattern(rule)
+			if err != nil {
+				return Shares{}, err
+			}
+			sh.patterns[name] = append(sh.patterns[name], compiled)
+		}
+	}
 	return sh, nil
 }
 
@@ -109,6 +130,21 @@ func (s Shares) Excluded(abs string) bool {
 	for _, e := range s.excluded {
 		if node.IsUnder(e, abs) {
 			return true
+		}
+	}
+	for name, rules := range s.patterns {
+		root := s.roots[name]
+		if !node.IsUnder(root, abs) || abs == root {
+			continue
+		}
+		rel, err := filepath.Rel(root, abs)
+		if err != nil {
+			continue
+		}
+		for _, rule := range rules {
+			if rule.MatchString(filepath.ToSlash(rel)) {
+				return true
+			}
 		}
 	}
 	return false

@@ -17,7 +17,8 @@ body {
   margin: 0;
 }
 button,
-input {
+input,
+textarea {
   font: inherit;
 }
 button {
@@ -46,7 +47,9 @@ button:disabled {
   cursor: wait;
 }
 button:focus-visible,
-input:focus-visible {
+input:focus-visible,
+textarea:focus-visible,
+summary:focus-visible {
   outline: 3px solid #79b6a780;
   outline-offset: 2px;
 }
@@ -319,6 +322,57 @@ header > button {
   align-items: center;
   padding: 18px 0;
   border-bottom: 1px solid #edf1ea;
+}
+.folder-row .grow {
+  min-width: 0;
+}
+.folder-glyph {
+  flex-shrink: 0;
+}
+.exclude-details {
+  margin-top: 18px;
+  padding: 15px 16px;
+  border: 1px solid #dce5d8;
+  border-radius: 8px;
+  background: #fafcf8;
+}
+.exclude-details summary {
+  cursor: pointer;
+  color: #476c55;
+  font-size: 12px;
+}
+.exclude-editor textarea {
+  display: block;
+  width: 100%;
+  resize: vertical;
+  min-height: 140px;
+  max-height: 320px;
+  border: 1px solid #d3dfcf;
+  background: #fcfdfb;
+  border-radius: 7px;
+  padding: 12px 14px;
+  font: 12px/1.8 ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: #324d36;
+}
+.exclude-help {
+  margin-top: 18px;
+  font-size: 12px;
+  line-height: 1.8;
+}
+.exclude-editor label {
+  margin-top: 15px;
+}
+.exclude-editor .actions {
+  margin-top: 10px;
+}
+.exclude-editor .actions button {
+  min-height: 30px;
+  font-size: 11px;
+}
+.exclude-count {
+  margin-left: auto;
+  color: #849583;
+  font-size: 11px;
 }
 .folder-row strong {
   display: block;

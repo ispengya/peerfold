@@ -26,12 +26,7 @@ import (
 // server that happens to be down must not also discard what the user just
 // declared. Re-running the command later reconnects with the same settings.
 func cmdClient(args []string, stdout, stderr io.Writer) int {
-	for {
-		code := cmdClientOnce(args, stdout, stderr)
-		if code != 75 {
-			return code
-		}
-	}
+	return cmdClientOnce(args, stdout, stderr)
 }
 
 func cmdClientOnce(args []string, stdout, stderr io.Writer) int {
@@ -154,7 +149,7 @@ func cmdClientOnce(args []string, stdout, stderr io.Writer) int {
 			return err
 		}
 		var err error
-		sh, err = client.NewShares(shareArgs(cfg.Shares), cfg.Exclude)
+		sh, err = client.NewSharesWithPatterns(shareArgs(cfg.Shares), cfg.Exclude, cfg.ExcludePatterns)
 		if err != nil {
 			return err
 		}
@@ -195,20 +190,10 @@ func cmdClientOnce(args []string, stdout, stderr io.Writer) int {
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(sig)
-	var c *client.Client
-	for {
-		c, err = client.Dial(dialOpts)
-		if err == nil {
-			break
-		}
-		if !waitForNetwork(err, stdout) {
-			fmt.Fprintf(stderr, "%v\n", err)
-			return 1
-		}
-		log.Printf("client: waiting for server: %v", err)
-		if !pauseReconnect(stdout, sig) {
-			return 0
-		}
+	c, err := client.Dial(dialOpts)
+	if err != nil {
+		fmt.Fprintf(stderr, "无法连接服务端，共享未启动：%v\n", err)
+		return 1
 	}
 	defer c.Close()
 
@@ -234,11 +219,11 @@ func cmdClientOnce(args []string, stdout, stderr io.Writer) int {
 	defer watcher.Close()
 	signalReady(stdout)
 
-	role := "client"
+	roleName := "client"
 	if c.Aggregate() {
-		role = "aggregating client"
+		roleName = "aggregating client"
 	}
-	fmt.Fprintf(stdout, "joined %s as %s (%s)\n", cfg.Server, c.Name(), role)
+	fmt.Fprintf(stdout, "joined %s as %s (%s)\n", cfg.Server, c.Name(), roleName)
 
 	// Asking to aggregate and being told no is a ruling, not a failure — v1
 	// allows exactly one aggregator and the first one wins. But the line above
@@ -277,10 +262,7 @@ func cmdClientOnce(args []string, stdout, stderr io.Writer) int {
 		if isBackground(stdout) {
 			_ = watcher.Close()
 			_ = c.Close()
-			if pauseReconnect(stdout, sig) {
-				return 75
-			}
-			return 0
+			_ = setPaused(role{kind: "client", path: path, cfg: cfg}, true)
 		}
 		if err := c.Err(); err != nil {
 			fmt.Fprintf(stderr, "client: the connection ended: %v\n", err)

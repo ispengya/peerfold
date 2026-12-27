@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/ispengya/peerfold/internal/client"
 	"github.com/ispengya/peerfold/internal/config"
@@ -26,10 +28,12 @@ type desktopRequest struct {
 	Action, ID, Mode, Connection, Address, Code, Name, Listen, MountPoint string
 	Share, Mount, Enabled, Confirm                                        bool
 	Shares                                                                map[string]string
+	ShareExcludes                                                         map[string][]string
 }
 type desktopRole struct {
 	ID, Kind, Label, Name, Server, Listen, MountPoint string
 	Shares                                            map[string]string
+	ShareExcludes                                     map[string][]string
 	Running, Paused, Waiting                          bool
 }
 type desktopSnapshot struct {
@@ -38,14 +42,15 @@ type desktopSnapshot struct {
 	Login                                             bool
 }
 type desktopReply struct {
-	LogCleanup  *installer.LogCleanup
-	Topology    *desktopTopology
-	OK          bool
-	Error       string
-	Warnings    []string
-	State       *desktopSnapshot
-	Invitations []string
-	DriverReady *bool
+	ConnectionCheck *desktopConnectionCheck
+	LogCleanup      *installer.LogCleanup
+	Topology        *desktopTopology
+	OK              bool
+	Error           string
+	Warnings        []string
+	State           *desktopSnapshot
+	Invitations     []string
+	DriverReady     *bool
 }
 
 func desktopCommand(input io.Reader, out io.Writer) int {
@@ -106,13 +111,18 @@ func desktopState() (desktopSnapshot, error) {
 			waiting = string(data) == "等待服务端连接"
 		}
 		running := r.running()
-		state.Roles = append(state.Roles, desktopRole{ID: r.id(), Kind: r.kind, Label: r.label(), Name: r.cfg.ClientName, Server: r.cfg.Server, Listen: r.cfg.Listen, MountPoint: r.cfg.MountPoint, Shares: r.cfg.Shares, Running: running, Paused: r.cfg.Paused, Waiting: waiting && running})
+		state.Roles = append(state.Roles, desktopRole{ID: r.id(), Kind: r.kind, Label: r.label(), Name: r.cfg.ClientName, Server: r.cfg.Server, Listen: r.cfg.Listen, MountPoint: r.cfg.MountPoint, Shares: r.cfg.Shares, ShareExcludes: desktopShareExcludes(r.cfg), Running: running, Paused: r.cfg.Paused, Waiting: waiting && running})
 	}
 	return state, nil
 }
 
 func desktopOperation(req desktopRequest) (desktopReply, error) {
 	reply := desktopReply{}
+	if req.Action == "check_connection" {
+		check, err := desktopCheckConnection(req)
+		reply.ConnectionCheck = &check
+		return reply, err
+	}
 	if req.Action == "status" {
 		state, err := desktopState()
 		reply.State = &state
@@ -194,19 +204,27 @@ func desktopOperation(req desktopRequest) (desktopReply, error) {
 		return reply, nil
 	}
 	if req.Action == "connection" {
+		var targets []role
 		for _, r := range roles {
+			if r.id() != req.ID {
+				continue
+			}
 			if r.kind == "server" {
-				return reply, errors.New("本机创建的网络请使用连接信息分享入口")
+				return reply, errors.New("请在本机服务端设置中修改监听地址")
 			}
+			targets = append(targets, r)
 			if r.running() {
-				return reply, errors.New("请先暂停共享并卸载磁盘，再更新连接信息")
+				return reply, errors.New("请先停止该连接的共享或挂载，再更新连接信息")
 			}
+		}
+		if len(targets) == 0 {
+			return reply, errors.New("请选择需要更新的连接")
 		}
 		address, code, err := desktopConnection(req)
 		if err != nil {
 			return reply, err
 		}
-		for _, r := range roles {
+		for _, r := range targets {
 			r.cfg.Server = address
 			applyLoginCode(&r.cfg, code, credentialName(r.cfg))
 			if err := config.Save(r.path, r.cfg); err != nil {
@@ -263,6 +281,9 @@ func desktopOperation(req desktopRequest) (desktopReply, error) {
 			if err != nil {
 				return err
 			}
+			if err := pathguard.OtherMounts(point, selected.id()); err != nil {
+				return err
+			}
 			if active {
 				if err := u.stop(*selected); err != nil {
 					return err
@@ -286,14 +307,27 @@ func desktopOperation(req desktopRequest) (desktopReply, error) {
 			}
 		}
 		return reply, nil
-	case "shares":
+	case "shares", "share_excludes":
 		if selected.kind != "client" {
 			return reply, errors.New("该功能没有共享目录")
 		}
 		active := selected.running()
 		var cfg config.Config
 		err := pathguard.WithLock(func() error {
-			if err := desktopValidateShares(req.Shares); err != nil {
+			var err error
+			cfg, err = config.Load(selected.path)
+			if err != nil {
+				return err
+			}
+			shares := cfg.Shares
+			if req.Action == "shares" {
+				shares = req.Shares
+			}
+			if err := desktopValidateShares(shares); err != nil {
+				return err
+			}
+			excludes, patterns, err := desktopUpdateExcludes(cfg, shares, req.ShareExcludes)
+			if err != nil {
 				return err
 			}
 			if active {
@@ -301,12 +335,13 @@ func desktopOperation(req desktopRequest) (desktopReply, error) {
 					return err
 				}
 			}
-			var err error
 			cfg, err = config.Load(selected.path)
 			if err != nil {
 				return err
 			}
-			cfg.Shares = req.Shares
+			cfg.Shares = shares
+			cfg.Exclude = excludes
+			cfg.ExcludePatterns = patterns
 			if len(cfg.Shares) == 0 {
 				cfg.Paused = true
 			}
@@ -319,6 +354,9 @@ func desktopOperation(req desktopRequest) (desktopReply, error) {
 		if active && len(cfg.Shares) > 0 {
 			selected.cfg = cfg
 			err := desktopStart(*selected, &reply)
+			if err != nil && req.Action == "share_excludes" {
+				return reply, fmt.Errorf("排除设置已保存，但共享重启未完成，请恢复全部共享：%w", err)
+			}
 			return reply, err
 		}
 		return reply, nil
@@ -331,9 +369,30 @@ func desktopStart(r role, reply *desktopReply) error {
 	if r.kind == "client" && len(r.cfg.Shares) == 0 {
 		return errors.New("请先添加共享文件夹，再恢复全部共享")
 	}
+	if r.kind == "client" && !r.running() {
+		dialCfg, err := viewerDialConfig(r.cfg)
+		if err == nil {
+			dialer := &net.Dialer{Timeout: 3 * time.Second}
+			var connection net.Conn
+			if dialCfg.TLS != nil {
+				connection, err = tls.DialWithDialer(dialer, "tcp", r.cfg.Server, dialCfg.TLS)
+			} else {
+				connection, err = dialer.Dial("tcp", r.cfg.Server)
+			}
+			if err == nil && connection != nil {
+				connection.Close()
+			}
+		}
+		if err != nil {
+			_ = setPaused(r, true)
+			err = fmt.Errorf("无法连接服务端 %s，共享未启动；请先开启服务端再重试：%w", r.cfg.Server, err)
+			reply.Warnings = append(reply.Warnings, err.Error())
+			return err
+		}
+	}
 	if err := startRole(r, io.Discard); err != nil {
 		reply.Warnings = append(reply.Warnings, r.label()+"："+err.Error())
-		if r.kind == "mount" {
+		if r.kind == "mount" || r.kind == "client" {
 			_ = setPaused(r, true)
 		}
 		return err
@@ -398,8 +457,8 @@ func desktopConfigure(req desktopRequest) (desktopReply, error) {
 	if req.Mode != "create" && req.Mode != "join" && req.Mode != "add" {
 		return reply, errors.New("请选择创建或加入网络")
 	}
-	if req.Mode != "add" && len(existing) > 0 {
-		return reply, errors.New("本机已有设置，请从管理页面修改")
+	if req.Mode == "create" && byKind(existing, "server") != nil {
+		return reply, errors.New("本机已创建服务端，可以加入其他网络")
 	}
 	if req.Mode != "create" && !req.Share && !req.Mount {
 		return reply, errors.New("请选择共享或挂载")
@@ -432,7 +491,7 @@ func desktopConfigure(req desktopRequest) (desktopReply, error) {
 			return reply, err
 		}
 		list = append(list, role{"server", path, cfg})
-	} else if req.Mode == "add" && byKind(existing, "server") != nil {
+	} else if req.Mode == "add" && req.Connection == "" && req.Code == "" && byKind(existing, "server") != nil {
 		srv := byKind(existing, "server")
 		address = dialAddress(srv.cfg.Listen)
 		code, err = serverCode(srv.path)
@@ -453,13 +512,40 @@ func desktopConfigure(req desktopRequest) (desktopReply, error) {
 		cfg.Server = address
 		cfg.ClientName = req.Name
 		cfg.Shares = req.Shares
+		cfg.Exclude, cfg.ExcludePatterns, err = desktopUpdateExcludes(cfg, req.Shares, req.ShareExcludes)
+		if err != nil {
+			return reply, err
+		}
 		path, err := config.ClientPath(req.Name)
 		if err != nil {
 			return reply, err
 		}
+		// Each saved client needs a unique name and process ID. Reuse of the
+		// suggested device name gets a visible suffix instead of overwriting it.
+		for suffix := 2; ; suffix++ {
+			if _, statErr := os.Stat(path); os.IsNotExist(statErr) {
+				break
+			} else if statErr != nil {
+				return reply, statErr
+			}
+			cfg.ClientName = fmt.Sprintf("%s-%d", req.Name, suffix)
+			path, err = config.ClientPath(cfg.ClientName)
+			if err != nil {
+				return reply, err
+			}
+		}
 		list = append(list, role{"client", path, cfg})
 	}
 	if req.Mount {
+		if req.Mode != "create" {
+			check, err := desktopCheckConnection(desktopRequest{Address: address, Code: code.String()})
+			if err != nil {
+				return reply, err
+			}
+			if !check.MountAllowed {
+				return reply, errors.New(check.MountReason)
+			}
+		}
 		point := req.MountPoint
 		if point == "" {
 			point, err = mount.DefaultMountPoint()
@@ -481,6 +567,17 @@ func desktopConfigure(req desktopRequest) (desktopReply, error) {
 		path, err := config.MountPath()
 		if err != nil {
 			return reply, err
+		}
+		for number := 2; ; number++ {
+			if _, statErr := os.Stat(path); os.IsNotExist(statErr) {
+				break
+			} else if statErr != nil {
+				return reply, statErr
+			}
+			path, err = config.MountProfilePath(fmt.Sprintf("mount-%d", number))
+			if err != nil {
+				return reply, err
+			}
 		}
 		list = append(list, role{"mount", path, cfg})
 	}

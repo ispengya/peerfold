@@ -165,6 +165,17 @@ func (e *Engine) components() ([]Component, error) {
 	for _, dir := range dirs {
 		names["client:"+filepath.Base(dir)] = dir
 	}
+	mountDirs, err := paths.MountDirs(e.Layout.Home)
+	if err != nil {
+		return nil, err
+	}
+	for _, dir := range mountDirs {
+		if _, err := os.Stat(filepath.Join(dir, "config.json")); err == nil {
+			names[paths.MountComponent(dir)] = dir
+		} else if !os.IsNotExist(err) {
+			return nil, err
+		}
+	}
 	for _, component := range []string{"server", "mount"} {
 		dir, err := paths.ComponentDir(e.Layout.Home, component)
 		if err != nil {

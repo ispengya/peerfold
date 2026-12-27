@@ -2,8 +2,10 @@ package config
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/ispengya/peerfold/internal/paths"
 )
@@ -30,6 +32,10 @@ type Config struct {
 	// asked to see. Paths are matched by prefix, so excluding a directory
 	// excludes everything under it.
 	Exclude []string `json:"exclude"`
+
+	// ExcludePatterns contains relative glob rules keyed by share name. Literal
+	// Exclude entries keep their meaning, even when a filename contains * or ?.
+	ExcludePatterns map[string][]string `json:"exclude_patterns,omitempty"`
 
 	// MountPoint is where `peerfold mount` mounts when --mount is not given.
 	// Empty means "the platform's default", which is resolved at mount time
@@ -139,6 +145,13 @@ func ServerPath() (string, error) { return componentPath("server") }
 func ClientPath(name string) (string, error) { return componentPath("client-" + name) }
 
 func MountPath() (string, error) { return componentPath("mount") }
+
+func MountProfilePath(component string) (string, error) {
+	if component != "mount" && !strings.HasPrefix(component, "mount-") {
+		return "", fmt.Errorf("invalid mount component %q", component)
+	}
+	return componentPath(component)
+}
 
 func componentPath(component string) (string, error) {
 	dir, err := paths.UserComponentDir(component)

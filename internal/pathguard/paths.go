@@ -91,7 +91,7 @@ func safeLocation(path string) (string, error) {
 	if canonical == home {
 		return "", errors.New("不能使用整个用户目录作为共享或挂载目录，请选择专用子目录")
 	}
-	for _, name := range []string{"server", "clients", "mount", "runtime"} {
+	for _, name := range []string{"server", "clients", "mount", "mounts", "runtime"} {
 		private, err := Canonical(filepath.Join(paths.Root(home), name))
 		if err != nil {
 			return "", err
@@ -176,43 +176,93 @@ func Pair(share, mount string) error {
 	return nil
 }
 
-func configuredMounts() ([]string, error) {
+type configuredMount struct{ component, point string }
+
+func mountLocations() ([]configuredMount, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, err
 	}
-	point := filepath.Join(home, paths.DefaultMountName)
-	path := filepath.Join(paths.Root(home), "mount", "config.json")
-	cfg, err := config.Load(path)
-	if err != nil && !os.IsNotExist(err) {
-		return nil, err
-	}
-	if cfg.MountPoint != "" {
-		point = cfg.MountPoint
-	}
-	points := []string{point}
-	_, alive, err := service.ReadPID("mount")
+	dirs, err := paths.MountDirs(home)
 	if err != nil {
 		return nil, err
 	}
-	if alive {
-		data, err := os.ReadFile(filepath.Join(filepath.Dir(path), "state.json"))
+	var result []configuredMount
+	for _, dir := range dirs {
+		component := paths.MountComponent(dir)
+		cfg, err := config.Load(filepath.Join(dir, "config.json"))
 		if err != nil && !os.IsNotExist(err) {
 			return nil, err
 		}
-		if err == nil {
-			var state struct {
-				MountPoint string `json:"mount_point"`
-			}
-			if err := json.Unmarshal(data, &state); err != nil {
-				return nil, err
-			}
-			if state.MountPoint != "" {
-				points = append(points, state.MountPoint)
-			}
+		point := cfg.MountPoint
+		if point == "" && component == "mount" {
+			point = filepath.Join(home, paths.DefaultMountName)
+		}
+		if point != "" {
+			result = append(result, configuredMount{component, point})
+		}
+		_, alive, err := service.ReadPID(component)
+		if err != nil {
+			return nil, err
+		}
+		if !alive {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(dir, "state.json"))
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		var state struct{ MountPoint string }
+		var fields map[string]string
+		if err := json.Unmarshal(data, &fields); err != nil {
+			return nil, err
+		}
+		state.MountPoint = fields["mount_point"]
+		if state.MountPoint != "" {
+			result = append(result, configuredMount{component, state.MountPoint})
 		}
 	}
+	return result, nil
+}
+
+func configuredMounts() ([]string, error) {
+	locations, err := mountLocations()
+	if err != nil {
+		return nil, err
+	}
+	var points []string
+	for _, location := range locations {
+		points = append(points, location.point)
+	}
 	return points, nil
+}
+
+// OtherMounts prevents two profiles from covering the same directory or nesting.
+func OtherMounts(point, component string) error {
+	canonical, err := Canonical(point)
+	if err != nil {
+		return err
+	}
+	locations, err := mountLocations()
+	if err != nil {
+		return err
+	}
+	for _, location := range locations {
+		if location.component == component {
+			continue
+		}
+		other, err := Canonical(location.point)
+		if err != nil {
+			return err
+		}
+		if Overlap(canonical, other) {
+			return fmt.Errorf("挂载目录与其他连接重叠，请选择独立目录：%s", location.point)
+		}
+	}
+	return nil
 }
 
 // Shares rejects conflicts with a saved or currently active local mount.

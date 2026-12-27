@@ -4,15 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
-	"time"
 
 	"github.com/ispengya/peerfold/internal/config"
 	"github.com/ispengya/peerfold/internal/node"
@@ -59,8 +55,14 @@ func backgroundRole(args []string) int {
 		}
 		out.component = "client-" + args[1]
 	case "mount":
-		if len(args) != 1 {
+		if len(args) != 1 && len(args) != 2 {
 			return 2
+		}
+		if len(args) == 2 {
+			if _, err := config.MountProfilePath(args[1]); err != nil {
+				return 2
+			}
+			out.component = args[1]
 		}
 	default:
 		return 2
@@ -86,34 +88,21 @@ func backgroundRole(args []string) int {
 	case "client":
 		return cmdClient([]string{"--name", args[1]}, out, os.Stdout)
 	default:
-		sig := make(chan os.Signal, 1)
-		signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
-		defer signal.Stop(sig)
-		for {
-			path, err := config.MountPath()
-			if err != nil {
-				fmt.Fprintln(os.Stdout, err)
-				return 1
-			}
-			cfg, err := config.Load(path)
-			if err != nil {
-				fmt.Fprintln(os.Stdout, err)
-				return 1
-			}
-			err = mountSlot(role{kind: "mount", path: path, cfg: cfg})
-			if err == nil {
-				break
-			}
-			if !waitForNetwork(err, out) {
-				fmt.Fprintln(os.Stdout, err)
-				return 1
-			}
-			if !pauseReconnect(out, sig) {
-				return 0
-			}
+		path, err := config.MountProfilePath(out.component)
+		if err != nil {
+			fmt.Fprintln(os.Stdout, err)
+			return 1
 		}
-		signal.Stop(sig)
-		return runMount(nil, out, os.Stdout)
+		cfg, err := config.Load(path)
+		if err != nil {
+			fmt.Fprintln(os.Stdout, err)
+			return 1
+		}
+		if err := mountSlot(role{kind: "mount", path: path, cfg: cfg}); err != nil {
+			fmt.Fprintln(os.Stdout, err)
+			return 1
+		}
+		return runMount([]string{"--config", path}, out, os.Stdout)
 	}
 }
 
@@ -124,26 +113,7 @@ func (r *roleOutput) state(text string) {
 	}
 }
 
-// Only network failures are retried. Invalid credentials require a menu edit.
-func waitForNetwork(err error, out io.Writer) bool {
-	var networkError net.Error
-	return isBackground(out) && (errors.As(err, &networkError) || errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed))
-}
-
 func isBackground(out io.Writer) bool { _, ok := out.(*roleOutput); return ok }
-
-func pauseReconnect(out io.Writer, sig <-chan os.Signal) bool {
-	if r, ok := out.(*roleOutput); ok {
-		signalReady(out)
-		r.state("等待服务端连接")
-	}
-	select {
-	case <-sig:
-		return false
-	case <-time.After(5 * time.Second):
-		return true
-	}
-}
 
 // Probe in a fresh process because WinFsp's DLL lookup is cached by cgofuse.
 // Installing the driver while the menu is open must make Retry work immediately.

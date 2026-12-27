@@ -19,6 +19,12 @@ func ComponentDir(home, component string) (string, error) {
 	switch {
 	case component == "server", component == "mount":
 		return filepath.Join(Root(home), component), nil
+	case strings.HasPrefix(component, "mount-"):
+		name := strings.TrimPrefix(component, "mount-")
+		if name == "" || name == "." || name == ".." {
+			return "", fmt.Errorf("invalid mount name %q", name)
+		}
+		return filepath.Join(Root(home), "mounts", name), nil
 	case strings.HasPrefix(component, "client-"):
 		name := strings.TrimPrefix(component, "client-")
 		if name == "" || name == "." || name == ".." {
@@ -39,7 +45,26 @@ func UserComponentDir(component string) (string, error) {
 }
 
 func ClientDirs(home string) ([]string, error) {
-	root := filepath.Join(Root(home), "clients")
+	return roleDirs(filepath.Join(Root(home), "clients"))
+}
+
+// MountDirs includes the legacy default mount and every named mount profile.
+func MountDirs(home string) ([]string, error) {
+	dirs, err := roleDirs(filepath.Join(Root(home), "mounts"))
+	if err != nil {
+		return nil, err
+	}
+	return append([]string{filepath.Join(Root(home), "mount")}, dirs...), nil
+}
+
+func MountComponent(dir string) string {
+	if filepath.Base(filepath.Dir(dir)) != "mounts" {
+		return "mount"
+	}
+	return "mount-" + filepath.Base(dir)
+}
+
+func roleDirs(root string) ([]string, error) {
 	entries, err := os.ReadDir(root)
 	if os.IsNotExist(err) {
 		return nil, nil

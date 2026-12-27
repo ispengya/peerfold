@@ -198,6 +198,9 @@ func (f *FS) lexicalPath(share, rel string) (string, error) {
 		// anything is opened, so no part of the escape is ever attempted.
 		return "", fmt.Errorf("client: path %q escapes share %q", rel, share)
 	}
+	if f.shares.Excluded(full) {
+		return "", tokenForOSError(os.ErrNotExist)
+	}
 	return full, nil
 }
 

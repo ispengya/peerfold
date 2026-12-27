@@ -27,6 +27,9 @@ func validateRolePaths(list []role) error {
 			if _, err := mount.ValidateMountPoint(point); err != nil {
 				return err
 			}
+			if err := pathguard.OtherMounts(point, r.id()); err != nil {
+				return err
+			}
 			for _, other := range list {
 				if other.kind != "client" {
 					continue

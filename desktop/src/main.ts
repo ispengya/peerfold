@@ -13,6 +13,7 @@ type Role = {
   Listen: string;
   MountPoint: string;
   Shares: Record<string, string> | null;
+  ShareExcludes: Record<string, string[]> | null;
   Running: boolean;
   Paused: boolean;
   Waiting: boolean;
@@ -47,6 +48,7 @@ type Topology = {
   Mounts: NetworkMount[];
 };
 type Reply = {
+  ConnectionCheck: { Address: string; ShareAllowed: boolean; MountAllowed: boolean; MountReason: string } | null;
   LogCleanup: { Files: number; Bytes: number; Skipped: { Path: string; Reason: string }[] } | null;
   Topology: Topology | null;
   OK: boolean;
@@ -67,8 +69,13 @@ type Setup = {
   mount: boolean;
   shareName: string;
   folder: string;
+  excludes: string;
   mountPoint: string;
   listen: string;
+  check: Reply["ConnectionCheck"];
+  checking: boolean;
+  checkError: string;
+  checkVersion: number;
 };
 const app = document.querySelector<HTMLDivElement>("#app")!;
 let state: Snapshot | null = null;
@@ -86,6 +93,15 @@ let setup: Setup | null = null;
 let editingRole: Role | null = null;
 let editingMount: { role: Role; point: string } | null = null;
 let editingServer: { role: Role; ip: string; port: string } | null = null;
+let editingExcludes: { role: Role; name: string; paths: string } | null = null;
+const commonExcludes = [
+  "node_modules", ".next", ".nuxt", ".vite", ".turbo",
+  ".venv", "venv", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache",
+  "target", "build", "dist", ".gradle", "coverage", ".cache", "logs", "tmp",
+].map((name) => "**/" + name);
+function excludeLines(value: string) {
+  return [...new Set(value.split(/\r?\n/).map((p) => p.trim()).map((p) => p.length > 1 ? p.replace(/\/$/, "") : p).filter(Boolean))];
+}
 let modalResolve: ((value: boolean) => void) | null = null;
 function node<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -150,6 +166,9 @@ function status(r: Role) {
       : r.Paused
         ? "已暂停"
         : "已停止";
+}
+function roleOnline(r: Role) {
+  return r.Running && !r.Waiting;
 }
 function textGroup(title: string, detail: string) {
   const group = node("div", "", "grow");
@@ -248,33 +267,79 @@ function changePage(next: string) {
   editingRole = null;
   editingMount = null;
   editingServer = null;
+  editingExcludes = null;
   message = "";
   warning = "";
   render();
 }
 function startSetup(mode = "join", mountOnly = false) {
+  editingRole = null;
   editingMount = null;
   editingServer = null;
   setup = {
     mode,
     name: state?.Device || "我的 Mac",
     connection: "",
-    address: state?.Roles[0]?.Server || "",
+    address: mode === "join" ? "" : state?.Roles[0]?.Server || "",
     code: "",
     manual: false,
-    share: !mountOnly,
-    mount: mountOnly,
+    share: mode === "create" || mode === "add" ? !mountOnly : false,
+    mount: mode === "create" || mode === "add" ? mountOnly : false,
     shareName: "工作资料",
     folder: "",
+    excludes: commonExcludes.join("\n"),
     mountPoint: state?.DefaultMount || "",
     listen: "0.0.0.0:7000",
+    check: null,
+    checking: false,
+    checkError: "",
+    checkVersion: 0,
   };
+  const mountCount = state?.Roles.filter((r) => r.Kind === "mount").length || 0;
+  if (mountCount) setup.mountPoint += " " + (mountCount + 1);
   page = "setup";
   render();
 }
+let connectionTimer: ReturnType<typeof setTimeout> | undefined;
+function connectionChanged(s: Setup) {
+  s.check = null;
+  s.checkError = "";
+  s.checking = true;
+  s.share = false;
+  s.mount = false;
+  s.checkVersion++;
+  // Disable immediately without replacing the input while the user types.
+  document.querySelectorAll<HTMLInputElement>('.feature-choices input').forEach((field) => { field.checked = false; field.disabled = true; });
+  clearTimeout(connectionTimer);
+  connectionTimer = setTimeout(() => void verifyConnection(s), 650);
+}
+async function verifyConnection(s: Setup) {
+  if (setup !== s) return;
+  const version = s.checkVersion;
+  s.checking = true;
+  render();
+  try {
+    const reply = await invoke<Reply>("backend", { request: { Action: "check_connection", Connection: s.manual ? "" : s.connection, Address: s.address, Code: s.code } });
+    if (setup !== s || version !== s.checkVersion) return;
+    if (!reply.OK || !reply.ConnectionCheck) throw new Error(reply.Error || "连接验证失败");
+    s.check = reply.ConnectionCheck;
+    s.address = s.check.Address;
+    s.checkError = "";
+  } catch (err) {
+    if (setup !== s || version !== s.checkVersion) return;
+    s.check = null;
+    s.checkError = String(err instanceof Error ? err.message : err);
+  } finally {
+    if (setup === s && version === s.checkVersion) { s.checking = false; render(); }
+  }
+}
 function addShare() {
-  const client = state?.Roles.find((r) => r.Kind === "client");
-  addShareFor(client);
+  const clients = state?.Roles.filter((r) => r.Kind === "client") || [];
+  if (clients.length > 1) {
+    changePage("choose-share-network");
+    return;
+  }
+  addShareFor(clients[0]);
 }
 function addShareFor(client?: Role) {
   startSetup("add");
@@ -338,7 +403,7 @@ function roleControl(r: Role) {
   if (r.Kind === "client") {
     if (!Object.keys(r.Shares || {}).length)
       return button("添加共享文件夹", () => addShareFor(r));
-    return button(r.Running ? "暂停全部共享" : "恢复全部共享", () => void toggleRole(r));
+    return button(r.Waiting ? "停止连接" : r.Running ? "暂停全部共享" : "开启全部共享", () => void toggleRole(r));
   }
   return button(
     r.Running
@@ -430,6 +495,8 @@ function folderRow(r: Role, name: string, path: string, removable = false) {
   glyph.append(icon("folder"));
   const text = node("div", "", "grow");
   text.append(node("strong", name), node("span", path, "path"));
+  const count = r.ShareExcludes?.[name]?.length || 0;
+  text.append(node("span", count ? "已排除 " + count + " 个规则" : "未设置排除规则", "folder-state"));
   row.append(
     glyph,
     text,
@@ -441,11 +508,78 @@ function folderRow(r: Role, name: string, path: string, removable = false) {
         }),
     ),
   );
+  row.append(button("排除设置", () => editExcludes(r, name)));
   if (removable) {
     text.append(node("span", r.Waiting ? "等待连接" : r.Running ? "正在共享" : "共享已暂停", "folder-state"));
     row.append(button("移除共享文件夹", () => void removeShare(r, name)));
   }
   return row;
+}
+function editExcludes(r: Role, name: string) {
+  editingExcludes = { role: r, name, paths: (r.ShareExcludes?.[name] || []).join("\n") };
+  page = "excludes";
+  message = "";
+  warning = "";
+  render();
+}
+function excludeEditor(value: string, update: (value: string) => void) {
+  const section = node("div", "", "exclude-editor");
+  const label = node("label", "排除规则 · 每行一个");
+  const field = node("textarea");
+  field.value = value;
+  field.rows = 9;
+  field.spellcheck = false;
+  field.disabled = busy;
+  field.placeholder = "**/node_modules\n**/*.log\nfrontend/dist";
+  const count = node("span", "", "exclude-count");
+  const updateCount = () => { count.textContent = "共 " + excludeLines(field.value).length + " 个路径"; };
+  const setValue = (next: string) => {
+    field.value = next;
+    update(next);
+    updateCount();
+  };
+  field.oninput = () => { update(field.value); updateCount(); };
+  updateCount();
+  label.append(field);
+  const tools = actions(
+    button("补充常见目录", () => setValue([...new Set([...excludeLines(field.value), ...commonExcludes])].join("\n"))),
+    button("清空", () => setValue(""), "text-button"),
+    count,
+  );
+  section.append(
+    node("p", "规则相对于共享文件夹：* 匹配一层名称，? 匹配一个字符，** 跨任意层级。匹配目录时排除整个子树。", "exclude-help"),
+    node("p", "例如 **/node_modules 排除所有层级的依赖目录；*.log 只匹配根目录，**/*.log 匹配所有层级；frontend/dist 只排除指定路径。不支持 ! 反向规则。", "exclude-help"),
+    label, tools,
+    node("p", "常见目录包括依赖、缓存和构建产物；可直接修改、添加或删除。尚未创建的路径也可以填写。.git 默认保留。", "small-copy"),
+  );
+  return section;
+}
+function excludesPage(main: HTMLElement) {
+  const edit = editingExcludes!;
+  main.append(heading("排除设置", "选择“" + edit.name + "”中不需要共享的内容。", button("返回共享文件夹", () => changePage("shares"))));
+  const card = panel(edit.name, edit.role.Shares?.[edit.name] || "", "folder");
+  card.classList.add("setup-panel");
+  card.append(
+    node("div", "排除的内容保留在本机，不扫描、不监听，也不显示在挂载目录中。", "info-box"),
+    excludeEditor(edit.paths, (v) => { edit.paths = v; }),
+    node("p", edit.role.Running ? "保存后会短暂重启这组共享，使新设置生效。" : "保存后保持当前暂停状态，下次启动共享时生效。", "small-copy"),
+  );
+  const end = actions(
+    button("取消", () => changePage("shares")),
+    button("保存排除设置", () => void saveExcludes(), "primary"),
+  );
+  end.classList.add("right");
+  card.append(end);
+  main.append(card);
+}
+async function saveExcludes() {
+  const edit = editingExcludes!;
+  await act(async () => {
+    await request({ Action: "share_excludes", ID: edit.role.ID, ShareExcludes: { [edit.name]: excludeLines(edit.paths) } });
+    editingExcludes = null;
+    page = "shares";
+    message = "“" + edit.name + "”的排除设置已保存。";
+  });
 }
 async function removeShare(r: Role, name: string) {
   if (
@@ -470,7 +604,7 @@ function overview(main: HTMLElement) {
     main.append(welcome());
     return;
   }
-  const drive = state.Roles.find((r) => r.Kind === "mount");
+  const drives = state.Roles.filter((r) => r.Kind === "mount");
   const server = state.Roles.find((r) => r.Kind === "server");
   const clients = state.Roles.filter((r) => r.Kind === "client");
   main.append(
@@ -491,10 +625,10 @@ function overview(main: HTMLElement) {
   );
   const connection = node("div", "", "connection-bar");
   connection.append(
-    dot(state.Roles.some((r) => r.Running)),
+    dot(state.Roles.some(roleOnline)),
     node(
       "strong",
-      state.Roles.some((r) => r.Running) ? "本机功能已启动" : "本机功能已暂停",
+      state.Roles.some(roleOnline) ? "本机功能已连接" : "本机功能未连接",
     ),
     node("span", "", "divider"),
     node("span", server ? "本机创建的网络" : "已保存的网络"),
@@ -525,6 +659,7 @@ function overview(main: HTMLElement) {
     ));
     main.append(service);
   }
+  for (const drive of drives.length ? drives : [undefined]) {
   const driveActions = actions();
   if (drive)
     driveActions.append(button("修改位置", () => editMountPoint(drive)));
@@ -546,7 +681,7 @@ function overview(main: HTMLElement) {
       : button("设置挂载", () => startSetup("add", true), "primary"),
   );
   const disk = panel(
-    "网络磁盘",
+    drive ? "网络磁盘 · " + drive.Server : "网络磁盘",
     drive ? status(drive) + "  ·  " + drive.MountPoint : "尚未设置",
     "drive",
     driveActions,
@@ -562,6 +697,8 @@ function overview(main: HTMLElement) {
   main.append(disk);
   if (drive?.Running && !drive.Waiting)
     disk.append(node("div", "FSKit 预览模式下，远端新增、删除或替换文件后可能受系统缓存影响。请先保存并关闭磁盘中的文件，再点击重新挂载载入最新内容。", "inline-tip"));
+  }
+  if (drives.length) main.append(actions(button("添加网络磁盘", () => startSetup("join", true))));
   const shares = panel(
     "本机共享",
     clients.length
@@ -574,8 +711,8 @@ function overview(main: HTMLElement) {
   for (const r of clients) {
     const label = node("div", "", "client-label");
     label.append(
-      dot(r.Running),
-      node("span", r.Name),
+      dot(roleOnline(r)),
+      node("span", r.Name + " · " + r.Server),
       node("span", status(r), "muted"),
     );
     shares.append(label);
@@ -609,7 +746,7 @@ function sharesPage(main: HTMLElement) {
     return;
   }
   for (const r of clients) {
-    const card = panel(r.Name, status(r) + " · " + Object.keys(r.Shares || {}).length + " 个文件夹", "folder", roleControl(r));
+    const card = panel(r.Name, r.Server + " · " + status(r) + " · " + Object.keys(r.Shares || {}).length + " 个文件夹", "folder", actions(button("添加文件夹", () => addShareFor(r)), roleControl(r)));
     card.append(node("p", shareDetail(r), "body-copy"));
     for (const [name, path] of Object.entries(r.Shares || {}))
       card.append(folderRow(r, name, path, true));
@@ -737,7 +874,11 @@ function networkPage(main: HTMLElement) {
   main.append(
     heading(
       "网络连接",
-      server ? "分享连接信息，让其他电脑加入。" : "管理这台 Mac 的服务端连接。",
+      "管理本机创建的网络，也可以加入其他服务端。",
+      actions(
+        ...(!server ? [button("创建本机网络", () => startSetup("create"))] : []),
+        button("加入其他网络", () => startSetup("join"), "primary", "plus"),
+      ),
     ),
   );
   const card = panel(
@@ -790,45 +931,29 @@ function networkPage(main: HTMLElement) {
       );
       card.append(row);
     });
-  } else {
-    let connection = "";
-    card.append(
-      node(
-        "p",
-        "更新前请先暂停共享并卸载磁盘。已暂停的功能会保持暂停。",
-        "body-copy",
-      ),
-      input(
-        "完整连接信息",
-        "",
-        (value) => (connection = value),
-        "peerfold://join?...",
-      ),
-      actions(
-        button(
-          "更新连接信息",
-          () => {
-            void (async () => {
-              if (
-                await confirmAction(
-                  "更新连接信息？",
-                  "设置与目录保留，已暂停功能继续暂停。",
-                  "保存连接",
-                )
-              )
-                await act(async () => {
-                  await request({ Action: "connection", Connection: connection });
-                  message = "连接信息已更新。";
-                });
-            })();
-          },
-          "primary",
-        ),
-      ),
-    );
   }
-  main.append(card);
-  if (server) main.append(topologyPanel());
+  if (server) main.append(card, topologyPanel());
+  for (const r of state?.Roles.filter((role) => role.Kind !== "server") || [])
+    main.append(connectionCard(r));
+}
+function connectionCard(r: Role) {
+  const card = panel(r.Kind === "client" ? "共享连接 · " + r.Name : "挂载连接", r.Server + " · " + status(r), "network", roleControl(r));
+  let connection = "";
+  card.append(
+    node("p", "只修改此连接，其他网络保持原设置。更新前请先停止此连接。", "body-copy"),
+    input("完整连接信息", "", (value) => connection = value, "peerfold://join?..."),
+    actions(button("更新此连接", () => void act(async () => {
+      await request({ Action: "connection", ID: r.ID, Connection: connection });
+      message = "该连接已更新。";
+    }))),
+  );
+  return card;
+}
+function chooseShareNetworkPage(main: HTMLElement) {
+  main.append(heading("选择共享所属网络", "选择要添加文件夹的共享连接。", button("返回", () => changePage("shares"))));
+  for (const r of state?.Roles.filter((role) => role.Kind === "client") || [])
+    main.append(panel(r.Name, r.Server + " · " + status(r), "network", button("添加到此网络", () => addShareFor(r))));
+  main.append(actions(button("加入其他网络", () => startSetup("join"))));
 }
 function remoteHost(address: string): string {
   if (address.startsWith("[")) return address.slice(1, address.indexOf("]"));
@@ -1140,7 +1265,7 @@ function setupPage(main: HTMLElement) {
     ),
   );
   const card = node("section", "", "panel setup-panel");
-  if (!editingRole && s.mode !== "add") {
+  if (!editingRole && s.mode !== "add" && !state?.Roles.length) {
     const segment = node("div", "", "segmented");
     for (const [mode, label] of [
       ["create", "创建新网络"],
@@ -1175,13 +1300,14 @@ function setupPage(main: HTMLElement) {
       input(
         "完整连接信息",
         s.connection,
-        (v) => (s.connection = v),
+        (v) => { s.connection = v; connectionChanged(s); },
         "粘贴 peerfold://join?...",
       ),
       button(
         s.manual ? "收起单独填写" : "分别填写地址和登录码",
         () => {
           s.manual = !s.manual;
+          connectionChanged(s);
           render();
         },
         "text-button",
@@ -1193,16 +1319,22 @@ function setupPage(main: HTMLElement) {
         input(
           "服务端地址",
           s.address,
-          (v) => (s.address = v),
+          (v) => { s.address = v; connectionChanged(s); },
           "192.168.1.20:7000",
         ),
-        input("登录码", s.code, (v) => (s.code = v), "PF1.…", true),
+        input("登录码", s.code, (v) => { s.code = v; connectionChanged(s); }, "PF1.…", true),
       );
       card.append(row);
     }
+    const verify = button(s.checking ? "正在验证…" : "验证连接", () => { clearTimeout(connectionTimer); void verifyConnection(s); });
+    verify.disabled = busy || s.checking;
+    card.append(actions(verify));
+    card.append(node("p", s.checking ? "正在验证服务端和挂载名额…" : s.checkError || (s.check ? "连接验证通过 · " + s.check.Address + "。" + (s.check.MountAllowed ? "可开启共享或挂载。" : s.check.MountReason) : "粘贴连接信息后先验证，再选择共享或挂载。"), s.checkError ? "body-copy" : "small-copy"));
   }
   if (!editingRole) {
     card.append(input("电脑名称", s.name, (v) => (s.name = v)));
+    if (s.mode === "join" && state?.Roles.length)
+      card.append(node("p", "此连接单独保存，已有网络保持原设置。电脑名称重复时会自动添加编号。", "small-copy"));
     const options = node("div", "", "feature-choices");
     for (const [key, label] of [
       ["share", "共享本机文件夹"],
@@ -1212,6 +1344,12 @@ function setupPage(main: HTMLElement) {
       const check = node("input");
       check.type = "checkbox";
       check.checked = s[key];
+      const needsCheck = s.mode !== "create" && !(s.mode === "add" && state?.Roles.some((r) => r.Kind === "server"));
+      if (needsCheck && (!s.check || s.checking || !(key === "mount" ? s.check.MountAllowed : s.check.ShareAllowed))) {
+        check.disabled = true;
+        check.checked = false;
+        group.title = s.check?.MountReason || "请先验证服务端连接";
+      }
       check.onchange = () => {
         s[key] = check.checked;
         render();
@@ -1220,6 +1358,7 @@ function setupPage(main: HTMLElement) {
       options.append(group);
     }
     card.append(options);
+    card.append(node("p", "同一台 Mac 可以挂载多个服务端，每个服务端同时只有一个挂载端；各挂载连接使用独立目录。", "small-copy"));
     if (!s.share && !s.mount)
       card.append(
         node(
@@ -1268,6 +1407,12 @@ function setupPage(main: HTMLElement) {
         "small-copy",
       ),
     );
+    const exclusions = node("details", "", "exclude-details");
+    const summary = node("summary");
+    const updateSummary = () => { summary.textContent = "排除内容 · " + excludeLines(s.excludes).length + " 个路径，可修改"; };
+    updateSummary();
+    exclusions.append(summary, excludeEditor(s.excludes, (v) => { s.excludes = v; updateSummary(); }));
+    section.append(exclusions);
     card.append(section);
   }
   if (s.mount && !editingRole) {
@@ -1293,6 +1438,8 @@ function setupPage(main: HTMLElement) {
 }
 async function saveSetup() {
   const s = setup!;
+  const needsCheck = !editingRole && s.mode !== "create" && !(s.mode === "add" && state?.Roles.some((r) => r.Kind === "server"));
+  if (needsCheck && (!s.check || s.checking)) { warning = "请先验证连接，再选择共享或挂载。"; render(); return; }
   if (editingRole && Object.hasOwn(editingRole.Shares || {}, s.shareName)) {
     warning = "这个共享名称已存在，请使用其他名称。";
     render();
@@ -1315,6 +1462,7 @@ async function saveSetup() {
         Action: "shares",
         ID: editingRole.ID,
         Shares: { ...editingRole.Shares, [s.shareName]: s.folder },
+        ShareExcludes: { [s.shareName]: excludeLines(s.excludes) },
       });
     else
       await request({
@@ -1328,6 +1476,7 @@ async function saveSetup() {
         Share: s.share,
         Mount: s.mount,
         Shares: s.share ? { [s.shareName]: s.folder } : {},
+        ShareExcludes: s.share ? { [s.shareName]: excludeLines(s.excludes) } : {},
         MountPoint: s.mountPoint,
       });
     setup = null;
@@ -1383,6 +1532,8 @@ function render() {
   else if (page === "mount" && editingMount) mountPointPage(main);
   else if (page === "server" && editingServer) serverListenPage(main);
   else if (page === "shares") sharesPage(main);
+  else if (page === "choose-share-network") chooseShareNetworkPage(main);
+  else if (page === "excludes" && editingExcludes) excludesPage(main);
   else if (page === "network") networkPage(main);
   else if (page === "settings") settingsPage(main);
   else overview(main);
@@ -1401,6 +1552,7 @@ async function refresh() {
     if (page === "network") await refreshTopology();
     if (
       page !== "setup" &&
+      page !== "excludes" &&
       !busy &&
       !modalResolve &&
       !(document.activeElement instanceof HTMLInputElement)
@@ -1433,9 +1585,6 @@ void (async () => {
   try {
     await request({ Action: "status" }, true);
     render();
-    await act(async () => {
-      await request({ Action: "resume" });
-    });
   } catch (err) {
     warning = String(err);
     render();

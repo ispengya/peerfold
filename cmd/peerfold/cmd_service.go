@@ -228,6 +228,20 @@ func cmdStatus(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "           Point:   %s\n", point)
 	}
 
+	if roles, err := savedRoles(); err == nil {
+		for _, r := range roles {
+			if r.kind != "mount" || r.id() == "mount" {
+				continue
+			}
+			pid, alive, _ := readPID(r.id())
+			label := "stopped"
+			if alive {
+				label = fmt.Sprintf("running, PID %d", pid)
+			}
+			fmt.Fprintf(stdout, "  Mount:   %s (%s)\n           Server:  %s\n           Point:   %s\n", r.id(), label, r.cfg.Server, r.cfg.MountPoint)
+		}
+	}
+
 	// Other machines' mounts. This machine's own mount is filtered out by its
 	// point: it is already the Mount line above, and listing it twice under two
 	// names (local and server view) reads like two mounts.
@@ -322,8 +336,12 @@ func cmdStop(args []string, stdout, stderr io.Writer) int {
 		// The mount goes first: it is the consumer, and unmounting before the
 		// server disappears lets it flush and go away cleanly instead of
 		// entering its reconnect loop on the way out.
-		if stopComponent("mount", stdout) {
-			stopped++
+		if roles, err := savedRoles(); err == nil {
+			for _, r := range roles {
+				if r.kind == "mount" && stopComponent(r.id(), stdout) {
+					stopped++
+				}
+			}
 		}
 		if stopComponent("server", stdout) {
 			stopped++
@@ -361,7 +379,15 @@ func cmdStop(args []string, stdout, stderr io.Writer) int {
 		return 0
 
 	case "mount":
-		if stopComponent("mount", stdout) {
+		component := "mount"
+		if len(args) > 1 {
+			component = "mount-" + args[1]
+			if _, err := config.MountProfilePath(component); err != nil {
+				fmt.Fprintln(stderr, err)
+				return 2
+			}
+		}
+		if stopComponent(component, stdout) {
 			fmt.Fprintf(stdout, "\n  Mount stopped.\n")
 		} else {
 			fmt.Fprintf(stdout, "\n  Mount is not running.\n")

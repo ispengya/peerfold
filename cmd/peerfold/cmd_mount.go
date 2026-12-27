@@ -19,6 +19,7 @@ import (
 	"github.com/ispengya/peerfold/internal/logging"
 	"github.com/ispengya/peerfold/internal/mount"
 	"github.com/ispengya/peerfold/internal/pathguard"
+	"github.com/ispengya/peerfold/internal/paths"
 	"github.com/ispengya/peerfold/internal/viewer"
 )
 
@@ -68,6 +69,26 @@ func mountStatePath() (string, error) {
 		return "", err
 	}
 	return filepath.Join(filepath.Dir(cfgPath), "state.json"), nil
+}
+
+func mountComponentForConfig(path string) string {
+	if path == "" {
+		return "mount"
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "mount"
+	}
+	dirs, err := paths.MountDirs(home)
+	if err != nil {
+		return "mount"
+	}
+	for _, dir := range dirs {
+		if filepath.Clean(path) == filepath.Join(dir, "config.json") {
+			return paths.MountComponent(dir)
+		}
+	}
+	return "mount"
 }
 
 // writeMountState records the server and mount point of a running mount.
@@ -135,7 +156,8 @@ func runMount(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "mount: %v\n", err)
 		return 2
 	}
-	if f, err := logging.Open("peerfold-mount/log.txt"); err == nil {
+	component := mountComponentForConfig(cfgPath)
+	if f, err := logging.Open("peerfold-" + component + "/log.txt"); err == nil {
 		previous := log.Writer()
 		log.SetOutput(f)
 		defer func() { log.SetOutput(previous); _ = f.Close() }()
@@ -213,24 +235,32 @@ func runMount(args []string, stdout, stderr io.Writer) int {
 	caller := mount.NewPooledViewerCaller(v, opts.ReadConcurrency)
 	defer caller.Close()
 
-	// The mount runs in the foreground with no other handle on it, so it
-	// records its pid and what it dialled before going into the FUSE loop.
-	// `peerfold status` reports that, and `peerfold stop mount` reaches the
-	// process through the pid file. Neither is needed to mount, so a failure
-	// warns rather than aborting. One mount per user: a second one overwrites
-	// these, just as the config already assumes a single mount point.
+	// Each mount profile owns independent PID and runtime state files.
 	defer func() {
-		clearMountState()
-		_ = clearPID("mount")
+		if dir, err := paths.UserComponentDir(component); err == nil {
+			_ = os.Remove(filepath.Join(dir, "state.json"))
+		}
+		_ = clearPID(component)
 	}()
 	if err := pathguard.WithLock(func() error {
 		if _, err := mount.ValidateMountPoint(mountPoint); err != nil {
 			return err
 		}
-		if err := writePID("mount", os.Getpid()); err != nil {
+		if err := pathguard.OtherMounts(mountPoint, component); err != nil {
 			return err
 		}
-		return writeMountState(server, mountPoint)
+		if err := writePID(component, os.Getpid()); err != nil {
+			return err
+		}
+		dir, err := paths.UserComponentDir(component)
+		if err != nil {
+			return err
+		}
+		data, err := json.Marshal(mountState{Server: server, MountPoint: mountPoint})
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(dir, "state.json"), data, 0600)
 	}); err != nil {
 		fmt.Fprintf(stderr, "mount: cannot safely register mount point: %v\n", err)
 		return 1

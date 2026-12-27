@@ -100,6 +100,9 @@ func (r role) id() string {
 	if r.kind == "client" {
 		return "client-" + r.cfg.ClientName
 	}
+	if r.kind == "mount" {
+		return paths.MountComponent(filepath.Dir(r.path))
+	}
 	return r.kind
 }
 func (r role) label() string {
@@ -109,7 +112,7 @@ func (r role) label() string {
 	case "client":
 		return "本机共享 · " + r.cfg.ClientName
 	default:
-		return "网络磁盘"
+		return "网络磁盘 · " + r.cfg.Server
 	}
 }
 func (r role) running() bool {
@@ -126,10 +129,6 @@ func savedRoles() ([]role, error) {
 	if err != nil {
 		return nil, err
 	}
-	mp, err := config.MountPath()
-	if err != nil {
-		return nil, err
-	}
 	roles := []role{{kind: "server", path: serverPath}}
 	dirs, err := paths.ClientDirs(home)
 	if err != nil {
@@ -138,7 +137,13 @@ func savedRoles() ([]role, error) {
 	for _, dir := range dirs {
 		roles = append(roles, role{kind: "client", path: filepath.Join(dir, "config.json")})
 	}
-	roles = append(roles, role{kind: "mount", path: mp})
+	mountDirs, err := paths.MountDirs(home)
+	if err != nil {
+		return nil, err
+	}
+	for _, dir := range mountDirs {
+		roles = append(roles, role{kind: "mount", path: filepath.Join(dir, "config.json")})
+	}
 	saved := roles[:0]
 	for _, r := range roles {
 		cfg, err := config.Load(r.path)
@@ -421,7 +426,7 @@ func prepareShares(cfg config.Config) error {
 			return fmt.Errorf("无法创建目录 %s：%w", dir, err)
 		}
 	}
-	_, err := client.NewShares(shareArgs(cfg.Shares), cfg.Exclude)
+	_, err := client.NewSharesWithPatterns(shareArgs(cfg.Shares), cfg.Exclude, cfg.ExcludePatterns)
 	return err
 }
 
@@ -511,16 +516,17 @@ func startRole(r role, out io.Writer) error {
 		args = append(args, r.cfg.ClientName)
 	case "mount":
 		if err := mountSlot(r); err != nil {
-			var networkError net.Error
-			if !errors.As(err, &networkError) {
-				return err
-			}
+			return err
+		}
+		if r.id() != "mount" {
+			args = append(args, r.id())
 		}
 	}
 	if err := setPaused(r, false); err != nil {
 		return err
 	}
 	if err := service.StartRole(args...); err != nil {
+		_ = setPaused(r, true)
 		switch {
 		case strings.Contains(err.Error(), "authentication failed"):
 			return fmt.Errorf("登录被拒绝，请选择「更新连接信息」并重新输入登录码：%w", err)

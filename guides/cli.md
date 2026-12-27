@@ -49,7 +49,8 @@ peerfold client
 peerfold mount
 ```
 
-首次运行询问登录码、server 地址和挂载点；之后从 `~/Peerfold/mount/config.json` 读取。新配置默认挂载到用户主目录下的 `Peerfold Drive`，已有配置沿用保存的路径。Linux 和 macOS 上挂载点不存在会自动创建，已存在时必须为空；Windows 上由 WinFsp 创建目录。
+首次运行询问登录码、server 地址和挂载点；之后从 `~/Peerfold/mount/config.json
+~/Peerfold/mounts/<编号>/config.json  # 其他网络的独立挂载配置` 读取。新配置默认挂载到用户主目录下的 `Peerfold Drive`，已有配置沿用保存的路径。Linux 和 macOS 上挂载点不存在会自动创建，已存在时必须为空；Windows 上由 WinFsp 创建目录。
 
 client 和 mount 各自独立启动：一个只负责共享本地目录，一个只负责挂载聚合树。
 
@@ -133,6 +134,14 @@ mount 在握手时声明主机名和挂载点，client 握手时声明名称，s
 
 Windows 上是 `C:\Users\你\Peerfold\server\log.txt` 这种形式。日志记录每次 list / read / write / mkdir / rename / remove / 文件变化推送，并带有耗时和字节数（例如 `mount: read ... took=... bytes=...`、`server: read ... took=...`、`client: read ... took=...`），可以直接对比慢在网络请求、server 转发还是 owner 读盘。
 
+桌面端的通配符排除规则保存在客户端配置的 exclude_patterns 中，按共享名称分组。例如共享名称为 projects 时，可添加以下配置：
+
+    "exclude_patterns": {
+      "projects": ["**/node_modules", "**/.next", "**/*.log", "apps/*/dist"]
+    }
+
+规则相对于对应共享根目录，区分大小写。* 不跨目录，? 匹配一个字符，独立一层的 ** 跨零个或多个层级，匹配目录时排除整个子树。扫描、监听和远程文件操作使用相同规则。保存配置后重启该共享客户端生效。原有 --exclude 和 exclude 列表仍按具体路径处理，不解释通配符。
+
 ## 从源码安装与构建
 
 源码安装需要 **Go 1.27+** 和完整仓库。Windows 使用纯 Go 构建。macOS 需要 Xcode 命令行工具和 macFUSE 头文件。Linux 需要 C 编译器和 FUSE3 开发包。
@@ -181,3 +190,5 @@ Windows 在 PowerShell 中执行：
 ```powershell
 go build -o peerfold.exe ./cmd/peerfold
 ```
+
+多个网络可以在本机分别挂载到独立目录，每个服务端同时只允许一个挂载端。桌面端在加入网络时选择挂载；命名挂载保存于 mounts/<编号>，可用 peerfold stop mount <编号> 单独停止，peerfold stop all 会停止全部已保存挂载。
