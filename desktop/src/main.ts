@@ -804,24 +804,26 @@ function networkPage(main: HTMLElement) {
         (value) => (connection = value),
         "peerfold://join?...",
       ),
-      button(
-        "更新连接信息",
-        () => {
-          void (async () => {
-            if (
-              await confirmAction(
-                "更新连接信息？",
-                "设置与目录保留，已暂停功能继续暂停。",
-                "保存连接",
+      actions(
+        button(
+          "更新连接信息",
+          () => {
+            void (async () => {
+              if (
+                await confirmAction(
+                  "更新连接信息？",
+                  "设置与目录保留，已暂停功能继续暂停。",
+                  "保存连接",
+                )
               )
-            )
-              await act(async () => {
-                await request({ Action: "connection", Connection: connection });
-                message = "连接信息已更新。";
-              });
-          })();
-        },
-        "primary",
+                await act(async () => {
+                  await request({ Action: "connection", Connection: connection });
+                  message = "连接信息已更新。";
+                });
+            })();
+          },
+          "primary",
+        ),
       ),
     );
   }
