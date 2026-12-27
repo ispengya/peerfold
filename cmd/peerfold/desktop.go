@@ -32,6 +32,7 @@ type desktopRequest struct {
 }
 type desktopRole struct {
 	ID, Kind, Label, Name, Server, Listen, MountPoint string
+	PeerName                                          string
 	Shares                                            map[string]string
 	ShareExcludes                                     map[string][]string
 	Running, Paused, Waiting                          bool
@@ -119,6 +120,13 @@ func desktopState() (desktopSnapshot, error) {
 		running := r.running()
 		state.Roles = append(state.Roles, desktopRole{ID: r.id(), Kind: r.kind, Label: r.label(), Name: r.cfg.ClientName, Server: r.cfg.Server, Listen: r.cfg.Listen, MountPoint: r.cfg.MountPoint, Shares: r.cfg.Shares, ShareExcludes: desktopShareExcludes(r.cfg), Running: running, Paused: r.cfg.Paused, Waiting: waiting && running})
 		status := &state.Roles[len(state.Roles)-1]
+		status.PeerName = r.cfg.AuthName
+		if status.PeerName == "" {
+			status.PeerName = r.cfg.ClientName
+		}
+		if status.PeerName == "" {
+			status.PeerName = defaultClientName()
+		}
 		if connection, err := service.ReadConnectionState(r.id()); err == nil {
 			pid, _, _ := readPID(r.id())
 			if (running && pid == connection.PID) || (!running && !r.cfg.Paused && connection.Phase == "failed") {

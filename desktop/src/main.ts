@@ -14,6 +14,7 @@ type Role = {
   Kind: string;
   Label: string;
   Name: string;
+  PeerName?: string;
   Server: string;
   Listen: string;
   MountPoint: string;
@@ -1033,29 +1034,38 @@ function topologyPanel(): HTMLElement {
   const targets = topologyRoles();
   const viewport = node("div", "", "topology-viewport");
   const canvas = node("div", "", "topology-canvas"); canvas.setAttribute("role", "img"); canvas.setAttribute("aria-label", "所有网络和设备的统一拓扑图");
-  type GraphNode = { id:string; name:string; detail:string; glyph:string; online:boolean; x:number; y:number; local?:boolean; phase?:string };
+  type GraphNode = { id:string; name:string; detail:string; glyph:string; online:boolean; x:number; y:number; local?:boolean; phase?:string; kind?:string };
   const nodes:GraphNode[] = [], edges:{from:string;to:string;label:string;online:boolean}[] = [];
-  const localNames = new Set([state?.Device || "", ...((state?.Roles || []).filter(r => r.Kind === "client").map(r => r.Name))]);
-  const isLocal = (name:string) => localNames.has(name) || (state?.Roles || []).some(r => r.Kind === "mount" && (name === r.Name || name === (state?.Device || "") + "-mount"));
+  const normalized = (address:string) => address.replace(/^(0\.0\.0\.0|\[::\]|localhost):/,"127.0.0.1:");
   let cursor = 54;
   for (const target of targets) {
     const entry = topologies.get(target.ID), topology = entry?.topology;
     const reachable = !!topology?.Reachable;
-    const peers = reachable ? [
-      ...topology.Clients.filter(p => !isLocal(p.Name)).map(p => ({name:p.Name,detail:remoteHost(p.RemoteAddr),glyph:"folder",type:"共享"})),
-      ...topology.Mounts.filter(p => !isLocal(p.Name)).map(p => ({name:p.Name,detail:remoteHost(p.RemoteAddr),glyph:"drive",type:"挂载"})),
-    ] : [];
+    const address = normalized(target.Kind === "server" ? target.Listen : target.Server);
+    const saved = (state?.Roles || []).filter(r => r.ID === target.ID || (r.Server && normalized(r.Server) === address));
+    const known = saved.filter(r => r.Kind === "client" || r.Kind === "mount");
+    const clients = reachable ? topology.Clients : [];
+    const mounts = reachable ? topology.Mounts : [];
+    const peerName = (r:Role) => r.PeerName || r.Name || state?.Device || "";
+    const matchedClients = new Set<string>(), matchedMounts = new Set<string>();
+    const peers = known.map(r => {
+      const name = peerName(r);
+      const observed = r.Kind === "client" ? clients.find(p => p.Name === name) : mounts.find(p => p.Name === name && p.MountPoint === r.MountPoint);
+      if (observed) (r.Kind === "client" ? matchedClients : matchedMounts).add(r.Kind === "client" ? observed.Name : observed.Name + "\n" + r.MountPoint);
+      const online = reachable && !!observed;
+      const phase = r.Paused ? "已暂停" : r.ConnectionPhase === "reconnecting" ? "重连中" : online ? r.Indexing ? "建立索引中" : "在线" : reachable ? "未连接" : "连接待确认";
+      return { name:(r.Kind === "client" ? "共享端 · " : "挂载端 · ") + (r.Name || name || "本机"), detail:r.Kind === "mount" ? r.MountPoint : Object.keys(r.Shares || {}).join("、") || "尚无共享目录", glyph:r.Kind === "client" ? "folder" : "drive", type:r.Kind === "client" ? "共享" : "挂载", kind:r.Kind, online, phase, local:true };
+    });
+    peers.push(...clients.filter(p => !matchedClients.has(p.Name)).map(p => ({name:"共享端 · " + p.Name,detail:remoteHost(p.RemoteAddr),glyph:"folder",type:"共享",kind:"client",online:true,phase:"在线",local:false})),
+      ...mounts.filter(p => !matchedMounts.has(p.Name + "\n" + p.MountPoint)).map(p => ({name:"挂载端 · " + p.Name,detail:p.MountPoint || remoteHost(p.RemoteAddr),glyph:"drive",type:"挂载",kind:"mount",online:true,phase:"在线",local:false})));
     const span = Math.max(130, peers.length * 104), center = cursor + span / 2 - 38;
     const serverID = "server:" + target.ID;
     nodes.push({id:serverID,name:target.Kind === "server" ? "本机服务端" : "远端服务端",detail:target.Kind === "server" ? target.Listen : target.Server,glyph:"network",online:reachable,x:326,y:center,phase:reachable ? "在线" : topologyLoading && !entry ? "查询中" : "离线"});
-    const address = target.Kind === "server" ? target.Listen.replace(/^(0\.0\.0\.0|\[::\]):/,"127.0.0.1:") : target.Server;
-    const saved = (state?.Roles || []).filter(r => r.ID === target.ID || r.Server === address);
-    const roles = [...new Set(saved.map(r => r.Kind === "client" ? "共享" : r.Kind === "mount" ? "挂载" : "服务端"))];
-    edges.push({from:"local",to:serverID,label:roles.join(" · "),online:reachable && saved.some(roleOnline)});
+    edges.push({from:"local",to:serverID,label:target.Kind === "server" ? "本机网络" : "加入网络",online:reachable});
     peers.forEach((peer,i) => {
       const id = serverID + ":" + i;
-      nodes.push({id,name:peer.name,detail:peer.detail,glyph:peer.glyph,online:true,x:654,y:cursor + i*104});
-      edges.push({from:serverID,to:id,label:peer.type,online:true});
+      nodes.push({id,name:peer.name,detail:(peer.local ? "本机 · " : "") + peer.detail,glyph:peer.glyph,online:peer.online,phase:peer.phase,kind:peer.kind,x:654,y:cursor + i*104});
+      edges.push({from:serverID,to:id,label:peer.type,online:peer.online});
     });
     cursor += span + 48;
   }
@@ -1074,6 +1084,7 @@ function topologyPanel(): HTMLElement {
   canvas.append(svg);
   for (const item of nodes) {
     const el=node("div","","graph-device"+(item.local?" local-device":"")+(!item.online?" offline-device":""));
+    if (item.kind) el.dataset.roleKind = item.kind;
     el.style.left=item.x+"px";el.style.top=item.y+"px";
     const mark=node("div","","graph-device-icon");mark.append(icon(item.glyph));
     const text=node("div","","grow");const name=node("strong",item.name);name.title=item.name;const detail=node("span",item.detail);detail.title=item.detail;text.append(name,detail);
