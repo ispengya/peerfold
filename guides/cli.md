@@ -164,7 +164,7 @@ sh ./setup.sh             # 仅 Linux
 
 Mac 和 Windows 桌面端构建见[桌面端说明](../desktop/README.md)；核心的手工编译方式见下文，供开发和调试使用。
 
-Linux CLI 本地打包示例：`python3 packaging/build.py linux-amd64`，ARM64 使用 `linux-arm64`。输出目录是 `.artifacts/release/`；打包脚本只接受 Linux 目标。GitHub Actions 中的 **Release packages** 可以手动构建，推送语义化版本标签（如 `v1.2.0-preview.1`）后会发布 Mac 桌面 DMG、Windows 桌面安装器、Linux amd64／arm64 CLI 包和 `SHA256SUMS`。桌面端发布步骤见[桌面端说明](../desktop/README.md#构建安装包与发布)。
+Linux CLI 本地打包示例：`python3 packaging/build.py linux-amd64`，ARM64 使用 `linux-arm64`。输出目录是 `.artifacts/release/`；打包脚本只接受 Linux 目标。GitHub Actions 中的 **Release packages** 可以手动构建，推送语义化版本标签（如 `v1.2.0-preview.1`）后会发布 Mac 桌面 DMG、Windows 桌面安装器、Linux amd64／arm64 CLI 包和按平台生成的 `SHA256SUMS-<平台>`。桌面端发布步骤见[桌面端说明](../desktop/README.md#构建安装包与发布)。
 
 ### 手工编译
 

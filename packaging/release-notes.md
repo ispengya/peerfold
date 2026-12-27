@@ -16,4 +16,4 @@ Windows 10 / 11 x64 下载 `peerfold-desktop-<版本>-windows-amd64-preview-setu
 
 Linux 下载 `peerfold-linux-amd64.tar.gz`（Intel / AMD x64）或 `peerfold-linux-arm64.tar.gz`（ARM64），完整解压后运行 `sh ./start.sh`；安装到本机使用 `sh ./install.sh`。macOS 和 Windows 只提供桌面安装包，不再发布独立 CLI 压缩包。
 
-所有下载文件的 SHA-256 校验值见 `SHA256SUMS`。升级前先停止旧版全部功能并退出，再安装新版。
+所有下载文件的 SHA-256 校验值见对应平台的 `SHA256SUMS-<平台>`。升级前先停止旧版全部功能并退出，再安装新版。

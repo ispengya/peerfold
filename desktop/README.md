@@ -41,7 +41,7 @@ npm run desktop:release -- --version 0.2.0-preview.1
 
 Windows 上同一发布命令输出 `.artifacts/release/peerfold-desktop-0.2.0-preview.1-windows-amd64-preview-setup.exe`，固定构建 x64 MSVC，统一应用与 Go 核心版本，检查三个可执行文件的 PE 架构和核心版本。NSIS 安装器包含后台核心、维护工具、开始菜单入口和卸载程序。Windows 版本号的三个数字部分须不超过 65535。
 
-GitHub Actions 的 **Release packages** 构建 Mac DMG、Windows x64 桌面安装器和 Linux amd64／arm64 CLI 包，不构建 Mac 或 Windows 独立 CLI 包。手动运行工作流时，只上传可从 Actions 详情下载的产物：Mac 为 `release-desktop-darwin-arm64`，Windows 为 `release-desktop-windows-amd64`。Windows 任务会实际安装、检查包内后台接口、启动桌面窗口并卸载；日常 push 和 PR 也会执行此任务。推送 `v*` 版本标签后，所有构建成功才创建 GitHub Release，附上桌面包、Linux CLI 包和 `SHA256SUMS`。标签必须为 `v0.2.0` 或 `v0.2.0-preview.1` 这类语义化版本；带预发布后缀的标签会创建预发布 Release，不替换正式最新版。
+GitHub Actions 的 **Release packages** 构建 Mac DMG、Windows x64 桌面安装器和 Linux amd64／arm64 CLI 包，不构建 Mac 或 Windows 独立 CLI 包。手动运行工作流时，只上传可从 Actions 详情下载的产物：Mac 为 `release-desktop-darwin-arm64`，Windows 为 `release-desktop-windows-amd64`。Windows 任务会实际安装、检查包内后台接口、启动桌面窗口并卸载；日常 push 和 PR 也会执行此任务。推送 `v*` 版本标签后，各平台构建和检查成功后独立上传到同一 GitHub Release，无需等待其他平台；校验文件按平台命名为 `SHA256SUMS-<平台>`。标签必须为 `v0.2.0` 或 `v0.2.0-preview.1` 这类语义化版本；带预发布后缀的标签会创建预发布 Release，不替换正式最新版。
 
 例如，提交并推送发布代码后：
 
