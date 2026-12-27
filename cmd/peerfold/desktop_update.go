@@ -14,6 +14,7 @@ import (
 )
 
 const releasesAPI = "https://api.github.com/repos/ispengya/peerfold/releases?per_page=100"
+const releasesDownloads = "https://github.com/ispengya/peerfold/releases/latest/download/"
 
 type desktopUpdate struct {
 	Current, Latest, Notes, DownloadURL string
@@ -132,6 +133,69 @@ func checkDesktopUpdate(client *http.Client, endpoint, current, system, arch str
 	return result, nil
 }
 
+// The public release asset endpoint does not consume the anonymous REST API
+// quota shared by all users behind one network exit. Keep API discovery only
+// for releases that predate the platform manifests or are still uploading.
+func checkDesktopUpdateSources(client *http.Client, downloads, api, current, system, arch string) (desktopUpdate, error) {
+	result := desktopUpdate{Current: current}
+	base, _, prerelease := strings.Cut(current, "-")
+	installed, valid := versionNumbers(base)
+	if !valid {
+		return result, errors.New("当前为开发构建，请从发布页下载安装包")
+	}
+	platform, packageSuffix, installerSuffix := "", "", ""
+	switch {
+	case system == "darwin" && arch == "arm64":
+		platform, packageSuffix, installerSuffix = "darwin-aarch64", "darwin-arm64.app.tar.gz", "darwin-arm64.dmg"
+	case system == "windows" && arch == "amd64":
+		platform, packageSuffix, installerSuffix = "windows-x86_64", "windows-amd64-setup.exe", "windows-amd64-setup.exe"
+	default:
+		return result, errors.New("此平台暂无桌面更新包，请查看发布页")
+	}
+	req, err := http.NewRequest(http.MethodGet, strings.TrimRight(downloads, "/")+"/update-"+platform+".json", nil)
+	if err != nil {
+		return result, err
+	}
+	req.Header.Set("User-Agent", "Peerfold-Update-Check")
+	response, err := client.Do(req)
+	if err != nil {
+		return result, errors.New("暂时无法检查更新，请检查网络后重试")
+	}
+	defer response.Body.Close()
+	if response.StatusCode == http.StatusNotFound {
+		return checkDesktopUpdate(client, api, current, system, arch)
+	}
+	if response.StatusCode != http.StatusOK {
+		return result, fmt.Errorf("更新文件暂时无法访问（HTTP %d），请稍后重试", response.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(response.Body, (2<<20)+1))
+	if err != nil || len(data) > 2<<20 {
+		return result, errors.New("更新信息读取失败，请稍后重试")
+	}
+	var manifest struct {
+		Version   string `json:"version"`
+		Notes     string `json:"notes"`
+		Platforms map[string]struct {
+			URL       string `json:"url"`
+			Signature string `json:"signature"`
+		} `json:"platforms"`
+	}
+	if json.Unmarshal(data, &manifest) != nil {
+		return result, errors.New("更新信息格式有误，请稍后重试")
+	}
+	numbers, valid := versionNumbers(manifest.Version)
+	asset, exists := manifest.Platforms[platform]
+	prefix := "https://github.com/ispengya/peerfold/releases/download/v" + manifest.Version + "/peerfold-desktop-" + manifest.Version + "-"
+	if !valid || strings.HasPrefix(manifest.Version, "v") || !exists || strings.TrimSpace(asset.Signature) == "" || asset.URL != prefix+packageSuffix {
+		return result, errors.New("更新文件的版本、平台或下载地址不匹配，请稍后重试")
+	}
+	result.Latest = manifest.Version
+	if newerVersion(numbers, installed) || (prerelease && numbers == installed) {
+		result.Available, result.Notes, result.DownloadURL = true, manifest.Notes, prefix+installerSuffix
+	}
+	return result, nil
+}
+
 func desktopCheckUpdate() (desktopUpdate, error) {
-	return checkDesktopUpdate(&http.Client{Timeout: 12 * time.Second}, releasesAPI, version, runtime.GOOS, runtime.GOARCH)
+	return checkDesktopUpdateSources(&http.Client{Timeout: 12 * time.Second}, releasesDownloads, releasesAPI, version, runtime.GOOS, runtime.GOARCH)
 }

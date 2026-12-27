@@ -108,3 +108,90 @@ func TestDesktopUpdateNetworkFailures(t *testing.T) {
 		t.Fatal("timeout ignored")
 	}
 }
+
+func TestDesktopUpdateManifestDoesNotNeedGitHubAPI(t *testing.T) {
+	for _, tc := range []struct{ system, arch, platform, suffix, installer string }{
+		{"darwin", "arm64", "darwin-aarch64", "darwin-arm64.app.tar.gz", "darwin-arm64.dmg"},
+		{"windows", "amd64", "windows-x86_64", "windows-amd64-setup.exe", "windows-amd64-setup.exe"},
+	} {
+		t.Run(tc.system, func(t *testing.T) {
+			apiCalls := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api" {
+					apiCalls++
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				if r.URL.Path != "/update-"+tc.platform+".json" {
+					t.Error(r.URL.Path)
+				}
+				json.NewEncoder(w).Encode(map[string]any{
+					"version": "0.2.8", "notes": "挂载优化", "platforms": map[string]any{tc.platform: map[string]string{
+						"url":       "https://github.com/ispengya/peerfold/releases/download/v0.2.8/peerfold-desktop-0.2.8-" + tc.suffix,
+						"signature": "test-signature",
+					}},
+				})
+			}))
+			defer srv.Close()
+			for _, current := range []string{"0.2.5", "0.2.8", "0.3.0", "0.2.8-rc.1"} {
+				got, err := checkDesktopUpdateSources(srv.Client(), srv.URL, srv.URL+"/api", current, tc.system, tc.arch)
+				want := current == "0.2.5" || current == "0.2.8-rc.1"
+				if err != nil || got.Available != want || got.Latest != "0.2.8" || apiCalls != 0 {
+					t.Fatalf("%s: %+v %v api=%d", current, got, err, apiCalls)
+				}
+				if want && !strings.HasSuffix(got.DownloadURL, tc.installer) {
+					t.Fatal(got.DownloadURL)
+				}
+			}
+		})
+	}
+}
+
+func TestDesktopUpdateManifestValidationAndLegacyFallback(t *testing.T) {
+	for _, scenario := range []string{"legacy", "foreign URL", "missing signature", "wrong platform", "bad version", "invalid JSON", "oversize"} {
+		t.Run(scenario, func(t *testing.T) {
+			apiCalls := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api" {
+					apiCalls++
+					json.NewEncoder(w).Encode([]any{updateRelease("v0.2.8", "darwin-arm64.dmg")})
+					return
+				}
+				if scenario == "legacy" {
+					w.WriteHeader(404)
+					return
+				}
+				if scenario == "invalid JSON" {
+					w.Write([]byte("broken"))
+					return
+				}
+				if scenario == "oversize" {
+					w.Write([]byte(strings.Repeat(" ", (2<<20)+1)))
+					return
+				}
+				v, platform := "0.2.8", "darwin-aarch64"
+				asset := map[string]string{"url": "https://github.com/ispengya/peerfold/releases/download/v0.2.8/peerfold-desktop-0.2.8-darwin-arm64.app.tar.gz", "signature": "test"}
+				switch scenario {
+				case "foreign URL":
+					asset["url"] = "https://evil.test/update.tar.gz"
+				case "missing signature":
+					asset["signature"] = ""
+				case "wrong platform":
+					platform = "windows-x86_64"
+				case "bad version":
+					v = "0.2.8-rc.1"
+				}
+				json.NewEncoder(w).Encode(map[string]any{"version": v, "platforms": map[string]any{platform: asset}})
+			}))
+			defer srv.Close()
+			got, err := checkDesktopUpdateSources(srv.Client(), srv.URL, srv.URL+"/api", "0.2.5", "darwin", "arm64")
+			if scenario == "legacy" {
+				if err != nil || !got.Available || apiCalls != 1 {
+					t.Fatalf("%+v %v api=%d", got, err, apiCalls)
+				}
+			} else if err == nil || got.Available || apiCalls != 0 {
+				t.Fatalf("%+v %v api=%d", got, err, apiCalls)
+			}
+		})
+	}
+}
