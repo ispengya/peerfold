@@ -2,6 +2,11 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import "./style.css";
 
+const isWindows = navigator.userAgent.includes("Windows");
+const driverName = isWindows ? "WinFsp" : "FSKit";
+const driverPackage = isWindows ? "WinFsp" : "macFUSE";
+const trayLocation = isWindows ? "Windows 系统托盘" : "macOS 菜单栏";
+
 const appIconURL = new URL("../src-tauri/icons/icon.png", import.meta.url).href;
 
 type Role = {
@@ -278,7 +283,7 @@ function startSetup(mode = "join", mountOnly = false) {
   editingServer = null;
   setup = {
     mode,
-    name: state?.Device || "我的 Mac",
+    name: state?.Device || "我的电脑",
     connection: "",
     address: mode === "join" ? "" : state?.Roles[0]?.Server || "",
     code: "",
@@ -450,7 +455,7 @@ function sidebar() {
       "nav-item" + (page === "settings" ? " selected" : ""),
       "settings",
     ),
-    node("div", "Mac 预览版  ·  0.1", "version"),
+    node("div", isWindows ? "Windows 预览版" : "Mac 预览版", "version"),
   );
   aside.append(bottom);
   return aside;
@@ -462,7 +467,7 @@ function welcome() {
   content.append(
     symbol,
     node("h1", "连接电脑，访问共享文件。"),
-    node("p", "共享本机文件夹，或把网络共享挂载到这台 Mac。"),
+    node("p", "共享本机文件夹，或把网络共享挂载到这台电脑。"),
   );
   const choices = node("div", "", "choices");
   for (const [mode, glyph, title, detail] of [
@@ -470,7 +475,7 @@ function welcome() {
       "create",
       "network",
       "创建新网络",
-      "这台 Mac 作为服务端，使用期间保持在线",
+      "这台电脑作为服务端，使用期间保持在线",
     ],
     ["join", "folder", "加入已有网络", "粘贴一次连接信息，开始共享或访问文件"],
   ]) {
@@ -484,7 +489,7 @@ function welcome() {
   note.append(
     icon("check"),
     node("span", "主程序已包含，无需安装 Go"),
-    node("span", "挂载时再检查 macFUSE", "muted"),
+    node("span", "挂载时再检查 " + driverPackage, "muted"),
   );
   content.append(choices, note);
   return content;
@@ -501,7 +506,7 @@ function folderRow(r: Role, name: string, path: string, removable = false) {
     glyph,
     text,
     button(
-      removable ? "打开" : "在 Finder 中显示",
+      removable ? "打开" : isWindows ? "在资源管理器中打开" : "在 Finder 中显示",
       () =>
         void act(async () => {
           await invoke("open_folder", { id: r.ID, share: name });
@@ -610,7 +615,7 @@ function overview(main: HTMLElement) {
   main.append(
     heading(
       "概览",
-      "这台电脑 · " + state.Device,
+      "这台电脑· " + state.Device,
       button(
         "刷新",
         () =>
@@ -653,7 +658,7 @@ function overview(main: HTMLElement) {
     service.append(node(
       "div",
       server.Running
-        ? "这台 Mac 为网络提供连接服务，其他电脑访问共享文件时请保持在线。"
+        ? "这台电脑为网络提供连接服务，其他电脑访问共享文件时请保持在线。"
         : "服务端已暂停，恢复后网络中的电脑才能重新连接。",
       "inline-tip",
     ));
@@ -695,8 +700,7 @@ function overview(main: HTMLElement) {
       ),
     );
   main.append(disk);
-  if (drive?.Running && !drive.Waiting)
-    disk.append(node("div", "FSKit 预览模式下，远端新增、删除或替换文件后可能受系统缓存影响。请先保存并关闭磁盘中的文件，再点击重新挂载载入最新内容。", "inline-tip"));
+  if (!isWindows && drive?.Running && !drive.Waiting) disk.append(node("div", "FSKit 预览模式下，远端新增、删除或替换文件后可能受系统缓存影响。请先保存并关闭磁盘中的文件，再点击重新挂载载入最新内容。", "inline-tip"));
   }
   const shares = panel(
     "本机共享",
@@ -737,7 +741,7 @@ function sharesPage(main: HTMLElement) {
     main.append(
       panel(
         "还没有共享文件夹",
-        "文件保留在这台 Mac，网络中的可信设备可以读写。",
+        "文件保留在这台电脑，网络中的可信设备可以读写。",
         "folder",
         button("选择文件夹", addShare, "primary"),
       ),
@@ -793,7 +797,7 @@ function mountPointInput(value: string, onInput: (value: string) => void) {
 function mountPointPage(main: HTMLElement) {
   const edit = editingMount!;
   edit.role = state?.Roles.find((role) => role.ID === edit.role.ID) || edit.role;
-  main.append(heading("修改挂载根目录", "设置这台 Mac 上网络磁盘的入口。", button("取消", () => changePage("overview"))));
+  main.append(heading("修改挂载根目录", "设置这台电脑上网络磁盘的入口。", button("取消", () => changePage("overview"))));
   const card = node("section", "", "panel setup-panel");
   card.append(
     node("h3", "网络磁盘"),
@@ -851,7 +855,7 @@ async function saveServerListen() {
 }
 function serverListenPage(main: HTMLElement) {
   const edit = editingServer!;
-  main.append(heading("修改服务端 IP 和端口", "设置这台 Mac 接受网络连接的地址。", button("取消", () => changePage("overview"))));
+  main.append(heading("修改服务端 IP 和端口", "设置这台电脑接受网络连接的地址。", button("取消", () => changePage("overview"))));
   const card = node("section", "", "panel setup-panel");
   const portInput = input("端口", edit.port, value => edit.port = value, "7001");
   const field = portInput.querySelector("input")!;
@@ -862,7 +866,7 @@ function serverListenPage(main: HTMLElement) {
     node("p", "当前监听地址：" + edit.role.Listen, "body-copy"),
     input("监听 IP", edit.ip, value => edit.ip = value, "0.0.0.0"),
     portInput,
-    node("p", "0.0.0.0 表示监听所有 IPv4 网卡，也可填写这台 Mac 的局域网 IP 或 IPv6 地址。", "small-copy"),
+    node("p", "0.0.0.0 表示监听所有 IPv4 网卡，也可填写这台电脑的局域网 IP 或 IPv6 地址。", "small-copy"),
     node("p", "保存时会检查地址和端口。运行中的本机功能会短暂重启，已暂停的功能保持暂停；其他电脑需要更新连接地址。", "body-copy"),
     actions(button("取消", () => changePage("overview")), button("保存 IP 和端口", () => void saveServerListen(), "primary")),
   );
@@ -1159,7 +1163,7 @@ function settingsPage(main: HTMLElement) {
     "主程序已包含，无需 Go 或编译器。",
     "check",
     button(
-      "检查 FSKit 挂载环境",
+      "检查 " + driverName + " 挂载环境",
       () =>
         void act(async () => {
           driver = (await request({ Action: "driver" })).DriverReady;
@@ -1170,25 +1174,27 @@ function settingsPage(main: HTMLElement) {
     environment.append(
       node(
         "div",
-        driver ? "FSKit 挂载环境已就绪" : "FSKit 挂载环境尚未就绪",
+        driverName + (driver ? " 挂载环境已就绪" : " 挂载环境尚未就绪"),
         "environment-result",
       ),
     );
   environment.append(
     node(
       "div",
-      "挂载使用 macFUSE 的 FSKit 用户态后端，需要 macOS 15.4+。安装后在登录项与扩展中启用文件系统扩展，保持默认启动安全策略。",
+      isWindows
+        ? "挂载网络磁盘需要 WinFsp。安装后点击检查挂载环境即可重试；创建服务端与共享文件夹无需驱动。"
+        : "挂载使用 macFUSE 的 FSKit 用户态后端，需要 macOS 15.4+。安装后在登录项与扩展中启用文件系统扩展，保持默认启动安全策略。",
       "inline-tip",
     ),
     actions(
       button(
-        "macFUSE 官方安装说明",
+        driverPackage + " 官方安装说明",
         () => void invoke("open_help", { topic: "driver" }),
       ),
-      button(
+      ...(!isWindows ? [button(
         "打开文件系统扩展设置",
         () => void invoke("open_help", { topic: "extensions" }),
-      ),
+      )] : []),
     ),
   );
   main.append(environment);
@@ -1207,7 +1213,7 @@ function settingsPage(main: HTMLElement) {
   main.append(tools);
   const exit = panel(
     "关闭与移除",
-    "关闭窗口后可从 macOS 菜单栏查看本机功能，逐项停止或停止全部并退出。",
+    "关闭窗口后可从" + trayLocation + "查看本机功能，逐项停止或停止全部并退出。",
     "info",
   );
   exit.append(
@@ -1218,8 +1224,8 @@ function settingsPage(main: HTMLElement) {
         "移除应用说明",
         () =>
           void confirmAction(
-            "移除这个 Mac 预览版",
-            "先使用“停止全部并退出”，然后将 Peerfold.app 移到废纸篓。设置、凭据、日志和共享文件保留。",
+            "移除这个预览版",
+            isWindows ? "先使用“停止全部并退出”，然后在 Windows 设置 → 应用 → 已安装的应用中卸载 Peerfold。设置、凭据、日志和共享文件保留。" : "先使用“停止全部并退出”，然后将 Peerfold.app 移到废纸篓。设置、凭据、日志和共享文件保留。",
             "知道了",
           ),
       ),
@@ -1258,7 +1264,7 @@ function setupPage(main: HTMLElement) {
         ? "添加共享文件夹"
         : s.mode === "add"
           ? "添加本机功能"
-          : "设置这台 Mac",
+          : "设置这台电脑",
       "确认连接与目录后，保存并启动。",
       button("取消", () => changePage("overview")),
     ),
@@ -1286,7 +1292,7 @@ function setupPage(main: HTMLElement) {
     card.append(
       node(
         "div",
-        "以下选择均包含服务端。使用这个网络期间，请保持这台 Mac 在线。",
+        "以下选择均包含服务端。使用这个网络期间，请保持这台电脑在线。",
         "info-box",
       ),
       input("监听地址", s.listen, (v) => (s.listen = v)),
@@ -1357,7 +1363,7 @@ function setupPage(main: HTMLElement) {
       options.append(group);
     }
     card.append(options);
-    card.append(node("p", "同一台 Mac 可以挂载多个服务端，每个服务端同时只有一个挂载端；各挂载连接使用独立目录。", "small-copy"));
+    card.append(node("p", "同一台电脑可以挂载多个服务端，每个服务端同时只有一个挂载端；各挂载连接使用独立目录。", "small-copy"));
     if (!s.share && !s.mount)
       card.append(
         node(
@@ -1449,7 +1455,7 @@ async function saveSetup() {
       editingRole ? "保存共享文件夹？" : "保存并启动这些功能？",
       (s.share ? "共享目录：" + s.folder + "。" : "") +
         (s.mount ? "磁盘位置：" + s.mountPoint + "。" : "") +
-        (s.mode === "create" ? "这台 Mac 将运行服务端。" : "") +
+        (s.mode === "create" ? "这台电脑将运行服务端。" : "") +
         (editingRole && !editingRole.Running ? "全部共享保持暂停，可稍后手动恢复。" : "网络内可信设备可以读写共享目录。"),
       editingRole ? "保存共享文件夹" : "保存并启动",
     ))
@@ -1495,18 +1501,19 @@ function render() {
     if (
       warning.includes("macFUSE") ||
       warning.includes("FSKit") ||
+      warning.includes("WinFsp") ||
       warning.includes("驱动")
     )
       body.append(
         actions(
           button(
-            "macFUSE 安装说明",
+            driverPackage + " 安装说明",
             () => void invoke("open_help", { topic: "driver" }),
           ),
-          button(
+          ...(!isWindows ? [button(
             "文件系统扩展设置",
             () => void invoke("open_help", { topic: "extensions" }),
-          ),
+          )] : []),
         ),
       );
     notice.append(

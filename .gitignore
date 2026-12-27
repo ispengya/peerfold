@@ -36,4 +36,5 @@ nobom*
 /desktop/src-tauri/target/
 /desktop/src-tauri/resources/peerfold
 /desktop/src-tauri/resources/peerfold-manage
+/desktop/src-tauri/resources/*.exe
 /desktop/src-tauri/gen/

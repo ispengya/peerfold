@@ -1,0 +1,72 @@
+name: Windows desktop preview
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      PEERFOLD_VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm ci
+      - name: Check desktop release configuration
+        working-directory: desktop
+        run: npm run test:release
+      - name: Build and verify preview installer
+        working-directory: desktop
+        run: npm run desktop:release
+      - name: Smoke test installed application
+        shell: pwsh
+        run: |
+          $installer = (Get-ChildItem .artifacts/release/*-windows-amd64-preview-setup.exe).FullName
+          $destination = Join-Path $env:RUNNER_TEMP 'Peerfold Desktop Test'
+          $process = Start-Process -FilePath $installer -ArgumentList @('/S', "/D=$destination") -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Installer failed: $($process.ExitCode)" }
+          $core = Join-Path $destination 'resources/peerfold.exe'
+          $manager = Join-Path $destination 'resources/peerfold-manage.exe'
+          & $core --version | Out-String | Write-Host
+          if ($LASTEXITCODE -ne 0) { throw 'Installed core failed' }
+          & $manager --help | Out-String | Write-Host
+          if ($LASTEXITCODE -ne 0) { throw 'Installed maintenance tool failed' }
+          $env:USERPROFILE = Join-Path $env:RUNNER_TEMP 'peerfold-desktop-profile'
+          New-Item -ItemType Directory -Force $env:USERPROFILE | Out-Null
+          $reply = '{"Action":"status"}' | & $core __desktop | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or !$reply.OK -or !$reply.State) { throw 'Installed desktop backend failed' }
+          $app = Start-Process -FilePath (Join-Path $destination 'peerfold-desktop.exe') -PassThru
+          try {
+            Start-Sleep -Seconds 8
+            $app.Refresh()
+            if ($app.HasExited -or $app.MainWindowHandle -eq 0) { throw 'Desktop window failed to open' }
+          } finally {
+            if (!$app.HasExited) { Stop-Process -Id $app.Id -Force }
+          }
+          $uninstaller = Join-Path $destination 'uninstall.exe'
+          $process = Start-Process -FilePath $uninstaller -ArgumentList '/S' -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw 'Uninstaller failed' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-desktop-windows-amd64
+          path: .artifacts/release/peerfold-desktop-*-windows-amd64-preview-setup.exe
+          if-no-files-found: error

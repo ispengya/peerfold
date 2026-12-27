@@ -4,9 +4,9 @@
   "version": "0.1.0",
   "identifier": "com.peerfold.desktop",
   "build": {
-    "beforeDevCommand": "sh scripts/prepare-core.sh && npm run dev",
+    "beforeDevCommand": "npm run prepare:core && npm run dev",
     "devUrl": "http://127.0.0.1:5173",
-    "beforeBuildCommand": "sh scripts/prepare-core.sh && npm run build",
+    "beforeBuildCommand": "npm run prepare:core && npm run build",
     "frontendDist": "../dist"
   },
   "app": {

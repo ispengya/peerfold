@@ -8,9 +8,10 @@
     "build": "tsc --noEmit && vite build",
     "tauri": "tauri",
     "desktop:dev": "tauri dev",
-    "desktop:build": "tauri build --bundles app",
-    "desktop:release": "node scripts/release-macos.mjs",
-    "test:release": "node --test scripts/release-macos.test.mjs"
+    "prepare:core": "node scripts/prepare-core.mjs",
+    "desktop:build": "tauri build",
+    "desktop:release": "node scripts/release.mjs",
+    "test:release": "node --test scripts/*.test.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.0.0"

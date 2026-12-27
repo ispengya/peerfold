@@ -1,12 +1,10 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use serde_json::{json, Value};
-use std::{
-    io::Write,
-    path::PathBuf,
-    process::{Command, Stdio},
-    sync::Mutex,
-};
+use std::{io::Write, path::PathBuf, process::Stdio, sync::Mutex};
 use tauri::Manager;
 
+mod platform;
 mod tray;
 
 struct Backend(Mutex<()>);
@@ -17,7 +15,7 @@ fn bundled(app: &tauri::AppHandle, name: &str) -> Result<PathBuf, String> {
         .resource_dir()
         .map_err(|e| e.to_string())?
         .join("resources")
-        .join(name);
+        .join(format!("{}{}", name, std::env::consts::EXE_SUFFIX));
     if !path.is_file() {
         return Err("应用缺少后台程序，请重新构建或下载完整应用".into());
     }
@@ -26,7 +24,7 @@ fn bundled(app: &tauri::AppHandle, name: &str) -> Result<PathBuf, String> {
 
 fn call_backend(app: &tauri::AppHandle, request: Value) -> Result<Value, String> {
     let executable = bundled(app, "peerfold")?;
-    let mut child = Command::new(executable)
+    let mut child = platform::command(executable)
         .arg("__desktop")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -90,16 +88,13 @@ fn open_folder(app: tauri::AppHandle, id: String, share: Option<String>) -> Resu
         }
         role["MountPoint"].as_str().ok_or("磁盘位置不可用")?
     };
-    Command::new("/usr/bin/open")
-        .arg(path)
-        .status()
-        .map_err(|e| e.to_string())?;
-    Ok(())
+    platform::open(path)
 }
 
 #[tauri::command]
 fn open_help(topic: String) -> Result<(), String> {
     let target = match topic.as_str() {
+        "driver" if cfg!(target_os = "windows") => "https://winfsp.dev/",
         "driver" => "https://macfuse.github.io/",
         "privacy" => "x-apple.systempreferences:com.apple.preference.security?Privacy",
         "extensions" => {
@@ -109,11 +104,10 @@ fn open_help(topic: String) -> Result<(), String> {
         "releases" => "https://github.com/ispengya/peerfold/releases",
         _ => return Err("帮助入口不存在".into()),
     };
-    Command::new("/usr/bin/open")
-        .arg(target)
-        .status()
-        .map_err(|e| e.to_string())?;
-    Ok(())
+    if cfg!(target_os = "windows") && ["privacy", "extensions"].contains(&topic.as_str()) {
+        return Err("该设置仅适用于 macOS".into());
+    }
+    platform::open(target)
 }
 
 #[tauri::command]
@@ -125,7 +119,7 @@ async fn maintenance(app: tauri::AppHandle, action: String) -> Result<String, St
         let managed = app.state::<Backend>();
         let _lock = managed.0.lock().map_err(|_| "后台操作锁不可用")?;
         let executable = bundled(&app, "peerfold-manage")?;
-        let mut cmd = Command::new(executable);
+        let mut cmd = platform::command(executable);
         cmd.arg(&action);
         if action != "doctor" {
             cmd.args(["--component", "all", "--yes"]);
@@ -146,23 +140,11 @@ async fn maintenance(app: tauri::AppHandle, action: String) -> Result<String, St
 }
 
 #[tauri::command]
-fn copy_connection(text: String) -> Result<(), String> {
+fn copy_connection(app: tauri::AppHandle, text: String) -> Result<(), String> {
     if !text.starts_with("peerfold://join?") {
         return Err("连接信息格式有误".into());
     }
-    let mut child = Command::new("/usr/bin/pbcopy")
-        .stdin(Stdio::piped())
-        .spawn()
-        .map_err(|e| e.to_string())?;
-    if let Some(mut input) = child.stdin.take() {
-        input
-            .write_all(text.as_bytes())
-            .map_err(|e| e.to_string())?;
-    }
-    if !child.wait().map_err(|e| e.to_string())?.success() {
-        return Err("复制未完成".into());
-    }
-    Ok(())
+    platform::copy(&app, &text)
 }
 
 #[tauri::command]
@@ -205,6 +187,7 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("Peerfold 启动失败")
         .run(|app, event| match event {
+            #[cfg(target_os = "macos")]
             tauri::RunEvent::Reopen { .. } => {
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.show();

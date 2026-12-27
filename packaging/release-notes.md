@@ -6,6 +6,12 @@ Apple 芯片的 Mac（macOS 13+）下载 `peerfold-desktop-<版本>-darwin-arm64
 
 运行服务端或共享文件夹无需驱动。挂载网络磁盘需要 macOS 15.4+ 和 macFUSE，并在「通用 → 登录项与扩展 → 文件系统扩展」中启用 macFUSE。
 
+### Windows 桌面预览版（x64）
+
+Windows 10 / 11 x64 下载 `peerfold-desktop-<版本>-windows-amd64-preview-setup.exe`，运行安装器，从开始菜单打开 Peerfold。安装到当前用户目录，缺少 WebView2 时会联网下载安装。当前安装包未配置代码签名，系统可能提示未知发布者，请确认下载来源后继续。
+
+运行服务端或共享文件夹无需驱动，挂载网络磁盘另需 [WinFsp](https://winfsp.dev/)。关闭窗口后可从系统托盘再次打开。升级或卸载前使用「停止全部并退出」；卸载通过 Windows 设置的已安装应用进行，配置和共享文件保留。桌面包暂不支持 Windows ARM64。
+
 ### CLI 与 Linux
 
 `peerfold-linux-*.tar.gz` 是 Linux CLI 包，保留 `.sh` 安装和启动入口。`peerfold-darwin-arm64.tar.gz` 与 `peerfold-windows-*.zip` 是开发和自动化使用的 CLI 包，不是桌面安装包。

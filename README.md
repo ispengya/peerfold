@@ -4,7 +4,7 @@
 
 将 Linux、macOS 和 Windows 上的共享目录汇聚到本地挂载目录，使用熟悉的文件管理器访问和修改。文件始终保存在原设备。
 
-[下载 CLI](https://github.com/ispengya/peerfold/releases/latest) · [Mac 桌面预览](./desktop/README.md) · [快速开始](#快速开始) · [使用文档](#文档)
+[下载 CLI](https://github.com/ispengya/peerfold/releases/latest) · [Mac / Windows 桌面预览](./desktop/README.md) · [快速开始](#快速开始) · [使用文档](#文档)
 
 ![MacBook 的 docs 和 Linux 的 projects 按设备名汇聚到 Peerfold Drive，文件仍保存在各自设备上](./assets/readme/overview.png)
 
@@ -36,6 +36,7 @@
 | --- | --- |
 | macOS 桌面（M 系列） | 在 [Releases](https://github.com/ispengya/peerfold/releases) 下载 `peerfold-desktop-<版本>-darwin-arm64-preview.dmg`，拖入「应用程序」；安装要求见[桌面端说明](./desktop/README.md#下载与安装) |
 | Linux | [下载 CLI 包](https://github.com/ispengya/peerfold/releases/latest)，完整解压后运行 `sh ./start.sh`；安装到本机使用 `sh ./install.sh` |
+| Windows 桌面（x64） | 在 [Releases](https://github.com/ispengya/peerfold/releases) 下载 `peerfold-desktop-<版本>-windows-amd64-preview-setup.exe`，运行安装器；挂载另需 WinFsp，详见[桌面端说明](./desktop/README.md#下载与安装) |
 | macOS / Windows CLI | 完整解压对应平台的 CLI 包，运行 `./peerfold` 或 `.\peerfold.exe`；用于开发与自动化，无安装或启动脚本 |
 
 预编译 CLI 包包含主程序与维护工具，无需 Go 或编译器。Windows 桌面安装包尚待完善。包名与 CPU 架构对照见[下载与安装](./guides/usage.md#下载与安装)。
@@ -100,7 +101,7 @@ flowchart LR
 | --- | --- |
 | [使用指南](./guides/usage.md) | 下载、首次设置、驱动、跨平台使用、自启、维护与卸载 |
 | [CLI 参考](./guides/cli.md) | 角色命令、状态查询、读写参数、日志、配置、源码构建 |
-| [Mac 桌面预览](./desktop/README.md) | 桌面端构建、窗口与菜单栏操作、预览版限制 |
+| [Mac / Windows 桌面预览](./desktop/README.md) | 桌面端构建、窗口与菜单栏／托盘操作、预览版限制 |
 | [安全说明](./guides/security.md) | 信任模型、登记机制、凭据保管与当前安全边界 |
 | [架构与开发](./ARCHITECTURE.md) | 源码职责、模块边界、生命周期与平台扩展 |
 | [测试说明](./tests/README.md) | 测试入口、筛选方式与平台依赖 |

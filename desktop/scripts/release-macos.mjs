@@ -3,22 +3,17 @@ import { dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { releaseVersion } from "./release-version.mjs";
 
 const desktop = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const root = resolve(desktop, "..");
 const target = "aarch64-apple-darwin";
-const numeric = "(?:0|[1-9][0-9]*)";
-const identifier = "(?:0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)";
-const semver = new RegExp(`^${numeric}\\.${numeric}\\.${numeric}(?:-${identifier}(?:\\.${identifier})*)?(?:\\+[0-9a-zA-Z-]+(?:\\.[0-9a-zA-Z-]+)*)?$`);
 
 export function previewSettings(rawVersion, platform = process.platform, arch = process.arch) {
   if (platform !== "darwin" || arch !== "arm64") {
     throw new Error("Mac desktop releases require a native Apple Silicon (ARM64) Mac.");
   }
-  const version = rawVersion.replace(/^v/, "");
-  if (!semver.test(version)) {
-    throw new Error("Use a semantic version such as v0.2.0 or v0.2.0-rc.1.");
-  }
+  const version = releaseVersion(rawVersion);
   return {
     version,
     target,
@@ -55,7 +50,7 @@ function run(command, args, env, capture = false) {
   return result.stdout?.trim();
 }
 
-function main() {
+export function main() {
   const { values } = parseArgs({ options: { version: { type: "string" } }, allowPositionals: false });
   const base = JSON.parse(readFileSync(join(desktop, "src-tauri", "tauri.conf.json"), "utf8"));
   const settings = previewSettings(values.version ?? process.env.PEERFOLD_VERSION ?? base.version);

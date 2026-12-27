@@ -113,9 +113,14 @@ jobs:
           path: .artifacts/release/peerfold-desktop-*-darwin-arm64-preview.dmg
           if-no-files-found: error
 
+  desktop-windows:
+    uses: ./.github/workflows/desktop-windows.yml
+    with:
+      version: ${{ github.ref_type == 'tag' && github.ref_name || format('0.0.0-dev.{0}', github.run_number) }}
+
   publish:
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: [build, desktop-macos]
+    needs: [build, desktop-macos, desktop-windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write

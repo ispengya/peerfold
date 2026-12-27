@@ -1,31 +1,35 @@
-# Peerfold Mac 桌面预览
+# Peerfold 桌面预览（Mac / Windows）
 
-Tauri 2 使用系统 WKWebView 展示界面，通过子进程调用 Go 核心。前端使用原生 TypeScript 和 CSS。主程序、共享、挂载与凭据继续沿用现有实现。
+Tauri 2 使用系统 WebView 展示界面（Mac 为 WKWebView，Windows 为 WebView2），通过子进程调用 Go 核心。前端使用原生 TypeScript 和 CSS。主程序、共享、挂载与凭据继续沿用现有实现。
 
 ## 下载与安装
 
-桌面发布包仅支持 M 系列 Mac，需要 macOS 13+。在 [GitHub Releases](https://github.com/ispengya/peerfold/releases) 下载 `peerfold-desktop-<版本>-darwin-arm64-preview.dmg`，打开后将 Peerfold 拖入「应用程序」，从「应用程序」启动。升级前先停止旧版全部功能并退出。挂载网络磁盘另需 macOS 15.4+ 和 macFUSE。
+Mac 桌面发布包支持 M 系列 Mac，需要 macOS 13+。在 [GitHub Releases](https://github.com/ispengya/peerfold/releases) 下载 `peerfold-desktop-<版本>-darwin-arm64-preview.dmg`，打开后将 Peerfold 拖入「应用程序」，从「应用程序」启动。升级前先停止旧版全部功能并退出。挂载网络磁盘另需 macOS 15.4+ 和 macFUSE。
 
 当前采用临时签名，尚未经过 Apple Developer ID 签名和公证。macOS 可能阻止首次打开；确认来源可信后，在「系统设置 → 隐私与安全性」查看拦截提示并允许打开。保持默认系统启动安全策略。
 
+Windows 10 / 11 x64 下载同一 Releases 下的 `peerfold-desktop-<版本>-windows-amd64-preview-setup.exe`，运行安装器，从开始菜单打开 Peerfold。安装器支持简体中文与英文，默认安装到当前用户目录；缺少 WebView2 时会联网下载安装。创建服务端和共享文件夹无需驱动，挂载网络磁盘需要安装 [WinFsp](https://winfsp.dev/)，安装后可在设置中重新检查挂载环境。允许 Windows 防火墙中的 Peerfold 网络访问，以便其他设备连接本机服务端或共享。
+
+Windows 安装包当前未配置代码签名，系统可能提示未知发布者，请确认下载来源。升级和卸载前使用「停止全部并退出」；卸载通过「Windows 设置 → 应用 → 已安装的应用」进行，配置和共享文件保留。桌面安装包暂不覆盖 Windows ARM64，CLI 仍提供 ARM64 包。
+
 ## 本地构建
 
-需要 Node.js、Rust、Go 1.27+、Xcode 命令行工具与 macFUSE 构建头文件。用户打开打包后的应用无需安装这些开发工具。挂载网络磁盘的用户需要 macFUSE。
+两平台均需要 Node.js、Rust stable 和 Go 1.27+。Mac 另需 Xcode 命令行工具与 macFUSE 构建头文件；Windows x64 另需 Visual Studio 2022 Build Tools 的「使用 C++ 的桌面开发」、Windows SDK 和 Rust 的 `x86_64-pc-windows-msvc` 工具链。Windows 的 Go 核心使用纯 Go 构建，无需 WinFsp 开发头文件。用户打开打包后的应用无需这些开发工具。
 
 在 desktop 目录运行以下命令。
 
     npm ci
     npm run desktop:dev
 
-构建 Mac 应用时运行以下命令。
+构建当前平台的桌面应用时运行以下命令。
 
     npm run desktop:build
 
-输出位于 src-tauri/target/release/bundle/macos/Peerfold.app。打包前自动编译 Go 核心和维护工具。非标准 macFUSE 头文件位置可通过 CGO_CFLAGS 指定。正式发布前应配置开发者签名与公证，当前预览版使用下述 DMG 流程。
+Mac 输出位于 `src-tauri/target/release/bundle/macos/Peerfold.app`，Windows 安装器位于 `src-tauri/target/release/bundle/nsis/`。打包前自动编译 Go 核心和维护工具。Mac 非标准 macFUSE 头文件位置可通过 `CGO_CFLAGS` 指定。
 
-## 构建 DMG 与发布
+## 构建安装包与发布
 
-在 M 系列 Mac 的 desktop 目录运行：
+在 M 系列 Mac 或 Windows x64 的 desktop 目录运行：
 
 ```sh
 npm ci
@@ -35,7 +39,9 @@ npm run desktop:release -- --version 0.2.0-preview.1
 
 输出为仓库根目录的 `.artifacts/release/peerfold-desktop-0.2.0-preview.1-darwin-arm64-preview.dmg`。此命令固定构建 ARM64，统一桌面应用与 Go 核心的版本，并核对三个可执行文件的架构、嵌套签名及磁盘映像完整性。最低系统版本与 Go 1.27 的要求一致，为 macOS 13。构建使用 Cargo 锁文件，不会修改源码中的版本号。
 
-GitHub Actions 的 **Release packages** 同时构建 M 系列 Mac 的 DMG 和 CLI，以及 Linux、Windows 的 CLI 包。手动运行工作流时，只上传可从 Actions 运行详情下载的构建产物，DMG 位于 `release-desktop-darwin-arm64` 产物中。推送 `v*` 版本标签后，所有构建成功才创建 GitHub Release，附上 DMG、CLI 包和 `SHA256SUMS`。标签必须为 `v0.2.0` 或 `v0.2.0-preview.1` 这类语义化版本；带预发布后缀的标签会创建预发布 Release，不替换正式最新版。
+Windows 上同一发布命令输出 `.artifacts/release/peerfold-desktop-0.2.0-preview.1-windows-amd64-preview-setup.exe`，固定构建 x64 MSVC，统一应用与 Go 核心版本，检查三个可执行文件的 PE 架构和核心版本。NSIS 安装器包含后台核心、维护工具、开始菜单入口和卸载程序。Windows 版本号的三个数字部分须不超过 65535。
+
+GitHub Actions 的 **Release packages** 同时构建 Mac DMG、Windows x64 桌面安装器及各平台 CLI 包。手动运行工作流时，只上传可从 Actions 详情下载的产物：Mac 为 `release-desktop-darwin-arm64`，Windows 为 `release-desktop-windows-amd64`。Windows 任务会实际安装、检查包内后台接口、启动桌面窗口并卸载；日常 push 和 PR 也会执行此任务。推送 `v*` 版本标签后，所有构建成功才创建 GitHub Release，附上桌面包、CLI 包和 `SHA256SUMS`。标签必须为 `v0.2.0` 或 `v0.2.0-preview.1` 这类语义化版本；带预发布后缀的标签会创建预发布 Release，不替换正式最新版。
 
 例如，提交并推送发布代码后：
 
@@ -58,27 +64,29 @@ DMG 始终标注 `preview`，发布说明会写明未公证及安装方式。当
 - 概览优先展示本机服务端，其后为网络磁盘和本机共享；服务端卡片和网络连接页均可修改监听 IP 与端口。
 - 关闭窗口保留菜单栏入口，后台角色独立运行；菜单栏列出各项状态，支持逐项停止、停止全部和停止全部并退出。
 
-关闭窗口后可通过菜单栏再次打开。设置页和菜单栏的「关闭窗口，后台继续运行」只隐藏窗口，菜单栏继续保留。菜单栏每 5 秒刷新本机状态；逐项停止、停止全部和停止全部并退出均显示原生确认框，停止失败时保留应用并显示错误。macOS 的退出菜单与 ⌘Q 同样先确认停止全部功能。使用设置或菜单栏中的「停止全部并退出」可停止全部角色并退出应用。
+关闭窗口后可通过 Mac 菜单栏或 Windows 系统托盘再次打开。设置页和菜单栏的「关闭窗口，后台继续运行」只隐藏窗口，菜单栏继续保留。菜单栏每 5 秒刷新本机状态；逐项停止、停止全部和停止全部并退出均显示原生确认框，停止失败时保留应用并显示错误。macOS 的退出菜单与 ⌘Q 同样先确认停止全部功能。使用设置或菜单栏中的「停止全部并退出」可停止全部角色并退出应用。
 
 打开应用只读取状态，不自动启动已保存的服务端、共享或挂载。开启共享和挂载需要服务端在线；连接失败时保留配置并保持暂停，不启动等待重连的后台进程。共享端运行中检测到服务端断开后会退出并暂停，需要服务端恢复后手动开启共享。等待连接的旧进程不显示绿色在线状态，可点击「停止连接」。文件夹的「未设置排除规则」只说明排除设置，不代表已经对外共享。
 
 粘贴完整连接信息后会自动验证，也可点击「验证连接」。验证服务端、凭据和挂载名额后才启用共享／挂载选项；挂载名额已占用时仍可共享。修改连接内容会立即取消选择并使旧验证失效，保存挂载时再次检查服务端名额。验证使用独立的查询身份，不发布共享，也不占用挂载名额。
 
-「网络连接」页始终提供「加入其他网络」，可在运行本机服务端的同时添加外部网络的共享连接。各连接分别显示服务端地址和启停状态，更新某个连接时只修改该连接；电脑名称重复时自动增加编号，保留原配置。多个共享连接时，添加文件夹先选择所属连接，也可使用各共享卡片内的「添加文件夹」。同一台 Mac 可以同时挂载不同服务端，各连接单独保存配置、进程和挂载目录，概览逐项显示并独立启停。每个服务端同时仍只允许一个挂载端。
+「网络连接」页始终提供「加入其他网络」，可在运行本机服务端的同时添加外部网络的共享连接。各连接分别显示服务端地址和启停状态，更新某个连接时只修改该连接；电脑名称重复时自动增加编号，保留原配置。多个共享连接时，添加文件夹先选择所属连接，也可使用各共享卡片内的「添加文件夹」。同一台电脑可以同时挂载不同服务端，各连接单独保存配置、进程和挂载目录，概览逐项显示并独立启停。每个服务端同时仍只允许一个挂载端。
 
 设置页的「清理日志」会原地清空已识别的历史日志，后台功能保持运行并继续记录新日志。完成后显示实际清理数量和释放空间；空日志不计入清理数，受共享目录保护或无法访问的日志会列出未清理原因。配置、凭据和共享文件保留。
 
-Mac 预览版暂不提供登录自启入口。移除时先停止全部功能并退出，再将应用移入废纸篓。共享文件与默认保留的配置均继续存在。DMG 支持拖入 Applications 安装；自动卸载应用包和正式签名公证需要后续完善。
+桌面预览版暂不提供登录自启入口。Mac 上移除时先停止全部功能并退出，再将应用移入废纸篓。共享文件与默认保留的配置均继续存在。DMG 支持拖入 Applications 安装；自动卸载应用包和正式签名公证需要后续完善。
 
 ## 本机接口
 
 Rust 只向应用包内 peerfold 发送 __desktop 请求，使用 stdin/stdout JSON。登录信息通过 stdin 传入，状态响应排除 token 与证书指纹，复制邀请时显式取得登记信息。后端按操作加锁，后台角色继续使用既有生命周期管理。
 
+Windows 挂载使用 WinFsp；桌面程序调用后台时隐藏控制台窗口，打开文件夹使用资源管理器，连接信息通过原生 Unicode 剪贴板复制。
+
 Mac 挂载固定使用 FSKit 用户态后端，需要 macOS 15.4+ 与最新版 macFUSE。在「通用 → 登录项与扩展 → 文件系统扩展」中启用 macFUSE。保留默认启动安全策略。
 
 当前 cgofuse 固定到上游 PR #108 的提交 52c299a632f0，以支持 FSKit 的 renamex 回调。本机已通过 FSKit 挂载、读写、覆盖重命名、新建目录与正常卸载测试。符号链接在目录列表和属性查询中均报告为链接本身，打开或穿过链接仍会被拒绝，避免 FSKit 复核列表属性时导致整个目录枚举失败。已通过连续重新挂载、增删符号链接及硬链接后的目录枚举和远端新增文件刷新测试。FSKit 系统缓存仍可能保留远端旧路径，界面提供重新挂载入口。旧版 macOS 仍可运行服务端和共享。
 
-配置、凭据、日志和运行记录统一存放在 ~/Peerfold/ 下。server 保存服务端数据，clients/<设备名> 保存共享端数据，mount 保存默认挂载设置、mounts/<编号> 保存其他挂载设置，runtime 保存操作锁，shares 保存新建的默认共享目录。挂载入口默认为 ~/Peerfold Drive，可在概览的「网络磁盘 → 修改位置」中输入完整路径或选择空文件夹。新目录会在挂载时自动创建；已挂载时保存会卸载并在新位置重新挂载，已停止时只保存位置。旧版升级前需先停止旧版全部功能，再打开新版，程序会迁移旧数据目录。
+配置、凭据、日志和运行记录统一存放在用户目录的 Peerfold 文件夹下（Windows 为 %USERPROFILE% 下的 Peerfold，Mac 为 ~/Peerfold/）。server 保存服务端数据，clients/<设备名> 保存共享端数据，mount 保存默认挂载设置、mounts/<编号> 保存其他挂载设置，runtime 保存操作锁，shares 保存新建的默认共享目录。挂载入口默认为 ~/Peerfold Drive，可在概览的「网络磁盘 → 修改位置」中输入完整路径或选择空文件夹。新目录会在挂载时自动创建；已挂载时保存会卸载并在新位置重新挂载，已停止时只保存位置。旧版升级前需先停止旧版全部功能，再打开新版，程序会迁移旧数据目录。
 
 服务端 IP 和端口保存前会检查格式、端口占用与本机地址。保存后同步使用该服务端的本机连接，仅重启原先运行中的功能；已暂停功能保持暂停，其他网络的配置保留。重启失败时尝试恢复原设置和运行状态。其他电脑需要取得新连接信息并更新地址。
 

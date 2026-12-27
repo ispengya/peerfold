@@ -294,16 +294,23 @@ fn start_stop(app: &tauri::AppHandle, id: &str) {
 }
 
 pub fn setup(app: &mut tauri::App) -> tauri::Result<()> {
-    let mut pixels = vec![0u8; 18 * 18 * 4];
-    for y in 3..15 {
-        for x in 3..15 {
-            if (x < 8 && y >= 5) || (x > 9 && y < 13) {
-                pixels[(y * 18 + x) * 4 + 3] = 255;
+    #[cfg(target_os = "macos")]
+    let builder = {
+        let mut pixels = vec![0u8; 18 * 18 * 4];
+        for y in 3..15 {
+            for x in 3..15 {
+                if (x < 8 && y >= 5) || (x > 9 && y < 13) {
+                    pixels[(y * 18 + x) * 4 + 3] = 255;
+                }
             }
         }
-    }
-    TrayIconBuilder::with_id("peerfold")
-        .icon_templated(tauri::image::Image::new_owned(pixels, 18, 18))
+        TrayIconBuilder::with_id("peerfold")
+            .icon_templated(tauri::image::Image::new_owned(pixels, 18, 18))
+    };
+    #[cfg(not(target_os = "macos"))]
+    let builder = TrayIconBuilder::with_id("peerfold")
+        .icon(app.default_window_icon().expect("应用图标缺失").clone());
+    builder
         .tooltip("Peerfold")
         .on_menu_event(|app, event| on_menu_event(app, event.id.as_ref()))
         .build(app)?;

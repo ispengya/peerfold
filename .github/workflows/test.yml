@@ -15,9 +15,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Check Mac preview release configuration
+      - name: Check desktop preview release configuration
         working-directory: desktop
         run: npm run test:release
+
+  desktop-windows:
+    uses: ./.github/workflows/desktop-windows.yml
+    with:
+      version: 0.0.0-dev.${{ github.run_number }}
 
   test:
     strategy:
