@@ -99,12 +99,48 @@ func TestGetattrCarriesTheOwnersPermissionBits(t *testing.T) {
 	}
 }
 
-func TestGetattrSymlinkIsElooped(t *testing.T) {
-	m := newTestMount(t)
-	fakeOf(t, m).addSymlink("/link")
-	var st Stat
-	if code := m.Getattr("/link", &st, 0); code != -ELOOP {
-		t.Errorf("Getattr(symlink) = %d, want -ELOOP (%d)", code, -ELOOP)
+func TestListedSymlinkMetadataDoesNotBreakDirectoryEnumeration(t *testing.T) {
+	for _, pushed := range []bool{false, true} {
+		t.Run(map[bool]string{false: "listing", true: "watch event"}[pushed], func(t *testing.T) {
+			m := newTestMount(t)
+			f := fakeOf(t, m)
+			f.addDir("/d")
+			f.addFile("/d/ordinary", 7)
+			f.addSymlink("/d/link")
+			if pushed {
+				m.applyEvent(Batch{Seq: 1, Nodes: []node.Node{{Path: "/d/link", Kind: node.KindSymlink}}})
+			}
+			seen := map[string]bool{}
+			if code := m.Readdir("/d", func(name string, listed *Stat, _ int64) bool {
+				if listed == nil {
+					return true
+				}
+				var st Stat
+				if code := m.Getattr("/d/"+name, &st, 0); code != 0 {
+					t.Fatalf("revalidate %s: %d", name, code)
+				}
+				if st.Mode&modeTypeMask != listed.Mode&modeTypeMask {
+					t.Fatalf("%s changed type between listing and getattr", name)
+				}
+				seen[name] = true
+				return true
+			}, 0, 0); code != 0 {
+				t.Fatalf("Readdir = %d", code)
+			}
+			if !seen["link"] || !seen["ordinary"] {
+				t.Fatalf("incomplete enumeration: %v", seen)
+			}
+			if _, code := m.Open("/d/link", OReadOnly); code != -ELOOP {
+				t.Fatalf("Open(link) = %d", code)
+			}
+			if _, code := m.Opendir("/d/link"); code != -ELOOP {
+				t.Fatalf("Opendir(link) = %d", code)
+			}
+			var st Stat
+			if code := m.Getattr("/d/link/secret", &st, 0); code == 0 {
+				t.Fatal("metadata query traversed a symbolic link")
+			}
+		})
 	}
 }
 

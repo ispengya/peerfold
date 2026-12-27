@@ -393,6 +393,12 @@ func SplitParent(p string) (parent, base string, err error) {
 // has to free its handle, and the flush table has to be able to answer -- and
 // those are guarded where they actually do damage.
 func (m *FS) lookup(p string) (node.Node, int) {
+	return m.lookupEntry(p, false)
+}
+
+// lookupEntry may return the final symbolic link for metadata queries only.
+// Operations that open or traverse a path keep using lookup and refuse links.
+func (m *FS) lookupEntry(p string, linkMetadata bool) (node.Node, int) {
 	cleaned, err := Clean(p)
 	if err != nil {
 		return node.Node{}, -EINVAL
@@ -430,7 +436,7 @@ func (m *FS) lookup(p string) (node.Node, int) {
 			// than the push that removed it, so the push wins.
 			return node.Node{}, -ENOENT
 		}
-		if n.Kind == node.KindSymlink {
+		if n.Kind == node.KindSymlink && !linkMetadata {
 			return node.Node{}, -ELOOP
 		}
 		return n, 0
@@ -480,7 +486,7 @@ func (m *FS) lookup(p string) (node.Node, int) {
 		return node.Node{}, errnoFor(err)
 	}
 	if found {
-		if child.Kind == node.KindSymlink {
+		if child.Kind == node.KindSymlink && !linkMetadata {
 			// A symlink's stat and its read disagree: the index records the
 			// link itself, while the owner opens the path and the operating
 			// system follows it. The two answers cannot both be right, and a

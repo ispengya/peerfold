@@ -122,7 +122,9 @@ func (m *FS) Getattr(path string, st *Stat, fh uint64) int {
 			log.Printf("mount: getattr %s took=%s", path, d)
 		}
 	}()
-	n, code := m.lookup(path)
+	// Report the link itself, consistently with Readdir. Rejecting its metadata
+	// makes FSKit fail the entire parent enumeration when it revalidates entries.
+	n, code := m.lookupEntry(path, true)
 	if code != 0 {
 		if code == -ENOENT && m.pendingCreate(path) && m.pendingStat(path, fh, st) == 0 {
 			return 0
@@ -212,9 +214,7 @@ func (m *FS) Readdir(path string, fill func(name string, st *Stat, off int64) bo
 		// next open will be checked against.
 		st.Mode |= 0o777
 		if c.Kind == node.KindSymlink {
-			// Visible, but flagged. The mount layer refuses to open it and a
-			// caller that stats it gets ELOOP, so a listing that passed it off as
-			// a regular file with a plausible size would be lying twice.
+			// Report the link itself. Opening or traversing it remains refused.
 			st.Mode |= modeSymlink
 		}
 		// The kernel is being handed this child's name and attributes, so the
