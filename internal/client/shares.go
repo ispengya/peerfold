@@ -25,6 +25,7 @@ import (
 // tree is mounted inside a shared directory, that subtree feeds back into the
 // index. Keeping it out is what stops the recursion.
 type Shares struct {
+	progress   func()
 	roots      map[string]string
 	identities map[string]os.FileInfo
 	names      []string

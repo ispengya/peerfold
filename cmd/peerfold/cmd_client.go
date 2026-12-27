@@ -177,10 +177,11 @@ func cmdClientOnce(args []string, stdout, stderr io.Writer) int {
 	}
 
 	dialOpts := client.Options{
-		Server:    cfg.Server,
-		Name:      clientName,
-		Shares:    sh,
-		Aggregate: cfg.Aggregate,
+		Server:     cfg.Server,
+		Name:       clientName,
+		Shares:     sh,
+		Aggregate:  cfg.Aggregate,
+		OnProgress: startupProgress(stdout),
 		OnBatch: func(sent int) {
 			fmt.Fprintf(stdout, "shared %d entries\n", sent)
 			if isBackground(stdout) {

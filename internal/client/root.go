@@ -30,17 +30,30 @@ func (sh Shares) openRoot(name string) (*os.Root, error) {
 // walk uses a Root-backed FS for enumeration and obtains metadata through the
 // same handle. DirEntry.Info may otherwise perform an absolute-path lookup.
 func (sh Shares) walk(name, start string, visit fs.WalkDirFunc) error {
+	return sh.walkEntries(name, start, false, visit)
+}
+
+// Directory registration needs no file metadata. In particular, do not open
+// every Windows file to obtain its hard-link count just to discard it. Directory
+// metadata and enumeration still use the pinned root and never follow links.
+func (sh Shares) walkEntries(name, start string, directoriesOnly bool, visit fs.WalkDirFunc) error {
 	root, err := sh.openRoot(name)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
 	return fs.WalkDir(root.FS(), filepath.ToSlash(start), func(rel string, entry fs.DirEntry, walkErr error) error {
+		if sh.progress != nil {
+			sh.progress()
+		}
 		if os.IsNotExist(walkErr) {
 			return nil
 		}
 		if walkErr != nil {
 			return visit(rel, entry, walkErr)
+		}
+		if directoriesOnly && !entry.IsDir() {
+			return nil
 		}
 		info, err := root.Lstat(filepath.FromSlash(rel))
 		if os.IsNotExist(err) {
@@ -96,12 +109,16 @@ func (sh Shares) relative(path string) (string, string, error) {
 }
 
 func (sh Shares) walkPath(path string, visit fs.WalkDirFunc) error {
+	return sh.walkPathEntries(path, false, visit)
+}
+
+func (sh Shares) walkPathEntries(path string, directoriesOnly bool, visit fs.WalkDirFunc) error {
 	name, start, err := sh.relative(path)
 	if err != nil {
 		return err
 	}
 	root := sh.roots[name]
-	return sh.walk(name, start, func(rel string, entry fs.DirEntry, err error) error {
+	return sh.walkEntries(name, start, directoriesOnly, func(rel string, entry fs.DirEntry, err error) error {
 		return visit(filepath.Join(root, filepath.FromSlash(rel)), entry, err)
 	})
 }

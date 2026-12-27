@@ -80,6 +80,9 @@ type Options struct {
 	Role string
 	// OnBatch, when set, is called with the number of nodes uploaded so far.
 	OnBatch func(int)
+	// OnProgress reports actual filesystem traversal during initialization. It
+	// may be called per entry; callers should throttle expensive reporting.
+	OnProgress func()
 	// Batch is the largest number of nodes in one upload batch, or zero for
 	// DefaultBatch.
 	Batch int
@@ -136,6 +139,7 @@ type Client struct {
 // name is this client's name in the aggregated tree. The shares are what it
 // supplies; a client with no shares is legal and supplies an empty tree.
 func Dial(opt Options) (*Client, error) {
+	opt.Shares.progress = opt.OnProgress
 	files := NewFS(opt.Shares)
 	if files.initErr != nil {
 		_ = files.Close()

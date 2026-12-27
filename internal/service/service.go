@@ -184,32 +184,72 @@ func StartRole(args ...string) error {
 		logger.Printf("process launch failed: %v", err)
 		return err
 	}
-	logger.Printf("child launched: pid=%d; waiting for readiness (timeout=45s)", cmd.Process.Pid)
-	done := make(chan error, 1)
-	go func() {
-		line, err := bufio.NewReader(r).ReadString('\n')
-		if line != "ready\n" {
-			if strings.TrimSpace(line) != "" {
-				err = errors.New(strings.TrimSpace(line))
-			} else if err == nil || errors.Is(err, io.EOF) {
-				err = errors.New("进程在启动完成前退出，请检查本机日志")
-			}
-			done <- err
-			return
-		}
-		done <- nil
-	}()
+	logger.Printf("child launched: pid=%d; waiting for readiness (idle timeout=45s; maximum=30m)", cmd.Process.Pid)
 	defer func() { go cmd.Wait() }()
-	select {
-	case err := <-done:
-		if err != nil {
-			logger.Printf("startup failed: %v; termination result=%v", err, cmd.Process.Kill())
-		} else {
-			logger.Printf("startup ready: pid=%d", cmd.Process.Pid)
+	err = waitRoleReady(r, 45*time.Second, 30*time.Minute, func() {
+		logger.Printf("startup progressing: pid=%d; extending readiness deadline", cmd.Process.Pid)
+	})
+	if err != nil {
+		logger.Printf("startup failed: %v; pid=%d; termination result=%v", err, cmd.Process.Pid, cmd.Process.Kill())
+		return fmt.Errorf("%s 启动未完成：%w。启动日志：%s；共享端扫描阶段请查看同目录 log.txt", args[0], err, startupPath)
+	}
+	logger.Printf("startup ready: pid=%d", cmd.Process.Pid)
+	return nil
+}
+
+// Only real initialization work extends the inactivity deadline. Total startup
+// time stays bounded even when a filesystem changes continuously.
+func waitRoleReady(r io.Reader, idle, maximum time.Duration, progress func()) error {
+	type message struct {
+		line string
+		err  error
+	}
+	messages := make(chan message)
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		scanner := bufio.NewScanner(r)
+		for scanner.Scan() {
+			select {
+			case messages <- message{line: scanner.Text()}:
+			case <-stop:
+				return
+			}
 		}
-		return err
-	case <-time.After(45 * time.Second):
-		logger.Printf("startup timed out after 45 seconds: pid=%d; termination result=%v", cmd.Process.Pid, cmd.Process.Kill())
-		return fmt.Errorf("等待 %s 启动超时（45 秒）。启动日志：%s；共享端扫描阶段请查看同目录 log.txt", args[0], startupPath)
+		err := scanner.Err()
+		if err == nil {
+			err = errors.New("进程在启动完成前退出，请检查本机日志")
+		}
+		select {
+		case messages <- message{err: err}:
+		case <-stop:
+		}
+	}()
+	timer := time.NewTimer(idle)
+	defer timer.Stop()
+	limit := time.NewTimer(maximum)
+	defer limit.Stop()
+	for {
+		select {
+		case msg := <-messages:
+			if msg.err != nil {
+				return msg.err
+			}
+			switch msg.line {
+			case "ready":
+				return nil
+			case "progress":
+				timer.Reset(idle)
+				if progress != nil {
+					progress()
+				}
+			default:
+				return errors.New(strings.TrimSpace(msg.line))
+			}
+		case <-timer.C:
+			return fmt.Errorf("连续 %s 没有启动进度", idle)
+		case <-limit.C:
+			return fmt.Errorf("超过最长启动时间 %s", maximum)
+		}
 	}
 }

@@ -22,7 +22,8 @@ func TestStartSyncRepairsChangesDuringInitialUpload(t *testing.T) {
 		t.Fatal(err)
 	}
 	var once sync.Once
-	c, err := client.Dial(client.Options{Server: addr, Name: "syncing", Shares: sh, OnBatch: func(int) {
+	progress := 0
+	c, err := client.Dial(client.Options{Server: addr, Name: "syncing", Shares: sh, OnProgress: func() { progress++ }, OnBatch: func(int) {
 		once.Do(func() {
 			if err := os.Remove(old); err != nil {
 				t.Error(err)
@@ -41,6 +42,9 @@ func TestStartSyncRepairsChangesDuringInitialUpload(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer w.Close()
+	if progress == 0 {
+		t.Fatal("initial filesystem traversal did not report startup progress")
+	}
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		_, oldPresent := s.Index().Lookup("syncing", "S/old.txt")

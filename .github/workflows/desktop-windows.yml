@@ -44,7 +44,11 @@ jobs:
       - name: Check native registry access
         env:
           CGO_ENABLED: 0
-        run: go run ./tools/test -count=1 -run '^Test(RegistryHelpersRoundTrip|ShutdownEvent)' ./internal/service
+        run: go run ./tools/test -count=1 -run '^Test(RegistryHelpersRoundTrip|ShutdownEvent|Startup)' ./internal/service
+      - name: Check directory watch registration
+        env:
+          CGO_ENABLED: 0
+        run: go run ./tools/test -count=1 -run '^Test(Watch|StartSync)' ./internal/client
       - name: Check update discovery
         env:
           CGO_ENABLED: 0

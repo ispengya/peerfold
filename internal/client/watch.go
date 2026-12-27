@@ -49,6 +49,7 @@ func (c *Client) eventPublisher() func([]node.Node) error {
 // A reconciliation repairs changes made during the upload before event delivery
 // starts. The returned watcher owns subsequent recovery and periodic checks.
 func (c *Client) StartSync() (io.Closer, error) {
+	defer func() { c.shares.progress = nil }()
 	logging.Infof("client startup: registering directory watches")
 	w, err := newWatch(c.shares, c.eventPublisher())
 	if err != nil {
@@ -64,6 +65,7 @@ func (c *Client) StartSync() (io.Closer, error) {
 		w.Close()
 		return nil, err
 	}
+	w.sh.progress = nil
 	w.start()
 	logging.Infof("client startup: live synchronization started")
 	return w, nil
@@ -235,7 +237,7 @@ func (w *watch) addTree(dir string) {
 	visited, failed := 0, 0
 	lastReport := started
 	logging.Infof("watch registration: begin root=%q", dir)
-	walkErr := w.sh.walkPath(dir, func(path string, d fs.DirEntry, err error) error {
+	walkErr := w.sh.walkPathEntries(dir, true, func(path string, d fs.DirEntry, err error) error {
 		visited++
 		if time.Since(lastReport) >= 5*time.Second {
 			logging.Infof("watch registration: progress visited=%d failures=%d elapsed=%s path=%q", visited, failed, time.Since(started), path)

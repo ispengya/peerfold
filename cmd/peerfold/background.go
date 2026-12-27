@@ -131,6 +131,24 @@ func (r *roleOutput) state(text string) {
 
 func isBackground(out io.Writer) bool { _, ok := out.(*roleOutput); return ok }
 
+// The parent extends its startup deadline only for real initialization work.
+// This stops a large share from being killed while still detecting a hung child.
+func startupProgress(out io.Writer) func() {
+	role, ok := out.(*roleOutput)
+	if !ok {
+		return nil
+	}
+	last := time.Time{}
+	return func() {
+		if time.Since(last) < 2*time.Second {
+			return
+		}
+		last = time.Now()
+		role.state("正在扫描共享目录")
+		fmt.Fprintln(os.Stdout, "progress")
+	}
+}
+
 // Probe in a fresh process because WinFsp's DLL lookup is cached by cgofuse.
 // Installing the driver while the menu is open must make Retry work immediately.
 func checkMountDriver() error {
