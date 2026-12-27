@@ -31,6 +31,14 @@ type Snapshot = {
   DefaultMount: string;
   Roles: Role[];
 };
+type UpdateInfo = {
+  Current: string;
+  Latest: string;
+  Notes: string;
+  DownloadURL: string;
+  Available: boolean;
+  Pending: boolean;
+};
 type NetworkClient = {
   Name: string;
   RemoteAddr: string;
@@ -89,6 +97,10 @@ let busy = false;
 let message = "";
 let warning = "";
 let driver: boolean | null = null;
+let updateInfo: UpdateInfo | null = null;
+let updateChecking = false;
+let updateError = "";
+let updateNoticeDismissed = false;
 let invitations: string[] = [];
 let topology: Topology | null = null;
 let topologyLoading = false;
@@ -1156,8 +1168,58 @@ function formatBytes(bytes: number) {
   if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
   return (bytes / (1024 * 1024)).toFixed(1) + " MB";
 }
+async function checkUpdate(manual = false) {
+  if (updateChecking) return;
+  updateChecking = true;
+  updateError = "";
+  if (manual) render();
+  try {
+    updateInfo = await invoke<UpdateInfo>("check_update");
+    if (manual) updateNoticeDismissed = false;
+  } catch (err) {
+    if (manual) updateError = String(err);
+  } finally {
+    updateChecking = false;
+    // Background completion must not replace a form or an open confirmation.
+    if (!busy && !modalResolve && page !== "setup" && page !== "excludes" &&
+        !(document.activeElement instanceof HTMLInputElement) &&
+        !(document.activeElement instanceof HTMLTextAreaElement)) render();
+  }
+}
+function downloadUpdate() {
+  const url = updateInfo?.DownloadURL;
+  if (!url) return;
+  void act(async () => {
+    await invoke("open_update_download", { url });
+    message = "已打开安装包下载。安装前请保存并关闭网络磁盘中的文件，选择“停止全部并退出”，再安装新版。原有配置和共享文件保留。";
+  });
+}
+function updatePanel() {
+  const card = panel("软件更新", "当前版本：" + (updateInfo?.Current || state?.Version || "读取中…"), "info");
+  const check = button(updateChecking ? "正在检查…" : "检查更新", () => void checkUpdate(true));
+  check.disabled = busy || updateChecking;
+  card.append(actions(check));
+  if (updateError) card.append(node("p", updateError, "body-copy"));
+  else if (updateInfo && !updateChecking) {
+    card.append(node("p", updateInfo.Available ? "发现新版本 v" + updateInfo.Latest
+      : updateInfo.Pending ? "发现新版本 v" + updateInfo.Latest + "，本平台安装包尚未就绪，请稍后重新检查。"
+      : "当前已是最新版本，无需更新。", "body-copy"));
+    if (updateInfo.Available) {
+      card.append(actions(button("下载 v" + updateInfo.Latest, downloadUpdate, "primary")));
+      const details = node("details");
+      details.append(node("summary", "更新说明"));
+      const notes = node("p", updateInfo.Notes || "此版本暂无更新说明。", "small-copy");
+      notes.style.whiteSpace = "pre-wrap";
+      details.append(notes);
+      card.append(details, node("p", "通过浏览器下载安装包。安装前保存文件并停止全部功能；新版沿用原设置。", "inline-tip"));
+    }
+  }
+  card.append(node("p", "每次打开应用后台检查一次正式版本，也可手动检查。", "small-copy"));
+  return card;
+}
 function settingsPage(main: HTMLElement) {
   main.append(heading("设置与维护", "本机环境、后台运行和数据管理。"));
+  main.append(updatePanel());
   const environment = panel(
     "运行环境",
     "主程序已包含，无需 Go 或编译器。",
@@ -1493,6 +1555,13 @@ async function saveSetup() {
 function render() {
   app.replaceChildren(sidebar());
   const main = node("main");
+  if (updateInfo?.Available && !updateNoticeDismissed && page !== "settings") {
+    const notice = node("div", "", "notice");
+    notice.append(icon("info"), node("span", "发现新版本 v" + updateInfo.Latest, "grow"),
+      button("查看更新", () => changePage("settings")),
+      button("稍后", () => { updateNoticeDismissed = true; render(); }));
+    main.append(notice);
+  }
   if (warning) {
     const notice = node("div", "", "notice warning");
     notice.append(icon("info"));
@@ -1596,3 +1665,4 @@ void (async () => {
     render();
   }
 })();
+void checkUpdate();

@@ -6,6 +6,7 @@ use tauri::Manager;
 
 mod platform;
 mod tray;
+mod updates;
 
 struct Backend(Mutex<()>);
 
@@ -172,7 +173,9 @@ fn main() {
             maintenance,
             copy_connection,
             hide_window,
-            quit_app
+            quit_app,
+            updates::check_update,
+            updates::open_update_download
         ])
         .setup(|app| {
             tray::setup(app)?;

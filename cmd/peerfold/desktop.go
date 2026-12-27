@@ -42,6 +42,7 @@ type desktopSnapshot struct {
 	Login                                             bool
 }
 type desktopReply struct {
+	Update          *desktopUpdate
 	ConnectionCheck *desktopConnectionCheck
 	LogCleanup      *installer.LogCleanup
 	Topology        *desktopTopology
@@ -66,7 +67,7 @@ func desktopCommand(input io.Reader, out io.Writer) int {
 	}
 	reply := desktopReply{}
 	if err == nil {
-		if req.Action != "status" && req.Action != "driver" && req.Action != "invite" {
+		if req.Action != "status" && req.Action != "driver" && req.Action != "invite" && req.Action != "check_update" {
 			unlock, lockErr := service.LockRole("desktop-operation")
 			err = lockErr
 			if err == nil {
@@ -81,7 +82,7 @@ func desktopCommand(input io.Reader, out io.Writer) int {
 	if err != nil {
 		reply.Error = err.Error()
 	}
-	if req.Action != "status" || err != nil {
+	if req.Action != "check_update" && (req.Action != "status" || err != nil) {
 		if state, stateErr := desktopState(); stateErr == nil {
 			reply.State = &state
 		}
@@ -118,6 +119,11 @@ func desktopState() (desktopSnapshot, error) {
 
 func desktopOperation(req desktopRequest) (desktopReply, error) {
 	reply := desktopReply{}
+	if req.Action == "check_update" {
+		update, err := desktopCheckUpdate()
+		reply.Update = &update
+		return reply, err
+	}
 	if req.Action == "check_connection" {
 		check, err := desktopCheckConnection(req)
 		reply.ConnectionCheck = &check
