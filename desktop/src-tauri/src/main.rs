@@ -24,6 +24,9 @@ fn bundled(app: &tauri::AppHandle, name: &str) -> Result<PathBuf, String> {
 }
 
 fn call_backend(app: &tauri::AppHandle, request: Value) -> Result<Value, String> {
+    if updates::installing(app) && request["Action"] != "prepare_update" {
+        return Err("正在准备安装更新，请稍候".into());
+    }
     let executable = bundled(app, "peerfold")?;
     let mut child = platform::command(executable)
         .arg("__desktop")
@@ -54,6 +57,9 @@ async fn backend(app: tauri::AppHandle, request: Value) -> Result<Value, String>
     tauri::async_runtime::spawn_blocking(move || {
         let managed = app.state::<Backend>();
         let _lock = managed.0.lock().map_err(|_| "后台操作锁不可用")?;
+        if updates::installing(&app) {
+            return Err("正在准备安装更新，请稍候".into());
+        }
         let reply = call_backend(&app, request)?;
         tray::sync(&app, &reply);
         Ok(reply)
@@ -163,7 +169,9 @@ fn quit_app(app: tauri::AppHandle) {
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Backend(Mutex::new(())))
+        .manage(updates::State::default())
         .manage(tray::State::default())
         .invoke_handler(tauri::generate_handler![
             backend,
@@ -175,6 +183,8 @@ fn main() {
             hide_window,
             quit_app,
             updates::check_update,
+            updates::download_update,
+            updates::install_update,
             updates::open_update_download
         ])
         .setup(|app| {

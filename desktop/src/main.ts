@@ -38,6 +38,7 @@ type UpdateInfo = {
   DownloadURL: string;
   Available: boolean;
   Pending: boolean;
+  InApp: boolean;
 };
 type NetworkClient = {
   Name: string;
@@ -101,6 +102,11 @@ let updateInfo: UpdateInfo | null = null;
 let updateChecking = false;
 let updateError = "";
 let updateNoticeDismissed = false;
+let updateDownloading = false;
+let updateReady = false;
+let updateInstalling = false;
+let updateReceived = 0;
+let updateTotal = 0;
 let invitations: string[] = [];
 let topology: Topology | null = null;
 let topologyLoading = false;
@@ -1169,7 +1175,7 @@ function formatBytes(bytes: number) {
   return (bytes / (1024 * 1024)).toFixed(1) + " MB";
 }
 async function checkUpdate(manual = false) {
-  if (updateChecking) return;
+  if (updateChecking || updateDownloading || updateInstalling || updateReady) return;
   updateChecking = true;
   updateError = "";
   if (manual) render();
@@ -1186,18 +1192,31 @@ async function checkUpdate(manual = false) {
         !(document.activeElement instanceof HTMLTextAreaElement)) render();
   }
 }
-function downloadUpdate() {
-  const url = updateInfo?.DownloadURL;
-  if (!url) return;
-  void act(async () => {
-    await invoke("open_update_download", { url });
-    message = "已打开安装包下载。安装前请保存并关闭网络磁盘中的文件，选择“停止全部并退出”，再安装新版。原有配置和共享文件保留。";
+async function installUpdate() {
+  if (!updateReady || busy || updateInstalling) return;
+  if (!(await confirmAction("安装更新并重启？", "请先保存并关闭网络磁盘中的文件。程序会正常停止挂载、共享和服务端，完全退出后自动安装新版并重新打开。配置和共享文件保留；停止失败会取消安装。", "安装并重启"))) return;
+  updateInstalling = true;
+  await act(async () => {
+    try { await invoke("install_update", { confirm: true }); }
+    catch (err) { updateInstalling = false; throw err; }
   });
+}
+async function downloadUpdate() {
+  if (updateDownloading || updateReady || !updateInfo?.InApp) return;
+  updateDownloading = true; updateError = ""; updateReceived = 0; updateTotal = 0;
+  render();
+  try {
+    await invoke("download_update", { version: updateInfo.Latest });
+    updateReady = true;
+  } catch (err) { updateError = String(err); }
+  finally { updateDownloading = false; if (!busy && !modalResolve) render(); }
+  // Do not interrupt another form or confirmation if the user navigated away.
+  if (updateReady && page === "settings" && !busy && !modalResolve) await installUpdate();
 }
 function updatePanel() {
   const card = panel("软件更新", "当前版本：" + (updateInfo?.Current || state?.Version || "读取中…"), "info");
   const check = button(updateChecking ? "正在检查…" : "检查更新", () => void checkUpdate(true));
-  check.disabled = busy || updateChecking;
+  check.disabled = busy || updateChecking || updateDownloading || updateReady || updateInstalling;
   card.append(actions(check));
   if (updateError) card.append(node("p", updateError, "body-copy"));
   else if (updateInfo && !updateChecking) {
@@ -1205,13 +1224,26 @@ function updatePanel() {
       : updateInfo.Pending ? "发现新版本 v" + updateInfo.Latest + "，本平台安装包尚未就绪，请稍后重新检查。"
       : "当前已是最新版本，无需更新。", "body-copy"));
     if (updateInfo.Available) {
-      card.append(actions(button("下载 v" + updateInfo.Latest, downloadUpdate, "primary")));
+      if (updateReady) {
+        card.append(node("p", updateInstalling ? "正在停止后台功能并安装更新，请稍候…" : "下载完成，签名验证通过，可随时安装。", "body-copy"));
+        const install = button("安装并重启", () => void installUpdate(), "primary");
+        install.disabled = busy || updateInstalling;
+        card.append(actions(install));
+      } else if (updateDownloading) {
+        const progress = node("progress");
+        if (updateTotal > 0) { progress.max = updateTotal; progress.value = updateReceived; }
+        card.append(progress, node("p", "正在下载更新：" + formatBytes(updateReceived) + (updateTotal ? " / " + formatBytes(updateTotal) : "") + "，完成后将验证签名。", "body-copy"));
+      } else if (updateInfo.InApp) {
+        card.append(actions(button("下载更新 v" + updateInfo.Latest, () => void downloadUpdate(), "primary")));
+      } else {
+        card.append(node("p", "此版本的应用内更新包尚未就绪，请稍后重新检查。", "body-copy"));
+      }
       const details = node("details");
       details.append(node("summary", "更新说明"));
       const notes = node("p", updateInfo.Notes || "此版本暂无更新说明。", "small-copy");
       notes.style.whiteSpace = "pre-wrap";
       details.append(notes);
-      card.append(details, node("p", "通过浏览器下载安装包。安装前保存文件并停止全部功能；新版沿用原设置。", "inline-tip"));
+      card.append(details, node("p", "下载期间可继续使用。下载和签名验证完成后，可选择“安装并重启”或稍后安装。", "inline-tip"));
     }
   }
   card.append(node("p", "每次打开应用后台检查一次正式版本，也可手动检查。", "small-copy"));
@@ -1555,9 +1587,9 @@ async function saveSetup() {
 function render() {
   app.replaceChildren(sidebar());
   const main = node("main");
-  if (updateInfo?.Available && !updateNoticeDismissed && page !== "settings") {
+  if ((updateInfo?.Available || updateReady) && !updateNoticeDismissed && page !== "settings") {
     const notice = node("div", "", "notice");
-    notice.append(icon("info"), node("span", "发现新版本 v" + updateInfo.Latest, "grow"),
+    notice.append(icon("info"), node("span", updateReady ? "更新已准备好，可安装并重启" : "发现新版本 v" + updateInfo?.Latest, "grow"),
       button("查看更新", () => changePage("settings")),
       button("稍后", () => { updateNoticeDismissed = true; render(); }));
     main.append(notice);
@@ -1622,6 +1654,7 @@ function render() {
   app.lastElementChild!.id = "modal";
 }
 async function refresh() {
+  if (updateInstalling) return;
   try {
     await request({ Action: "status" }, true);
     if (page === "network") await refreshTopology();
@@ -1647,6 +1680,10 @@ document.addEventListener("keydown", (event) => {
 });
 void listen("roles-changed", () => {
   if (!busy && !modalResolve) void refresh();
+});
+void listen<{ received: number; total: number | null }>("update-progress", (event) => {
+  updateReceived = event.payload.received; updateTotal = event.payload.total || 0;
+  if (page === "settings" && updateDownloading && !busy && !modalResolve) render();
 });
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && !busy && !modalResolve) void refresh();

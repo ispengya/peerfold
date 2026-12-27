@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { releaseVersion } from "./release-version.mjs";
+import { signingEnabled, emitUpdaterArtifact } from "./update-artifacts.mjs";
 
 const desktop = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const root = resolve(desktop, "..");
@@ -55,6 +56,8 @@ export function main() {
   const base = JSON.parse(readFileSync(join(desktop, "src-tauri", "tauri.conf.json"), "utf8"));
   const settings = releaseSettings(values.version ?? process.env.PEERFOLD_VERSION ?? base.version);
   const env = releaseEnvironment(process.env, settings);
+  const signed = signingEnabled();
+  if (signed) settings.config.bundle.createUpdaterArtifacts = true;
   run(process.execPath, [
     join(desktop, "node_modules", "@tauri-apps", "cli", "tauri.js"),
     "build", "--ci", "--target", settings.target, "--bundles", "app,dmg",
@@ -85,6 +88,7 @@ export function main() {
   mkdirSync(output, { recursive: true });
   const artifact = join(output, settings.filename);
   copyFileSync(dmg, artifact);
+  if (signed) emitUpdaterArtifact(desktop, output, join(bundle, "macos", "Peerfold.app.tar.gz"), `peerfold-desktop-${settings.version}-darwin-arm64.app.tar.gz`, settings.version, "darwin-aarch64");
   console.log(`\nDMG: ${artifact}\nApple Silicon only; ad-hoc signed, not notarized.`);
 }
 

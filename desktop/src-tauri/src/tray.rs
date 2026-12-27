@@ -265,7 +265,7 @@ pub fn exit(app: &tauri::AppHandle) {
 }
 
 pub fn exit_allowed(app: &tauri::AppHandle) -> bool {
-    app.state::<State>().allow_exit.load(Ordering::SeqCst)
+    super::updates::installing(app) || app.state::<State>().allow_exit.load(Ordering::SeqCst)
 }
 
 pub fn request_quit(app: &tauri::AppHandle) {
@@ -318,6 +318,10 @@ pub fn setup(app: &mut tauri::App) -> tauri::Result<()> {
     let app = app.handle().clone();
     // Refresh even when the WebView is hidden; native controls own their lifecycle.
     std::thread::spawn(move || loop {
+        if super::updates::installing(&app) {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            continue;
+        }
         {
             let backend = app.state::<super::Backend>();
             if let Ok(_lock) = backend.0.try_lock() {

@@ -20,6 +20,7 @@ import (
 	"github.com/ispengya/peerfold/internal/mount"
 	"github.com/ispengya/peerfold/internal/pathguard"
 	"github.com/ispengya/peerfold/internal/paths"
+	"github.com/ispengya/peerfold/internal/service"
 	"github.com/ispengya/peerfold/internal/viewer"
 )
 
@@ -296,7 +297,13 @@ func runMount(args []string, stdout, stderr io.Writer) int {
 	}
 
 	fmt.Fprintf(stdout, "mounted; press Ctrl-C to unmount\n")
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	shutdown, cancel, err := service.ShutdownContext(context.Background())
+	if err != nil {
+		fmt.Fprintln(stderr, "无法准备正常退出通知：", err)
+		return 1
+	}
+	defer cancel()
+	ctx, stop := signal.NotifyContext(shutdown, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := r.Run(ctx); err != nil {
 		fmt.Fprintf(stderr, "mount: %v\n", err)

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"github.com/ispengya/peerfold/internal/config"
 	"github.com/ispengya/peerfold/internal/logging"
 	"github.com/ispengya/peerfold/internal/pathguard"
+	"github.com/ispengya/peerfold/internal/service"
 )
 
 // cmdClient joins a server and shares local directories.
@@ -210,6 +212,12 @@ func cmdClientOnce(args []string, stdout, stderr io.Writer) int {
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(sig)
+	ctx, cancel, err := service.ShutdownContext(context.Background())
+	if err != nil {
+		fmt.Fprintln(stderr, "无法准备正常退出通知：", err)
+		return 1
+	}
+	defer cancel()
 	logging.Infof("client startup: connecting to server %s", cfg.Server)
 	c, err := client.Dial(dialOpts)
 	if err != nil {
@@ -275,7 +283,7 @@ func cmdClientOnce(args []string, stdout, stderr io.Writer) int {
 	// Windows has no SIGTERM to deliver; Ctrl-C there takes the same path as
 	// SIGINT does here.
 	select {
-	case <-sig:
+	case <-mergeStop(sig, ctx.Done()):
 		// Stop producing changes before draining: a watcher event emitted while
 		// the connection is closing would be written to a socket nobody reads.
 		if watcher != nil {

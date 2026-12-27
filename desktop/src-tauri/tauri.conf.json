@@ -42,5 +42,17 @@
       "icons/icon.icns",
       "icons/icon.png"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "requireSignedVersion": true,
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEI4RTVGQUYxREM4NjcwRDUKUldUVmNJYmM4ZnJsdU5idm9iVGZSRXBMdlJoTEZoRVcvQW5qeDZlRVhOMDZqbEVKbDc2aDRndTAK",
+      "endpoints": [
+        "https://github.com/ispengya/peerfold/releases/latest/download/update-{{target}}-{{arch}}.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { releaseVersion } from "./release-version.mjs";
+import { signingEnabled, emitUpdaterArtifact } from "./update-artifacts.mjs";
 
 const desktop = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const root = resolve(desktop, "..");
@@ -59,6 +60,7 @@ export function main() {
   const base = JSON.parse(readFileSync(join(desktop, "src-tauri", "tauri.conf.json"), "utf8"));
   const settings = releaseSettings(values.version ?? process.env.PEERFOLD_VERSION ?? base.version);
   const env = releaseEnvironment(process.env, settings);
+  const signed = signingEnabled();
   run(process.execPath, [
     join(desktop, "node_modules", "@tauri-apps", "cli", "tauri.js"),
     "build", "--ci", "--target", settings.target, "--bundles", "nsis",
@@ -84,6 +86,7 @@ export function main() {
   mkdirSync(output, { recursive: true });
   const artifact = join(output, settings.filename);
   copyFileSync(join(nsis, name), artifact);
+  if (signed) emitUpdaterArtifact(desktop, output, artifact, settings.filename, settings.version, "windows-x86_64");
   console.log(`\nInstaller: ${artifact}\nWindows x64; unsigned.`);
 }
 

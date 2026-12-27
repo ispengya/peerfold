@@ -119,6 +119,9 @@ func desktopState() (desktopSnapshot, error) {
 
 func desktopOperation(req desktopRequest) (desktopReply, error) {
 	reply := desktopReply{}
+	if req.Action == "prepare_update" {
+		return reply, desktopPrepareUpdate(req.Confirm)
+	}
 	if req.Action == "check_update" {
 		update, err := desktopCheckUpdate()
 		reply.Update = &update

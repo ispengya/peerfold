@@ -35,3 +35,6 @@ jobs:
               "${release_options[@]}" || gh release view "$TAG"
           fi
           gh release upload "$TAG" --clobber peerfold-*
+          if compgen -G 'update-*.json' >/dev/null; then
+            gh release upload "$TAG" --clobber update-*.json
+          fi

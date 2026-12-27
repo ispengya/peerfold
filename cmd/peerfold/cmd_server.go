@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"github.com/ispengya/peerfold/internal/identity"
 	"github.com/ispengya/peerfold/internal/logging"
 	"github.com/ispengya/peerfold/internal/server"
+	"github.com/ispengya/peerfold/internal/service"
 )
 
 // cmdServer runs the aggregation server until interrupted.
@@ -43,10 +45,19 @@ func cmdServer(args []string, stdout, stderr io.Writer) int {
 	// Windows has no SIGTERM to deliver; Ctrl-C takes the interrupt path.
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(sig)
+	ctx, cancel, err := service.ShutdownContext(context.Background())
+	if err != nil {
+		fmt.Fprintln(stderr, "无法准备正常退出通知：", err)
+		return 1
+	}
+	defer cancel()
 
 	interrupt := make(chan struct{}, 1)
 	go func() {
-		<-sig
+		select {
+		case <-sig:
+		case <-ctx.Done():
+		}
 		close(interrupt)
 	}()
 

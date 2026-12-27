@@ -86,15 +86,22 @@ jobs:
         run: npm run test:release
       - name: Build and verify DMG
         working-directory: desktop
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          PEERFOLD_REQUIRE_UPDATE_SIGNING: ${{ github.ref_type == 'tag' }}
         run: npm run desktop:release
       - uses: actions/upload-artifact@v4
         with:
           name: release-desktop-darwin-arm64
-          path: .artifacts/release/peerfold-desktop-*-darwin-arm64.dmg
+          path: |
+            .artifacts/release/peerfold-desktop-*-darwin-arm64*
+            .artifacts/release/update-darwin-aarch64.json
           if-no-files-found: error
 
   desktop-windows:
     uses: ./.github/workflows/desktop-windows.yml
+    secrets: inherit
     with:
       version: ${{ github.ref_type == 'tag' && github.ref_name || format('0.0.0-dev.{0}', github.run_number) }}
 

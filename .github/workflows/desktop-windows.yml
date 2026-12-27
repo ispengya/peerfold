@@ -37,7 +37,7 @@ jobs:
       - name: Check native registry access
         env:
           CGO_ENABLED: 0
-        run: go run ./tools/test -count=1 -run '^TestRegistryHelpersRoundTrip$' ./internal/service
+        run: go run ./tools/test -count=1 -run '^Test(RegistryHelpersRoundTrip|ShutdownEvent)' ./internal/service
       - name: Check update discovery
         env:
           CGO_ENABLED: 0
@@ -45,9 +45,13 @@ jobs:
       - name: Check startup failure diagnostics
         env:
           CGO_ENABLED: 0
-        run: go run ./tools/test -count=1 -run '^TestClientStartupLogs' ./cmd/peerfold
+        run: go run ./tools/test -count=1 -run '^Test(ClientStartupLogs|PrepareUpdate)' ./cmd/peerfold
       - name: Build and verify installer
         working-directory: desktop
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          PEERFOLD_REQUIRE_UPDATE_SIGNING: ${{ github.ref_type == 'tag' }}
         run: npm run desktop:release
       - name: Smoke test installed application
         shell: pwsh
@@ -75,6 +79,15 @@ jobs:
             if ($LASTEXITCODE -ne 0 -or !$reply.OK -or $reply.Warnings.Count -gt 0) { throw "Server and share startup failed: $($reply | ConvertTo-Json -Depth 8)" }
             $roles = @($reply.State.Roles | Where-Object {$_.Running -eq $true})
             if ($roles.Count -ne 2) { throw 'Server and client did not both start' }
+            $config = Join-Path $env:USERPROFILE 'Peerfold/clients/windows-smoke/config.json'
+            $saved = Get-Content $config -Raw | ConvertFrom-Json
+            $prepared = '{"Action":"prepare_update","Confirm":true}' | & $core __desktop | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0 -or !$prepared.OK) { throw "Update preparation failed: $($prepared.Error)" }
+            if (@($prepared.State.Roles | Where-Object {$_.Running -eq $true}).Count -gt 0) { throw 'Background roles still running before replacement' }
+            $process = Start-Process -FilePath $installer -ArgumentList @('/S', '/UPDATE', "/D=$destination") -Wait -PassThru
+            if ($process.ExitCode -ne 0) { throw 'In-place update installer failed' }
+            $after = Get-Content $config -Raw | ConvertFrom-Json
+            if ($saved.token -ne $after.token -or $saved.shares.docs -ne $after.shares.docs) { throw 'Update lost configuration' }
           } finally {
             '{"Action":"stop_all","Confirm":true}' | & $core __desktop | Out-String | Write-Host
             Get-ChildItem (Join-Path $env:USERPROFILE 'Peerfold') -Recurse -File -Filter '*.log' | ForEach-Object { Write-Host "Startup diagnostic: $($_.FullName)"; Get-Content $_.FullName }
@@ -94,5 +107,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: release-desktop-windows-amd64
-          path: .artifacts/release/peerfold-desktop-*-windows-amd64-setup.exe
+          path: |
+            .artifacts/release/peerfold-desktop-*-windows-amd64-setup.exe*
+            .artifacts/release/update-windows-x86_64.json
           if-no-files-found: error
