@@ -3,10 +3,11 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 	"os"
-	"os/exec"
-	"strings"
+
+	"golang.org/x/sys/windows/registry"
 )
 
 // ── Auto-start (Windows registry) ───────────────────────────
@@ -34,37 +35,40 @@ func HasAutoStart(component string) bool {
 	return err == nil
 }
 
-// ── Registry helpers (via reg.exe) ──────────────────────────
+// Status is polled by the desktop tray. Access the registry in-process so
+// queries never create reg.exe console windows during background refresh.
 
 func writeRegistry(path, name, value string) error {
-	cmd := exec.Command("reg", "add",
-		`HKCU\`+path, "/v", name, "/t", "REG_SZ", "/d", value, "/f")
-	return cmd.Run()
+	key, _, err := registry.CreateKey(registry.CURRENT_USER, path, registry.SET_VALUE)
+	if err != nil {
+		return err
+	}
+	defer key.Close()
+	return key.SetStringValue(name, value)
 }
 
 func readRegistry(path, name string) (string, error) {
-	cmd := exec.Command("reg", "query",
-		`HKCU\`+path, "/v", name)
-	out, err := cmd.Output()
+	key, err := registry.OpenKey(registry.CURRENT_USER, path, registry.QUERY_VALUE)
 	if err != nil {
 		return "", err
 	}
-	// Parse output: "name    REG_SZ    value"
-	lines := strings.Split(string(out), "\n")
-	for _, line := range lines {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, name) {
-			parts := strings.SplitN(line, "REG_SZ", 2)
-			if len(parts) == 2 {
-				return strings.TrimSpace(parts[1]), nil
-			}
-		}
-	}
-	return "", fmt.Errorf("not found")
+	defer key.Close()
+	value, _, err := key.GetStringValue(name)
+	return value, err
 }
 
 func deleteRegistry(path, name string) error {
-	cmd := exec.Command("reg", "delete",
-		`HKCU\`+path, "/v", name, "/f")
-	return cmd.Run()
+	key, err := registry.OpenKey(registry.CURRENT_USER, path, registry.SET_VALUE)
+	if errors.Is(err, registry.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer key.Close()
+	err = key.DeleteValue(name)
+	if errors.Is(err, registry.ErrNotExist) {
+		return nil
+	}
+	return err
 }

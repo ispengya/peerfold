@@ -34,6 +34,10 @@ jobs:
       - name: Check desktop release configuration
         working-directory: desktop
         run: npm run test:release
+      - name: Check native registry access
+        env:
+          CGO_ENABLED: 0
+        run: go run ./tools/test -count=1 -run '^TestRegistryHelpersRoundTrip$' ./internal/service
       - name: Build and verify installer
         working-directory: desktop
         run: npm run desktop:release

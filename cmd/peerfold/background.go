@@ -122,7 +122,9 @@ func checkMountDriver() error {
 	if err != nil {
 		return err
 	}
-	output, err := exec.Command(exe, "__driver").CombinedOutput()
+	cmd := exec.Command(exe, "__driver")
+	hideCommandWindow(cmd)
+	output, err := cmd.CombinedOutput()
 	if err != nil {
 		if message := strings.TrimSpace(string(output)); message != "" {
 			return errors.New(message)
