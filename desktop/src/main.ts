@@ -1394,7 +1394,7 @@ function setupPage(main: HTMLElement) {
             if (folder) {
               s.folder = folder;
               s.shareName =
-                folder.split("/").filter(Boolean).pop() || "工作资料";
+                folder.split(/[\\/]/).filter(Boolean).pop() || "工作资料";
               render();
             }
           })
