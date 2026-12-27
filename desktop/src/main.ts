@@ -455,7 +455,7 @@ function sidebar() {
       "nav-item" + (page === "settings" ? " selected" : ""),
       "settings",
     ),
-    node("div", isWindows ? "Windows 预览版" : "Mac 预览版", "version"),
+    node("div", isWindows ? "Windows 桌面版" : "Mac 桌面版", "version"),
   );
   aside.append(bottom);
   return aside;
@@ -700,7 +700,7 @@ function overview(main: HTMLElement) {
       ),
     );
   main.append(disk);
-  if (!isWindows && drive?.Running && !drive.Waiting) disk.append(node("div", "FSKit 预览模式下，远端新增、删除或替换文件后可能受系统缓存影响。请先保存并关闭磁盘中的文件，再点击重新挂载载入最新内容。", "inline-tip"));
+  if (!isWindows && drive?.Running && !drive.Waiting) disk.append(node("div", "FSKit 模式下，远端新增、删除或替换文件后可能受系统缓存影响。请先保存并关闭磁盘中的文件，再点击重新挂载载入最新内容。", "inline-tip"));
   }
   const shares = panel(
     "本机共享",
@@ -1224,7 +1224,7 @@ function settingsPage(main: HTMLElement) {
         "移除应用说明",
         () =>
           void confirmAction(
-            "移除这个预览版",
+            "移除 Peerfold",
             isWindows ? "先使用“停止全部并退出”，然后在 Windows 设置 → 应用 → 已安装的应用中卸载 Peerfold。设置、凭据、日志和共享文件保留。" : "先使用“停止全部并退出”，然后将 Peerfold.app 移到废纸篓。设置、凭据、日志和共享文件保留。",
             "知道了",
           ),

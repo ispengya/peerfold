@@ -12,8 +12,8 @@
 
 | 系统 | Intel / AMD（x86_64） | ARM64（含 Apple 芯片） |
 | --- | --- | --- |
-| macOS 桌面 | 暂不提供 | `peerfold-desktop-<版本>-darwin-arm64-preview.dmg` |
-| Windows 桌面 | `peerfold-desktop-<版本>-windows-amd64-preview-setup.exe` | 暂不提供 |
+| macOS 桌面 | 暂不提供 | `peerfold-desktop-<版本>-darwin-arm64.dmg` |
+| Windows 桌面 | `peerfold-desktop-<版本>-windows-amd64-setup.exe` | 暂不提供 |
 | Linux | `peerfold-linux-amd64.tar.gz` | `peerfold-linux-arm64.tar.gz` |
 
 Mac 打开 DMG 后拖入「应用程序」，Windows 运行 EXE 安装器。首次启动和移除方式见[桌面端说明](../desktop/README.md)。Linux 完整解压后运行安装脚本，脚本先展示计划，确认后安装主程序和维护工具，再询问是否立即打开设置。再次安装可更新程序，原有设置和设备凭据会继续使用。程序位于 `~/.local/bin/peerfold`，维护工具位于 `~/.local/lib/peerfold/`。
@@ -68,7 +68,7 @@ Mac 打开 DMG 后拖入「应用程序」，Windows 运行 EXE 安装器。首�
 
 ## 常驻运行与开机自启
 
-Linux CLI 菜单可开启或关闭登录自启；Mac 和 Windows 桌面预览版暂不提供登录自启入口。Linux 登录时恢复已启用的功能，已暂停的功能保持暂停。注册方式如下。
+Linux CLI 菜单可开启或关闭登录自启；Mac 和 Windows 桌面版暂不提供登录自启入口。Linux 登录时恢复已启用的功能，已暂停的功能保持暂停。注册方式如下。
 
 - **桌面 Linux**：写入 `~/.config/autostart/peerfold-*.desktop`（XDG）
 - **无桌面 Linux**：用 systemd user unit

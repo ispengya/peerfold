@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { previewEnvironment, previewSettings, verifyX64PE } from "./release-windows.mjs";
+import { releaseEnvironment, releaseSettings, verifyX64PE } from "./release-windows.mjs";
 
 test("Windows tag builds align core and installer versions", () => {
-  const settings = previewSettings("v0.2.0-rc.1", "win32", "x64");
+  const settings = releaseSettings("v0.2.0-rc.1", "win32", "x64");
   assert.equal(settings.version, "0.2.0-rc.1");
-  assert.equal(settings.filename, "peerfold-desktop-0.2.0-rc.1-windows-amd64-preview-setup.exe");
-  const env = previewEnvironment({ PATH: "example", PEERFOLD_GOARCH: "arm64", PEERFOLD_VERSION: "old" }, settings);
+  assert.equal(settings.filename, "peerfold-desktop-0.2.0-rc.1-windows-amd64-setup.exe");
+  const env = releaseEnvironment({ PATH: "example", PEERFOLD_GOARCH: "arm64", PEERFOLD_VERSION: "old" }, settings);
   assert.equal(env.PEERFOLD_VERSION, settings.config.version);
   assert.equal(env.PEERFOLD_GOARCH, "amd64");
   assert.equal(env.PATH, "example");
@@ -14,10 +14,10 @@ test("Windows tag builds align core and installer versions", () => {
 
 test("unsupported hosts and malformed installer versions fail before building", () => {
   for (const [platform, arch] of [["darwin", "arm64"], ["linux", "x64"], ["win32", "arm64"]]) {
-    assert.throws(() => previewSettings("1.2.3", platform, arch), /native Windows x64/);
+    assert.throws(() => releaseSettings("1.2.3", platform, arch), /native Windows x64/);
   }
   for (const version of ["dev", "01.2.3", "1.2.3-01", "1x2x3", "1.2.3/../../path", "1.2.3\n", "65536.0.0"]) {
-    assert.throws(() => previewSettings(version, "win32", "x64"));
+    assert.throws(() => releaseSettings(version, "win32", "x64"));
   }
 });
 

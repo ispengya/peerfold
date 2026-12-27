@@ -9,7 +9,7 @@ const desktop = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const root = resolve(desktop, "..");
 const target = "x86_64-pc-windows-msvc";
 
-export function previewSettings(rawVersion, platform = process.platform, arch = process.arch) {
+export function releaseSettings(rawVersion, platform = process.platform, arch = process.arch) {
   if (platform !== "win32" || arch !== "x64") {
     throw new Error("Windows desktop releases require native Windows x64.");
   }
@@ -20,12 +20,12 @@ export function previewSettings(rawVersion, platform = process.platform, arch = 
   }
   return {
     version, target,
-    filename: `peerfold-desktop-${version}-windows-amd64-preview-setup.exe`,
+    filename: `peerfold-desktop-${version}-windows-amd64-setup.exe`,
     config: { version },
   };
 }
 
-export function previewEnvironment(environment, settings) {
+export function releaseEnvironment(environment, settings) {
   return {
     ...environment,
     PEERFOLD_VERSION: settings.version, PEERFOLD_GOARCH: "amd64",
@@ -57,8 +57,8 @@ function run(command, args, env, capture = false) {
 export function main() {
   const { values } = parseArgs({ options: { version: { type: "string" } }, allowPositionals: false });
   const base = JSON.parse(readFileSync(join(desktop, "src-tauri", "tauri.conf.json"), "utf8"));
-  const settings = previewSettings(values.version ?? process.env.PEERFOLD_VERSION ?? base.version);
-  const env = previewEnvironment(process.env, settings);
+  const settings = releaseSettings(values.version ?? process.env.PEERFOLD_VERSION ?? base.version);
+  const env = releaseEnvironment(process.env, settings);
   run(process.execPath, [
     join(desktop, "node_modules", "@tauri-apps", "cli", "tauri.js"),
     "build", "--ci", "--target", settings.target, "--bundles", "nsis",
@@ -84,7 +84,7 @@ export function main() {
   mkdirSync(output, { recursive: true });
   const artifact = join(output, settings.filename);
   copyFileSync(join(nsis, name), artifact);
-  console.log(`\nPreview installer: ${artifact}\nWindows x64; unsigned preview.`);
+  console.log(`\nInstaller: ${artifact}\nWindows x64; unsigned.`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

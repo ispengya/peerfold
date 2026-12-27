@@ -5,9 +5,6 @@ on:
       artifact-pattern:
         required: true
         type: string
-      platform:
-        required: true
-        type: string
 permissions:
   contents: write
 jobs:
@@ -26,17 +23,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
-          PLATFORM: ${{ inputs.platform }}
         run: |
-          sha256sum peerfold-* > "SHA256SUMS-$PLATFORM"
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             release_options=()
             if [[ "$TAG" == *-* ]]; then
               release_options+=(--prerelease --latest=false)
             fi
             # Another platform may create the release between view and create.
-            gh release create "$TAG" --verify-tag --generate-notes \
+            gh release create "$TAG" --title "Peerfold $TAG" --verify-tag --generate-notes \
               --notes-file "$GITHUB_WORKSPACE/packaging/release-notes.md" \
               "${release_options[@]}" || gh release view "$TAG"
           fi
-          gh release upload "$TAG" --clobber peerfold-* "SHA256SUMS-$PLATFORM"
+          gh release upload "$TAG" --clobber peerfold-*

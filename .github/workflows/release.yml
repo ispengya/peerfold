@@ -59,7 +59,7 @@ jobs:
           if-no-files-found: error
 
   desktop-macos:
-    name: Mac desktop preview (Apple Silicon)
+    name: Mac desktop (Apple Silicon)
     runs-on: macos-15
     env:
       MACOSX_DEPLOYMENT_TARGET: '13.0'
@@ -84,13 +84,13 @@ jobs:
       - name: Check release configuration
         working-directory: desktop
         run: npm run test:release
-      - name: Build and verify preview DMG
+      - name: Build and verify DMG
         working-directory: desktop
         run: npm run desktop:release
       - uses: actions/upload-artifact@v4
         with:
           name: release-desktop-darwin-arm64
-          path: .artifacts/release/peerfold-desktop-*-darwin-arm64-preview.dmg
+          path: .artifacts/release/peerfold-desktop-*-darwin-arm64.dmg
           if-no-files-found: error
 
   desktop-windows:
@@ -106,7 +106,6 @@ jobs:
     uses: ./.github/workflows/publish-package.yml
     with:
       artifact-pattern: release-desktop-windows-amd64
-      platform: windows-amd64
 
   publish-macos:
     if: github.event_name == 'push' && github.ref_type == 'tag'
@@ -116,7 +115,6 @@ jobs:
     uses: ./.github/workflows/publish-package.yml
     with:
       artifact-pattern: release-desktop-darwin-arm64
-      platform: darwin-arm64
 
   publish-linux:
     if: github.event_name == 'push' && github.ref_type == 'tag'
@@ -126,4 +124,3 @@ jobs:
     uses: ./.github/workflows/publish-package.yml
     with:
       artifact-pattern: release-cli-linux-*
-      platform: linux

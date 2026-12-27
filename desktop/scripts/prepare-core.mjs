@@ -15,7 +15,7 @@ try {
   if (process.platform === "darwin") {
     run("sh", [join(desktop, "scripts", "prepare-core.sh")]);
   } else if (process.platform === "win32") {
-    const version = process.env.PEERFOLD_VERSION || "desktop-preview";
+    const version = process.env.PEERFOLD_VERSION || "desktop-dev";
     const arch = process.env.PEERFOLD_GOARCH || (process.arch === "x64" ? "amd64" : process.arch);
     const rustTarget = process.env.TAURI_ENV_TARGET_TRIPLE;
     if (arch !== "amd64" || (rustTarget && rustTarget !== "x86_64-pc-windows-msvc")) {

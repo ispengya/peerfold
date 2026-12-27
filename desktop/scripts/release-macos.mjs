@@ -9,7 +9,7 @@ const desktop = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const root = resolve(desktop, "..");
 const target = "aarch64-apple-darwin";
 
-export function previewSettings(rawVersion, platform = process.platform, arch = process.arch) {
+export function releaseSettings(rawVersion, platform = process.platform, arch = process.arch) {
   if (platform !== "darwin" || arch !== "arm64") {
     throw new Error("Mac desktop releases require a native Apple Silicon (ARM64) Mac.");
   }
@@ -17,13 +17,13 @@ export function previewSettings(rawVersion, platform = process.platform, arch = 
   return {
     version,
     target,
-    filename: `peerfold-desktop-${version}-darwin-arm64-preview.dmg`,
+    filename: `peerfold-desktop-${version}-darwin-arm64.dmg`,
     config: { version, bundle: { macOS: { signingIdentity: "-", hardenedRuntime: true } } },
   };
 }
 
-export function previewEnvironment(environment, settings) {
-  // Preview builds always use an ad-hoc identity and never submit to Apple.
+export function releaseEnvironment(environment, settings) {
+  // Current builds always use an ad-hoc identity and never submit to Apple.
   const env = Object.fromEntries(Object.entries(environment).filter(([key]) => !key.startsWith("APPLE_")));
   return {
     ...env,
@@ -53,8 +53,8 @@ function run(command, args, env, capture = false) {
 export function main() {
   const { values } = parseArgs({ options: { version: { type: "string" } }, allowPositionals: false });
   const base = JSON.parse(readFileSync(join(desktop, "src-tauri", "tauri.conf.json"), "utf8"));
-  const settings = previewSettings(values.version ?? process.env.PEERFOLD_VERSION ?? base.version);
-  const env = previewEnvironment(process.env, settings);
+  const settings = releaseSettings(values.version ?? process.env.PEERFOLD_VERSION ?? base.version);
+  const env = releaseEnvironment(process.env, settings);
   run(process.execPath, [
     join(desktop, "node_modules", "@tauri-apps", "cli", "tauri.js"),
     "build", "--ci", "--target", settings.target, "--bundles", "app,dmg",
@@ -85,7 +85,7 @@ export function main() {
   mkdirSync(output, { recursive: true });
   const artifact = join(output, settings.filename);
   copyFileSync(dmg, artifact);
-  console.log(`\nPreview DMG: ${artifact}\nApple Silicon only; ad-hoc signed, not notarized.`);
+  console.log(`\nDMG: ${artifact}\nApple Silicon only; ad-hoc signed, not notarized.`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
