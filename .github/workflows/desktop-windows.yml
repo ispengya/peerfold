@@ -1,6 +1,13 @@
 name: Windows desktop
 
 on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to build and verify without publishing
+        required: true
+        type: string
+        default: 0.2.4
   workflow_call:
     inputs:
       version:
