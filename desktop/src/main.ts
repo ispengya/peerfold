@@ -962,11 +962,7 @@ function networkPage(main: HTMLElement) {
       card.append(row);
     });
   }
-  if (server) {
-    const settings = node("details", "", "server-settings");
-    settings.append(node("summary", "本机服务端设置与连接信息"), card);
-    main.append(settings);
-  }
+  if (server) main.append(card);
   if (server) card.querySelector(".panel-heading")?.append(roleControl(server));
   if (topologyRoles().length) main.append(topologyPanel());
   else main.append(panel("尚未配置网络", "添加共享或网络磁盘后，这里会显示全部网络拓扑。", "network"));

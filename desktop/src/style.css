@@ -1064,7 +1064,7 @@ input::placeholder {
 .dashboard-calm p { font-size:10px; max-width:200px; margin-top:8px; }
 .dashboard-note { font-size:10px; color:#96a398; margin-top:19px; }
 .activity-item { display:flex; gap:10px; padding:12px 0; border-top:1px solid #eef2ec; font-size:11px; }
-.unified-topology { background:white; border:1px solid #dce5dc; border-radius:13px; padding:23px; margin-bottom:22px; overflow:hidden; }
+.unified-topology { margin:28px 0 22px; min-width:0; }
 .topology-viewport { overflow:auto; border:1px solid #e8eee6; border-radius:10px; background-color:#fafcf9; background-image:radial-gradient(#dce5db .8px,transparent .8px); background-size:18px 18px; }
 .topology-canvas { position:relative; margin:auto; }
 .graph-lines { position:absolute; inset:0; overflow:visible; }
@@ -1084,7 +1084,4 @@ input::placeholder {
 .graph-diagnostics { padding-top:15px; margin-top:12px; border-top:1px solid #edf1e8; color:#889585; font-size:10px; }
 .graph-diagnostics summary { cursor:pointer; }
 .graph-diagnostics p { margin-top:10px; overflow-wrap:anywhere; }
-.server-settings { margin-bottom:20px; }
-.server-settings > summary { cursor:pointer; color:#758879; font-size:12px; padding:0 0 12px; }
-.server-settings .panel { margin-top:5px; }
 @media (max-width:1000px) { .dashboard-columns { grid-template-columns:1fr; } .dashboard-metric { padding:17px; } .metric-number { gap:8px; } }
