@@ -698,7 +698,6 @@ function overview(main: HTMLElement) {
   if (drive?.Running && !drive.Waiting)
     disk.append(node("div", "FSKit 预览模式下，远端新增、删除或替换文件后可能受系统缓存影响。请先保存并关闭磁盘中的文件，再点击重新挂载载入最新内容。", "inline-tip"));
   }
-  if (drives.length) main.append(actions(button("添加网络磁盘", () => startSetup("join", true))));
   const shares = panel(
     "本机共享",
     clients.length
