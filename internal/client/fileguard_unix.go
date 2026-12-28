@@ -8,6 +8,10 @@ import (
 	"syscall"
 )
 
+func openModeFile(root *os.Root, name string) (*os.File, error) {
+	return root.OpenFile(name, readOpenFlags(), 0)
+}
+
 func readOpenFlags() int { return os.O_RDONLY | syscall.O_NONBLOCK }
 
 // Writable revisions and atomic replacement still require a single alias.

@@ -113,7 +113,7 @@ func intToStat(in *Stat) fuse.Stat_t {
 		ino = in.Ino
 	}
 	ino = platformStatInode(ino)
-	return fuse.Stat_t{
+	out := fuse.Stat_t{
 		Mode: mode,
 		Ino:  ino, Uid: in.Uid, Gid: in.Gid,
 		Nlink: in.Nlink,
@@ -122,6 +122,8 @@ func intToStat(in *Stat) fuse.Stat_t {
 		Mtim:  t,
 		Ctim:  fuse.NewTimespec(time.Unix(0, in.Ctime)),
 	}
+	platformStatFlags(in, &out)
+	return out
 }
 
 // NewHost builds the cgofuse host around the operation core, and returns both.

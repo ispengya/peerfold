@@ -8,6 +8,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+func openModeFile(root *os.Root, name string) (*os.File, error) { return openExtraFile(root, name) }
+
 func readOpenFlags() int { return os.O_RDONLY }
 
 func checkSingleLink(file *os.File, _ os.FileInfo) error {

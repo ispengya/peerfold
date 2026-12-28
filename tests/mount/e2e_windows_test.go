@@ -297,6 +297,59 @@ func TestE2ERealMount(t *testing.T) {
 		}
 	})
 
+	t.Run("read-only-roundtrip", func(t *testing.T) {
+		p := mountedFile(t, mountPoint, "readonly")
+		owner := filepath.Join(shareRoot, "readonly")
+		if err := os.WriteFile(p, []byte("original"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Chmod(owner, 0600)
+		waitForFileContent(t, owner, "original")
+		name, err := windows.UTF16PtrFromString(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := windows.SetFileAttributes(name, windows.FILE_ATTRIBUTE_HIDDEN); err == nil {
+			t.Fatal("unsupported attribute reported success")
+		}
+		for _, source := range []string{p, owner} {
+			for _, mode := range []os.FileMode{0444, 0666} {
+				if err := os.Chmod(source, mode); err != nil {
+					t.Fatal(err)
+				}
+				for _, other := range []string{p, owner} {
+					deadline := time.Now().Add(3 * time.Second)
+					for {
+						info, err := os.Stat(other)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if info.Mode()&0200 == mode&0200 {
+							break
+						}
+						if time.Now().After(deadline) {
+							t.Fatalf("%q got %v want %o", other, info.Mode(), mode)
+						}
+						time.Sleep(10 * time.Millisecond)
+					}
+					f, err := os.OpenFile(other, os.O_WRONLY, 0)
+					if err == nil {
+						f.Close()
+					}
+					if mode == 0444 && !os.IsPermission(err) {
+						t.Fatalf("read-only open: %v", err)
+					}
+					if mode == 0666 && err != nil {
+						t.Fatalf("reset: %v", err)
+					}
+				}
+			}
+		}
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+	})
+
 	t.Run("write-inside-the-share", func(t *testing.T) {
 		p := mountedFile(t, mountPoint, "probe.txt")
 		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {

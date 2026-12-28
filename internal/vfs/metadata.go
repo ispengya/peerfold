@@ -40,6 +40,8 @@ type Stat struct {
 	Ctime     int64
 	Uid, Gid  uint32
 	Mode      uint32
+	// OwnerMode retains the original permission bits before the driver widens access.
+	OwnerMode uint32
 	Size      int64
 	Mtime     int64 // Unix nanoseconds, matching node.Node.Mtime.
 	Nlink     uint32
@@ -123,7 +125,7 @@ func statFor(n node.Node) Stat {
 		h.Write(identity[:])
 		driverIno = (h.Sum64() & 0xffffffff00000000) | (n.Ino & 0xffffffff)
 	}
-	return Stat{DriverIno: driverIno, Ino: ino, Ctime: n.Ctime, Uid: n.Uid, Gid: n.Gid, Mode: mode, Size: n.Size, Mtime: n.Mtime, Nlink: nlink}
+	return Stat{OwnerMode: uint32(n.Mode) & 0777, DriverIno: driverIno, Ino: ino, Ctime: n.Ctime, Uid: n.Uid, Gid: n.Gid, Mode: mode, Size: n.Size, Mtime: n.Mtime, Nlink: nlink}
 }
 
 // Getattr reports the attributes of one path.
