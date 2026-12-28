@@ -4,6 +4,7 @@ package mount
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -140,6 +141,56 @@ func TestE2ERealMount(t *testing.T) {
 		// probe's read path returned the wrong thing entirely.
 		if string(body) != "hello through a real mount" {
 			t.Fatalf("read %q through the mount, want %q", body, "hello through a real mount")
+		}
+	})
+
+	t.Run("create-dispositions", func(t *testing.T) {
+		name := mountedFile(t, mountPoint, "disposition")
+		for _, tc := range []struct {
+			flags int
+			want  error
+			size  int64
+		}{
+			{0, os.ErrNotExist, 0},
+			{os.O_TRUNC, os.ErrNotExist, 0},
+			{os.O_CREATE | os.O_EXCL, nil, 0},
+			{os.O_CREATE | os.O_EXCL, os.ErrExist, 1},
+			{os.O_CREATE, nil, 1},
+			{0, nil, 1},
+			{os.O_CREATE | os.O_TRUNC, nil, 0},
+			{os.O_TRUNC, nil, 0},
+		} {
+			f, err := os.OpenFile(name, os.O_RDWR|tc.flags, 0600)
+			if err != nil {
+				if tc.want == nil || !errors.Is(err, tc.want) {
+					t.Fatalf("flags %#x: %v", tc.flags, err)
+				}
+				continue
+			}
+			if tc.want != nil {
+				f.Close()
+				t.Fatalf("flags %#x: expected %v", tc.flags, tc.want)
+			}
+			st, err := f.Stat()
+			if err != nil || st.Size() != tc.size {
+				f.Close()
+				t.Fatalf("flags %#x: stat %v, %v", tc.flags, st, err)
+			}
+			if tc.size == 0 {
+				_, err = f.Write([]byte("x"))
+			}
+			if err == nil {
+				err = f.Sync()
+			}
+			if closeErr := f.Close(); err != nil || closeErr != nil {
+				t.Fatal(err, closeErr)
+			}
+			if b, err := os.ReadFile(filepath.Join(shareRoot, "disposition")); err != nil || string(b) != "x" {
+				t.Fatalf("owner content %q, %v", b, err)
+			}
+		}
+		if err := os.Remove(name); err != nil {
+			t.Fatal(err)
 		}
 	})
 

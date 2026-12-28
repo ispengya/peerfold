@@ -13,7 +13,6 @@ package mount
 import (
 	"fmt"
 	"github.com/ispengya/peerfold/internal/proto"
-	"runtime"
 	"sync"
 	"time"
 
@@ -269,11 +268,11 @@ func (h *cgofuseHost) Opendir(path string) (int, uint64) {
 }
 
 func (h *cgofuseHost) Create(path string, flags int, mode uint32) (int, uint64) {
-	// Unix O_EXCL is preserved. The Windows adapter receives CRT flags whose
-	// exclusive bit overlaps WinFsp create-disposition flags; preserve its
-	// existing translation until a disposition-aware Windows callback is added.
-	h.trace("Create", path, "enter")
-	exclusive := runtime.GOOS != "windows" && flags&fuse.O_EXCL != 0
+	// WinFsp calls Create only for the create leg of a disposition. Its
+	// FUSE bridge sets CRT O_CREAT|O_EXCL|O_RDWR (0x502), not raw Win32
+	// dispositions. Existing opens/overwrites use Open and Truncate.
+	h.trace("Create", path, fmt.Sprintf("flags=%#x", flags))
+	exclusive := flags&fuse.O_EXCL != 0
 	flags &^= fuse.O_EXCL | fuse.O_TRUNC | fuse.O_CREAT
 	handle, code := h.m.CreateWithFlags(path, mode, isReadOnlyFlags(flags), exclusive)
 	h.trace("Create", path, fmt.Sprintf("status=%d handle=%d", code, failureHandle(code, handle)))
