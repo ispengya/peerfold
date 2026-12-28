@@ -17,6 +17,7 @@ import (
 	"github.com/ispengya/peerfold/internal/client"
 	"github.com/ispengya/peerfold/internal/server"
 	"github.com/ispengya/peerfold/internal/viewer"
+	"golang.org/x/sys/windows"
 )
 
 // The real-mount test is the only one that proves this filesystem works.
@@ -141,6 +142,23 @@ func TestE2ERealMount(t *testing.T) {
 		// probe's read path returned the wrong thing entirely.
 		if string(body) != "hello through a real mount" {
 			t.Fatalf("read %q through the mount, want %q", body, "hello through a real mount")
+		}
+	})
+
+	t.Run("mounting-user-owns-files", func(t *testing.T) {
+		user, err := windows.GetCurrentProcessToken().GetTokenUser()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range []string{mountedFile(t, mountPoint, "hello.txt"), filepath.Dir(mountedFile(t, mountPoint, "hello.txt"))} {
+			sd, err := windows.GetNamedSecurityInfo(p, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+			if err != nil {
+				t.Fatal(err)
+			}
+			owner, _, err := sd.Owner()
+			if err != nil || !owner.Equals(user.User.Sid) {
+				t.Fatalf("wrong owner for %s: %v", p, err)
+			}
 		}
 	})
 
