@@ -12,7 +12,9 @@ import (
 // can otherwise observe the pre-publication size and cache a false EOF.
 type windowsHost struct {
 	*cgofuseHost
-	closing sync.Map // path => *closeResult
+	creating sync.Map // path => fh until WinFsp queries the newly created handle
+	readOnly sync.Map // fh => owner mode to apply after writing the new file
+	closing  sync.Map // path => *closeResult
 }
 
 type closeResult struct {
@@ -21,6 +23,17 @@ type closeResult struct {
 }
 
 func platformHost(h *cgofuseHost) *windowsHost { return &windowsHost{cgofuseHost: h} }
+
+// The creating handle may write even when the requested *final* file
+// is read-only. Publishing that attribute on the empty reservation would
+// prevent the owner from atomically replacing it with the buffered data.
+func (h *windowsHost) Create(path string, flags int, mode uint32) (int, uint64) {
+	code, fh := h.cgofuseHost.Create(path, flags, mode)
+	if code == 0 {
+		h.creating.Store(path, fh)
+	}
+	return code, fh
+}
 
 func (h *windowsHost) Flush(path string, fh uint64) int {
 	current := &closeResult{done: make(chan struct{})}
@@ -34,7 +47,19 @@ func (h *windowsHost) Flush(path string, fh uint64) int {
 	defer close(current.done)
 	defer h.closing.CompareAndDelete(path, current)
 	current.code = h.cgofuseHost.Flush(path, fh)
+	if mode, ok := h.readOnly.Load(fh); ok && current.code == 0 {
+		current.code = h.m.Chmod(path, mode.(uint32), fh)
+		if current.code == 0 {
+			h.readOnly.Delete(fh)
+		}
+	}
 	return current.code
+}
+
+func (h *windowsHost) Release(path string, fh uint64) int {
+	h.creating.CompareAndDelete(path, fh)
+	h.readOnly.Delete(fh)
+	return h.cgofuseHost.Release(path, fh)
 }
 
 func (h *windowsHost) Getattr(path string, st *fuse.Stat_t, fh uint64) int {
@@ -47,7 +72,14 @@ func (h *windowsHost) Getattr(path string, st *fuse.Stat_t, fh uint64) int {
 			}
 		}
 	}
-	return h.cgofuseHost.Getattr(path, st, fh)
+	code := h.cgofuseHost.Getattr(path, st, fh)
+	if fh != noHandle {
+		h.creating.CompareAndDelete(path, fh)
+		if _, ok := h.readOnly.Load(fh); ok && code == 0 {
+			st.Flags |= winReadOnly
+		}
+	}
+	return code
 }
 
 // WinFsp translates FILE_ATTRIBUTE_READONLY into its extended stat flag,
@@ -86,6 +118,10 @@ func (h *windowsHost) Chflags(path string, flags uint32) (result int) {
 	}
 	if flags&winReadOnly != 0 {
 		mode &^= 0200
+		if fh, ok := h.creating.Load(path); ok {
+			h.readOnly.Store(fh, mode)
+			return 0
+		}
 	} else {
 		mode |= 0200
 	}

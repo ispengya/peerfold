@@ -514,6 +514,10 @@ func TestE2ERealMount(t *testing.T) {
 		waitForFileContent(t, filepath.Join(shareRoot, "doc.txt"), "v2")
 	})
 
+	t.Run("git-owner-lock-and-metadata", func(t *testing.T) {
+		testWindowsGit(t, filepath.Join(shareRoot, "repo"), mountedFile(t, mountPoint, "repo"))
+	})
+
 	t.Run("directory-listing-matches-the-owner", func(t *testing.T) {
 		throughMount, err := os.ReadDir(filepath.Join(mountPoint, "shared", "shared"))
 		if err != nil {
