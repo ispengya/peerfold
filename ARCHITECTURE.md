@@ -35,7 +35,7 @@ internal/
     watch.go              推送合并与内核失效请求
     session.go            可取消、可反复恢复的连接监督
     lifecycle.go          宿主回调与启动、停止、关闭边界
-  mount/                  cgofuse 适配与挂载生命周期
+  mount/                  NFSv4、cgofuse 适配与挂载生命周期
     host.go               驱动回调、stat 转换、平台兼容行为
     backend.go            viewer 到 vfs.Backend 的适配
     runner.go             驱动与会话的启动、取消、清理
@@ -56,7 +56,7 @@ tools/test/               集中测试的统一入口
 ## 依赖与状态边界
 
 `vfs` 的生产代码只依赖标准库、`node`、`errtoken`，不导入 `viewer`、`mount` 或 FUSE。
-`mount` 依赖 `vfs`、`viewer`、cgofuse，承担两侧适配；CLI 负责装配实际对象。
+`mount` 依赖 `vfs`、`viewer`。Mac 使用本机 NFSv4，Windows 和 Linux 使用 cgofuse；CLI 负责装配实际对象。
 同一 CLI 二进制仍包含挂载功能，因此完整构建仍需要目标平台的驱动编译依赖。
 
 `Backend` 必须支持并发调用。实际 viewer 每条连接串行访问，连接池承接并行数据操作，
@@ -91,9 +91,9 @@ server 的广播队列、失败计数和订阅状态由 `eventHub` 持有独立�
 
 ## 平台扩展
 
-挂载层在 Linux 和 macOS 上共享空目录检查，macOS 为 macFUSE 设置卷名。Windows 由 WinFsp 创建目录。新挂载点统一位于用户主目录的 `Peerfold Drive`。CLI 拨号前先检查本地挂载依赖，嵌入式调用由 Runner 在创建驱动前复查。
+挂载层在 Linux 和 macOS 上共享空目录检查，macOS 通过权限为 0700 的私有目录中的 Unix 套接字运行 NFSv4.0 适配器。Windows 由 WinFsp 创建目录。新挂载点统一位于用户主目录的 `Peerfold Drive`。CLI 拨号前先检查本地挂载依赖，嵌入式调用由 Runner 在创建驱动前复查。
 
-macOS 使用 LaunchAgent 在登录时启动服务端。维护工具只移除内容与当前安装匹配的条目。真实挂载仍需在安装 macFUSE 的机器上验证 Finder 读写、卸载、扩展属性和 Unicode 文件名。
+macOS 使用 LaunchAgent 在登录时启动服务端。维护工具只移除内容与当前安装匹配的条目。系统挂载通过 mount_nfs 完成，退出时先卸载再关闭套接字。
 
 ## 验证
 
@@ -174,7 +174,7 @@ Peerfold 安装
 
 1. 检查系统、CPU 和安装位置，生成只读计划。
 2. 预编译安装直接使用包内程序。源码安装检查 Go 及编译依赖，Windows 使用纯 Go，
-   Linux 使用 FUSE3 头文件和 `-tags=fuse3`，macOS 使用 macFUSE 头文件。
+   Linux 使用 FUSE3 头文件和 `-tags=fuse3`，macOS 使用 Xcode 命令行工具。
 3. 在临时目录准备主程序和管理工具，验证管理工具的帮助输出和主程序的版本、帮助信息。
    编译/验证失败只删除本次临时文件，已安装程序、PATH 和配置保持原样。
 4. 更新前重新检查运行实例。只处理程序路径及实例身份可验证的本次安装；有实例正在运行时，
@@ -188,7 +188,7 @@ Peerfold 安装
 
 安装过程不生成新证书、不重新登记、不启用自启动、不顺带启动角色；原有配置及凭据保留。
 更新旧版本时也不迁移配置布局。当前统一 CLI 包含 FUSE，因此仅运行 server/client 的用户
-从源码构建时需要 Linux 或 macOS 对应的 FUSE 编译依赖。安装预编译包时可跳过这些检查。
+从源码构建时需要 Linux 的 FUSE 编译依赖或 macOS 的 Xcode 命令行工具。安装预编译包时可跳过这些检查。
 
 ### 文件布局与所有权
 

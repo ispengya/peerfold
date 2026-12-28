@@ -17,14 +17,16 @@ type Envelope struct {
 // Control message kinds. Every kind is a plain string so it can travel in
 // Envelope.Kind unchanged.
 const (
-	KindHello     = "hello"
-	KindHelloOK   = "hello_ok"
-	KindTreeBatch = "tree_batch"
-	KindTreeDone  = "tree_done"
-	KindEvent     = "event"
-	KindList      = "list"
-	KindListOK    = "list_ok"
-	KindRead      = "read"
+	KindHello      = "hello"
+	KindHelloOK    = "hello_ok"
+	KindTreeBatch  = "tree_batch"
+	KindTreeDone   = "tree_done"
+	KindEvent      = "event"
+	KindSnapshot   = "snapshot"
+	KindSnapshotOK = "snapshot_ok"
+	KindList       = "list"
+	KindListOK     = "list_ok"
+	KindRead       = "read"
 	// KindReadOK is a client's answer to a read request. It is a kind of its own
 	// because request and answer travel in opposite directions on the same
 	// connection and are otherwise the same shape: an answer carries no body, but
@@ -42,6 +44,7 @@ const (
 	KindRename  = "rename"
 	KindRemove  = "remove"
 	KindChtimes = "chtimes"
+	KindChmod   = "chmod"
 	KindSymlink = "symlink"
 	KindLink    = "link"
 
@@ -156,6 +159,11 @@ type HelloOKBody struct {
 // an index update can be carried without a translation layer. Its field types
 // must stay in step with node.Node.
 type NodeJSON struct {
+	Ino   uint64 `json:"ino,omitempty"`
+	Dev   uint64 `json:"dev,omitempty"`
+	Ctime int64  `json:"ctime,omitempty"`
+	Uid   uint32 `json:"uid,omitempty"`
+	Gid   uint32 `json:"gid,omitempty"`
 	Nlink uint32 `json:"nlink,omitempty"`
 	Path  string `json:"path"`
 	Kind  uint8  `json:"kind"`
@@ -191,11 +199,12 @@ type ListOKBody struct {
 
 // ReadBody asks the owning client for a byte range of a file.
 type ReadBody struct {
-	LinkTarget  bool   `json:"link_target,omitempty"`
-	VersionOnly bool   `json:"version_only,omitempty"`
-	Client      string `json:"client"`
-	Path        string `json:"path"`
-	Off         int64  `json:"off"`
+	MetadataOnly bool   `json:"metadata_only,omitempty"`
+	LinkTarget   bool   `json:"link_target,omitempty"`
+	VersionOnly  bool   `json:"version_only,omitempty"`
+	Client       string `json:"client"`
+	Path         string `json:"path"`
+	Off          int64  `json:"off"`
 	// N is the largest number of bytes wanted, or negative for "to the end of
 	// the file". It is an int rather than an int64 because it reaches the
 	// owner's filesystem layer as a count, not an offset.
@@ -230,6 +239,7 @@ type WriteBody struct {
 }
 
 const (
+	CapMetadataSnapshot = "metadata-snapshot-v1"
 	CapConditionalWrite = "conditional-write-v1"
 	CapChtimes          = "chtimes-v1"
 	CapResync           = "resync-v1"
@@ -239,7 +249,7 @@ const (
 )
 
 func Capabilities() []string {
-	return []string{CapConditionalWrite, CapChtimes, CapResync, CapSymlink, CapHardlink, CapExtraTime}
+	return []string{CapMetadataSnapshot, CapConditionalWrite, CapChtimes, CapResync, CapSymlink, CapHardlink, CapExtraTime}
 }
 
 type SymlinkBody struct {
@@ -346,4 +356,16 @@ type ClientInfo struct {
 // ClientsOKBody is the answer to KindClients.
 type ClientsOKBody struct {
 	Clients []ClientInfo `json:"clients"`
+}
+
+// SnapshotBody marks the revision boundary; data frames contain bounded node
+// batches, with paths in the aggregated namespace.
+type SnapshotBody struct {
+	Seq uint64 `json:"seq"`
+}
+
+type ChmodBody struct {
+	Client string `json:"client"`
+	Path   string `json:"path"`
+	Mode   uint32 `json:"mode"`
 }

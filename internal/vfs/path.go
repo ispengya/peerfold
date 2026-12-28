@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ispengya/peerfold/internal/index"
 	"github.com/ispengya/peerfold/internal/node"
 )
 
@@ -36,6 +37,25 @@ func (m *FS) listDir(dir string) (children []node.Node, cached bool, err error) 
 var errListingChanged = errors.New("directory changed during listing")
 
 func (m *FS) listDirLogged(dir string, logAccess bool) (children []node.Node, cached bool, err error) {
+	if err := m.ensureMetadata(); err != nil {
+		return nil, false, err
+	}
+	if ix := m.replica(); ix != nil {
+		nodes, err := ix.Children("tree", strings.TrimPrefix(dir, "/"))
+		if errors.Is(err, index.ErrNotFound) {
+			if pending, ok := m.pendingNode(dir); ok && pending.Kind == node.KindDir {
+				return nil, true, nil
+			}
+			return nil, true, errNotFound
+		}
+		if errors.Is(err, index.ErrNotDir) {
+			return nil, true, errNotDir
+		}
+		for i := range nodes {
+			nodes[i].Path = fusePath(nodes[i].Path)
+		}
+		return nodes, true, err
+	}
 	for attempt := 0; attempt < 4; attempt++ {
 		children, cached, err = m.loadListing(dir, logAccess)
 		if !errors.Is(err, errListingChanged) {
@@ -70,7 +90,7 @@ func (m *FS) loadListing(dir string, logAccess bool) (children []node.Node, cach
 	m.directories.mu.Unlock()
 
 	started := time.Now()
-	fetched, err := m.call().List(dir)
+	fetched, err := m.listRemote(dir)
 	// The owner acknowledges Mkdir before its watcher updates the index.
 	// Only locally created directories may bridge that missing-index window.
 	if err != nil && errnoFor(err) == -ENOENT {
@@ -199,6 +219,9 @@ func (m *FS) lookupChild(dir, name string) (node.Node, bool, error) {
 // same next level, and queueing a second would only put speculative work behind
 // speculative work.
 func (m *FS) prefetchListingChildren(children []node.Node) {
+	if m.replica() != nil {
+		return
+	}
 	limit := m.opts.ListingPrefetch
 	if limit <= 0 || m.offline() {
 		return
@@ -440,6 +463,9 @@ func (m *FS) lookupEntry(p string, linkMetadata bool) (node.Node, int) {
 		// act on while the tree is known to be wrong.
 		return node.Node{}, -EIO
 	}
+	if err := m.ensureMetadata(); err != nil {
+		return node.Node{}, errnoFor(err)
+	}
 	if cleaned == "/" {
 		// The root is synthesised, not listed: no client owns it and the
 		// server has no entry for it, so listing its parent is impossible.
@@ -494,6 +520,21 @@ func (m *FS) lookupEntry(p string, linkMetadata bool) (node.Node, int) {
 		}
 		return n, 0
 	}
+	if ix := m.replica(); ix != nil {
+		n, found := ix.Lookup("tree", strings.TrimPrefix(cleaned, "/"))
+		if found {
+			n.Path = cleaned
+			if n.Kind == node.KindSymlink && !linkMetadata {
+				return node.Node{}, -ELOOP
+			}
+			return n, 0
+		}
+		parent, _, _ := SplitParent(cleaned)
+		if n, ok := ix.Lookup("tree", strings.TrimPrefix(parent, "/")); ok && n.Kind != node.KindDir {
+			return node.Node{}, -ENOTDIR
+		}
+		return node.Node{}, -ENOENT
+	}
 	parent, base, err := SplitParent(cleaned)
 	if err != nil {
 		return node.Node{}, -EINVAL
@@ -545,7 +586,7 @@ func (m *FS) pendingNode(cleaned string) (node.Node, bool) {
 	if !ok {
 		return node.Node{}, false
 	}
-	return node.Node{Path: cleaned, Kind: kind, Size: m.pendingUploaded[cleaned]}, true
+	return node.Node{Path: cleaned, Kind: kind, Size: m.pendingUploaded[cleaned], Mode: 0o666}, true
 }
 
 // childNamed finds the child whose base name is name.

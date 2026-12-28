@@ -5,7 +5,6 @@ package mount
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -50,15 +49,6 @@ func TestDarwinWorkloadMountHelper(t *testing.T) {
 	opts.RecoveryDir = os.Getenv("PEERFOLD_WORKLOAD_RECOVERY")
 	opts.SpoolDir = filepath.Join(opts.RecoveryDir, "spool")
 	opts.SpoolFileLimit = 1 << 30
-	if trace := os.Getenv("PEERFOLD_WORKLOAD_TRACE"); trace != "" {
-		file, err := os.Create(trace)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer file.Close()
-		SetHostTrace(func(op, result, path string) { fmt.Fprintf(file, "%s %s %s\n", op, result, path) })
-		defer SetHostTrace(nil)
-	}
 	runner := &Runner{Mount: point, Caller: caller, Opts: opts, OnReady: func() { _ = os.WriteFile(os.Getenv("PEERFOLD_WORKLOAD_READY"), []byte("ready"), 0600) }}
 	if err := runner.Run(ctx); err != nil {
 		t.Fatal(err)
@@ -67,7 +57,7 @@ func TestDarwinWorkloadMountHelper(t *testing.T) {
 
 func TestDarwinRealBuildWorkloads(t *testing.T) {
 	if os.Getenv("PEERFOLD_E2E_WORKLOADS") != "1" {
-		t.Skip("set PEERFOLD_E2E_WORKLOADS=1 for a real FSKit mount and build tools")
+		t.Skip("set PEERFOLD_E2E_WORKLOADS=1 for a real NFSv4 mount and build tools")
 	}
 	if err := CheckDriver(); err != nil {
 		t.Fatal(err)
@@ -109,7 +99,7 @@ func TestDarwinRealBuildWorkloads(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(executable, "-test.run=^TestDarwinWorkloadMountHelper$", "-test.v", "-test.timeout=10m")
-	cmd.Env = append(os.Environ(), "PEERFOLD_WORKLOAD_HELPER=1", "PEERFOLD_WORKLOAD_ADDR="+s.Addr().String(), "PEERFOLD_WORKLOAD_POINT="+point, "PEERFOLD_WORKLOAD_READY="+filepath.Join(base, "ready"), "PEERFOLD_WORKLOAD_STOP="+filepath.Join(base, "stop"), "PEERFOLD_WORKLOAD_RECOVERY="+filepath.Join(base, "recovery"), "PEERFOLD_WORKLOAD_TRACE="+filepath.Join(base, "trace.txt"))
+	cmd.Env = append(os.Environ(), "PEERFOLD_WORKLOAD_HELPER=1", "PEERFOLD_WORKLOAD_ADDR="+s.Addr().String(), "PEERFOLD_WORKLOAD_POINT="+point, "PEERFOLD_WORKLOAD_READY="+filepath.Join(base, "ready"), "PEERFOLD_WORKLOAD_STOP="+filepath.Join(base, "stop"), "PEERFOLD_WORKLOAD_RECOVERY="+filepath.Join(base, "recovery"))
 	log, err := os.Create(filepath.Join(base, "mount.log"))
 	if err != nil {
 		t.Fatal(err)
@@ -126,8 +116,11 @@ func TestDarwinRealBuildWorkloads(t *testing.T) {
 		_ = os.WriteFile(filepath.Join(base, "stop"), nil, 0600)
 		select {
 		case err := <-exited:
-			t.Logf("mount exit: %v", err)
+			if err != nil {
+				t.Errorf("mount exit: %v", err)
+			}
 		case <-time.After(12 * time.Second):
+			t.Error("mount helper did not detach on cancellation")
 			unmountCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			_ = exec.CommandContext(unmountCtx, "/sbin/umount", point).Run()
@@ -181,11 +174,17 @@ func TestDarwinRealBuildWorkloads(t *testing.T) {
 		if err != nil || string(data) != "saved" {
 			t.Fatalf("symlink read %q %v", data, err)
 		}
-		if err := os.Link(filepath.Join(remote, "new"), filepath.Join(remote, "hard")); !errors.Is(err, syscall.ENOTSUP) && !errors.Is(err, syscall.EOPNOTSUPP) {
-			t.Fatalf("expected explicit unsupported hard link: %v", err)
+
+		if err := os.Link(filepath.Join(remote, "new"), filepath.Join(remote, "hard")); err != nil {
+			t.Fatal(err)
 		}
-		if _, err := os.Stat(filepath.Join(root, "hard")); !os.IsNotExist(err) {
-			t.Fatalf("rejected hard link mutated owner: %v", err)
+		a, err := os.Stat(filepath.Join(root, "new"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.Stat(filepath.Join(root, "hard"))
+		if err != nil || !os.SameFile(a, b) {
+			t.Fatalf("owner hard link: %v", err)
 		}
 	})
 	t.Run("npm-offline-local-package", func(t *testing.T) {

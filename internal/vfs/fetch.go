@@ -67,7 +67,7 @@ func (m *FS) fetchChunk(fh uint64, path string, chunkIdx int64, unit int) ([]byt
 // readUnit performs one wire read, bounded to one unit, and trims an owner that
 // returns more than asked for.
 func (m *FS) readUnit(path string, chunkIdx int64, unit int) ([]byte, error) {
-	data, err := m.call().Read(path, chunkIdx*int64(unit), unit)
+	data, err := m.readRemote(path, chunkIdx*int64(unit), unit)
 	if len(data) > unit {
 		data = data[:unit]
 	}

@@ -117,9 +117,42 @@ func (m *FS) applyTimes(path string, atime, mtime proto.FileTime, fh uint64, ext
 	delete(m.events, cleaned)
 	delete(m.localCommits, cleaned)
 	m.mu.Unlock()
+	m.refreshMetadataAfterMutation(cleaned)
 	m.directories.invalidateListings(cleaned)
 	if m.invalidatePath != nil {
 		m.invalidatePath(cleaned)
+	}
+	return 0
+}
+
+func (m *FS) Chmod(path string, mode uint32, fh uint64) int {
+	m.mu.Lock()
+	if h := m.files[fh]; h != nil {
+		path = h.path
+	}
+	m.mu.Unlock()
+	cleaned, err := Clean(path)
+	if err != nil {
+		return -EINVAL
+	}
+	if m.offline() {
+		return -EIO
+	}
+	c, ok := m.call().(interface{ Chmod(string, uint32) error })
+	if !ok {
+		return 0
+	} // Legacy fake backends and Windows metadata probes.
+	if code := m.flushPath(cleaned); code != 0 {
+		return code
+	}
+	m.namespaceMu.Lock()
+	defer m.namespaceMu.Unlock()
+	if err := c.Chmod(cleaned, mode); err != nil {
+		return errnoFor(err)
+	}
+	m.refreshMetadataAfterMutation(cleaned)
+	if hook := m.invalidateHook(); hook != nil {
+		hook(cleaned)
 	}
 	return 0
 }

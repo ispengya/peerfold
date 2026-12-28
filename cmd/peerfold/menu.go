@@ -519,7 +519,7 @@ func (u console) startMount(r role) error {
 			return nil
 		}
 		fmt.Fprintln(u.out, "挂载暂未完成：", err)
-		if !errors.Is(err, errMountDriver) {
+		if runtime.GOOS == "darwin" || !errors.Is(err, errMountDriver) {
 			return setPaused(r, true)
 		}
 		choice, err := u.choose("挂载驱动", "打开驱动安装说明", "已安装，重新检查并挂载", "稍后处理，继续使用其他功能")
@@ -531,9 +531,6 @@ func (u console) startMount(r role) error {
 		}
 		if choice == 1 {
 			url := "https://github.com/libfuse/libfuse#installation"
-			if runtime.GOOS == "darwin" {
-				url = "https://macfuse.github.io/"
-			}
 			if runtime.GOOS == "windows" {
 				url = "https://winfsp.dev/"
 			}

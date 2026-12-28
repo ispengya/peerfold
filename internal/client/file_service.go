@@ -3,12 +3,15 @@ package client
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/ispengya/peerfold/internal/errtoken"
 	"io"
 	"net"
+	"os"
 	"strings"
 	"time"
 
 	"github.com/ispengya/peerfold/internal/logging"
+	"github.com/ispengya/peerfold/internal/node"
 	"github.com/ispengya/peerfold/internal/proto"
 )
 
@@ -34,6 +37,7 @@ type fileService struct {
 // control frames off this connection.
 func (c *fileService) satisfyRead(env proto.Envelope) error {
 	started := time.Now()
+	var attributes json.RawMessage
 	var req proto.ReadBody
 	reason, data, ok := error(nil), []byte(nil), false
 	var revision string
@@ -53,7 +57,13 @@ func (c *fileService) satisfyRead(env proto.Envelope) error {
 		// the request; the share is the first component of the path, because
 		// everything after the client name belongs to this client's namespace.
 		var err error
-		if req.LinkTarget {
+		if req.MetadataOnly {
+			var n node.Node
+			n, err = c.fs.metadata(req.Path)
+			if err == nil {
+				attributes, _ = json.Marshal(toNodeJSON([]node.Node{n})[0])
+			}
+		} else if req.LinkTarget {
 			var target string
 			target, err = c.fs.Readlink(shareOf(req.Path), restOf(req.Path))
 			data = []byte(target)
@@ -78,7 +88,7 @@ func (c *fileService) satisfyRead(env proto.Envelope) error {
 			req.Path, req.Off, req.N, len(data), took, reason)
 	}
 
-	head := proto.Envelope{ID: env.ID, Kind: proto.KindReadOK, Revision: revision}
+	head := proto.Envelope{ID: env.ID, Kind: proto.KindReadOK, Revision: revision, Body: attributes}
 	if reason != nil {
 		// The reason is reported, not swallowed: this is the only place a user
 		// can learn why the read failed.
@@ -148,6 +158,8 @@ func (c *fileService) satisfyWrite(env proto.Envelope) error {
 			reason = c.serveRename(env)
 		case proto.KindWrite:
 			reason = c.servePut(env)
+		case proto.KindChmod:
+			reason = c.serveChmod(env)
 		case proto.KindChtimes:
 			reason = c.serveChtimes(env)
 		case proto.KindSymlink:
@@ -161,14 +173,23 @@ func (c *fileService) satisfyWrite(env proto.Envelope) error {
 	logging.Infof("client: %s took=%s err=%v", env.Kind, time.Since(started), reason)
 
 	head := proto.Envelope{ID: env.ID, Kind: proto.KindWriteOK}
-	if reason == nil && env.Kind == proto.KindWrite {
-		var req proto.WriteBody
+	if reason == nil {
+		var req struct {
+			Path    string `json:"path"`
+			OldPath string `json:"old_path"`
+			NewPath string `json:"new_path"`
+		}
 		if json.Unmarshal(env.Body, &req) == nil {
-			if info, err := c.fs.Stat(shareOf(req.Path), restOf(req.Path)); err == nil {
-				head.Body, _ = json.Marshal(proto.NodeJSON{Path: req.Path, Kind: 0, Size: info.Size(), Mode: uint32(info.Mode()), Mtime: info.ModTime().UnixNano(), Nlink: metadataLinks(info)})
+			path := req.Path
+			if req.NewPath != "" {
+				path = req.NewPath
+			}
+			if n, err := c.fs.metadata(path); err == nil {
+				head.Body, _ = json.Marshal(toNodeJSON([]node.Node{n})[0])
 			}
 		}
 	}
+
 	if reason != nil {
 		head.Err = reason.Error()
 	}
@@ -331,7 +352,10 @@ func (c *fileService) servePut(env proto.Envelope) error {
 			return fmt.Errorf("%w (and the content could not be drained: %v)", outErr, err)
 		}
 	}
-	return outErr
+	if req.Mode == proto.WriteModeCreate && os.IsExist(outErr) {
+		return errtoken.With(errtoken.Exists, outErr)
+	}
+	return tokenForOSError(outErr)
 }
 
 // serveMkdir handles a directory creation.

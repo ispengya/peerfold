@@ -23,7 +23,7 @@ import (
 )
 
 var errBack = errors.New("返回上级菜单")
-var errMountDriver = errors.New("挂载驱动需要安装或授权")
+var errMountDriver = errors.New("挂载环境检查未通过")
 
 type console struct {
 	in  *bufio.Reader
@@ -255,7 +255,7 @@ func (u console) shareFolder(cfg *config.Config) error {
 }
 
 func (u console) setup() ([]role, error) {
-	fmt.Fprintln(u.out, "创建网络和共享文件夹可直接使用。只有当本机需要显示网络磁盘时，才会检查挂载驱动。")
+	fmt.Fprintln(u.out, "创建网络和共享文件夹可直接使用。只有当本机需要显示网络磁盘时，才会检查挂载环境。")
 	var purpose, choice int
 	var err error
 	for {

@@ -212,7 +212,7 @@ func (m *FS) loadSpoolContent(h *openFile, path string, expected int64, limit in
 	var size int64
 	unit := m.readChunk()
 	for {
-		data, err := m.call().Read(path, size, unit)
+		data, err := m.readRemote(path, size, unit)
 		if err != nil {
 			return err
 		}

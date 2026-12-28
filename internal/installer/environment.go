@@ -39,8 +39,10 @@ func (e *Engine) Doctor(ctx context.Context, build bool) []string {
 	}
 	// Only a runtime diagnostic checks optional mount dependencies.
 	if !build && e.GOOS == "darwin" {
-		if _, err := os.Stat("/usr/local/lib/libfuse.2.dylib"); err != nil {
-			issues = append(issues, "挂载需要最新版 macFUSE 和 macOS 15.4+，使用 FSKit 用户态后端；仅共享文件或运行服务端可跳过。")
+		for _, tool := range []string{"/sbin/mount_nfs", "/sbin/umount"} {
+			if _, err := exec.LookPath(tool); err != nil {
+				issues = append(issues, "NFSv4 挂载缺少系统工具 "+tool+"。")
+			}
 		}
 	}
 	if !build && e.GOOS == "windows" && !winfspAvailable() {
@@ -87,14 +89,8 @@ func (e *Engine) Doctor(ctx context.Context, build bool) []string {
 				issues = append(issues, "缺少 C 编译器。Debian/Ubuntu: sudo apt install gcc libfuse3-dev fuse3；Fedora: sudo dnf install gcc fuse3-devel fuse3")
 			}
 		}
-	}
-	if e.GOOS == "linux" || e.GOOS == "darwin" {
 		includes := "-DFUSE_USE_VERSION=39 -I/usr/include/fuse3"
 		hint := "未检测到 FUSE3 头文件；安装 libfuse3-dev（Debian/Ubuntu）或 fuse3-devel（Fedora）。"
-		if e.GOOS == "darwin" {
-			includes = "-DFUSE_USE_VERSION=28 -I/usr/local/include/fuse -I/usr/local/include/osxfuse/fuse"
-			hint = "源码构建需要 macFUSE 头文件，请安装 macFUSE 或使用预编译包。"
-		}
 		probe := exec.CommandContext(ctx, "sh", "-c", "${CC:-cc} ${CGO_CFLAGS:-} -D_FILE_OFFSET_BITS=64 -E -x c "+includes+" -")
 		probe.Stdin = strings.NewReader("#include <fuse.h>\n")
 		if err := probe.Run(); err != nil {

@@ -56,7 +56,7 @@ macOS 和 Windows 只发布桌面安装包，Linux 发布 CLI 命令行包。各
 
 在需要集中访问文件的电脑上加入同一网络，选择访问其他电脑的文件；也可以选择共享并挂载。
 
-只有挂载端需要文件系统驱动：macOS 使用 macOS 15.4+ 与 macFUSE，Windows 使用 WinFsp，Linux 使用 FUSE 3。安装和启用方式见[挂载驱动](./guides/usage.md#挂载驱动)。
+Mac 挂载使用系统自带的 NFSv4，无需安装 macFUSE。Windows 使用 WinFsp，Linux 使用 FUSE 3。详见[挂载驱动](./guides/usage.md#挂载驱动)。
 
 新配置默认挂载到用户主目录下的 `Peerfold Drive`。打开后即可按设备浏览共享目录：
 

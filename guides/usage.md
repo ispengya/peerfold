@@ -49,7 +49,7 @@ Mac 打开 DMG 后拖入「应用程序」，Windows 运行 EXE 安装器。首�
 
 首次挂载时，程序会检查本机驱动。缺少驱动时按提示安装，桌面版在设置页重新检查；Linux CLI 重新运行 `peerfold mount`，已保存的配置会继续使用。
 
-- macOS：使用 macOS 15.4+ 与最新版 [macFUSE](https://macfuse.github.io/)，挂载固定使用 FSKit 用户态后端。在「通用 → 登录项与扩展 → 文件系统扩展」中启用 macFUSE，保留默认启动安全策略。较旧 macOS 可运行服务端和共享。
+- Mac 桌面版面向 Apple 芯片，打包目标为 macOS 13.0 及以上。新建和已有磁盘均通过系统自带的 NFSv4 挂载，无需安装 macFUSE 或开启系统文件共享。升级前先保存文件并停止旧版。新版沿用原目录和连接设置。
 - Windows：安装 [WinFsp](https://winfsp.dev/)。
 - Linux：安装 FUSE 3（Debian / Ubuntu 可运行 `sudo apt install fuse3`），确认可以访问 `/dev/fuse`。
 
@@ -62,7 +62,7 @@ Mac 打开 DMG 后拖入「应用程序」，Windows 运行 EXE 安装器。首�
 | 路径 | wire 上统一 `/`；本地路径用各平台的分隔符 |
 | 主机名 | client 默认名：Windows 用 `COMPUTERNAME`，Linux 和 macOS 用 `hostname` |
 | 挂载点 | Windows 由 WinFsp 创建目录；Linux 和 macOS 会自动创建，已存在时必须为空 |
-| 挂载依赖 | macOS 要 macFUSE；Windows 要 WinFsp；Linux 要 fuse3（`sudo apt install fuse3`） |
+| 挂载依赖 | macOS 内置 NFSv4；Windows 要 WinFsp；Linux 要 fuse3（`sudo apt install fuse3`） |
 | 下线语义 | client 断开 → 挂载里对应子树消失；最后一个共享端下线后，挂载保留并等待设备重连 |
 | 远程连接 | mount/client 在握手时登记；已登记的机器可以从 `status` 看到，未登记连不上（默认安全模式） |
 

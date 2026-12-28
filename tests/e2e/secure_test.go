@@ -96,7 +96,8 @@ func TestE2ESecureFlow(t *testing.T) {
 		t.Fatalf("NewReadViewer: %v", err)
 	}
 	defer second.Close()
-	if nodes, err := second.List("win/Documents"); err != nil || len(nodes) != 1 {
+	// Acknowledged writes update the index before returning, even without a watcher.
+	if nodes, err := second.List("win/Documents"); err != nil || len(nodes) != 2 {
 		t.Fatalf("pooled viewer List = %v, %v", nodes, err)
 	}
 

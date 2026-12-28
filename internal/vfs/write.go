@@ -60,6 +60,12 @@ func (m *FS) pendingCreate(path string) bool {
 }
 
 func (m *FS) Create(path string, mode uint32, access int) (uint64, int) {
+	return m.CreateWithFlags(path, mode, access, false)
+}
+
+// CreateWithFlags reserves an exclusive name at the owner before returning
+// success. A local pending name cannot implement inter-mount Git locks.
+func (m *FS) CreateWithFlags(path string, mode uint32, access int, exclusive bool) (uint64, int) {
 	if m.offline() {
 		return 0, -EIO
 	}
@@ -95,6 +101,23 @@ func (m *FS) Create(path string, mode uint32, access int) (uint64, int) {
 		return 0, -EISDIR
 	}
 	if lookupCode == 0 && existing.Nlink > 1 {
+		return 0, -EOPNOTSUPP
+	}
+	var created *node.Node
+	if creator, ok := m.call().(interface {
+		CreateFile(string, bool) (node.Node, error)
+	}); ok && (exclusive || lookupCode == -ENOENT) {
+		n, err := creator.CreateFile(cleaned, exclusive)
+		if err != nil {
+			return 0, errnoFor(err)
+		}
+		n.Path = cleaned
+		existing, lookupCode = n, 0
+		created = &n
+	} else if exclusive {
+		if lookupCode == 0 {
+			return 0, -EEXIST
+		}
 		return 0, -EOPNOTSUPP
 	}
 	var revision string
@@ -167,6 +190,11 @@ func (m *FS) Create(path string, mode uint32, access int) (uint64, int) {
 	// creating again before the owner's event arrives.
 	delete(m.events, cleaned)
 	delete(m.localCommits, cleaned)
+	if created != nil {
+		m.events[cleaned] = *created
+		m.localCommits[cleaned] = *created
+		m.replicaApplyLocked(*created)
+	}
 	// The parent listing is deliberately kept. A name this mount creates is
 	// visible through pendingPaths to lookup and through the pending overlay to
 	// Readdir, and the owner's event upserts it into the cached listing when it
@@ -530,7 +558,7 @@ func (m *FS) readPathBounded(path string, limit int) ([]byte, int64, error) {
 	var off int64
 	unit := m.readChunk()
 	for {
-		chunk, err := m.call().Read(path, off, unit)
+		chunk, err := m.readRemote(path, off, unit)
 		if err != nil {
 			return out, int64(len(out)), err
 		}
@@ -844,6 +872,7 @@ func (m *FS) Mkdir(path string, mode uint32) int {
 	// As with Create, the parent listing stays: the pending table is what makes
 	// the new directory visible, and the owner's event patches the listing.
 	m.directories.forgetListing(cleaned)
+	m.refreshMetadataAfterMutation(cleaned)
 	return 0
 }
 
@@ -858,6 +887,10 @@ func (m *FS) Mkdir(path string, mode uint32) int {
 // which is the same narrower-than-POSIX answer lookup gives and the same one the
 // index gives.
 func (m *FS) kindAt(cleaned string) (node.Kind, bool) {
+	if _, ok := m.call().(SnapshotBackend); ok {
+		n, code := m.lookupEntry(cleaned, true)
+		return n.Kind, code == 0
+	}
 	if cleaned == "/" {
 		return node.KindDir, true
 	}
@@ -865,7 +898,7 @@ func (m *FS) kindAt(cleaned string) (node.Kind, bool) {
 	if err != nil {
 		return 0, false
 	}
-	children, err := m.call().List(parent)
+	children, err := m.listRemote(parent)
 	if err != nil {
 		return 0, false
 	}
@@ -1060,8 +1093,10 @@ func (m *FS) Rename(oldPath, newPath string) int {
 	// source's existence; the wire is asked only when the source is not pending.
 	sourceSize := int64(0)
 	resolvedKind := node.KindFile
+	sourceNode := node.Node{}
 	if n, code := m.lookupEntry(oldClean, true); code == 0 {
 		sourceSize = n.Size
+		sourceNode = n
 		resolvedKind = n.Kind
 	}
 	m.mu.Lock()
@@ -1163,6 +1198,9 @@ func (m *FS) Rename(oldPath, newPath string) int {
 		}
 	}
 
+	// This defer runs after the state lock below has been released.
+	defer m.refreshMetadataAfterMutation(newClean)
+
 	// Both paths' handles are updated in one lock acquisition, so a concurrent
 	// reader never sees half of the move.
 	//
@@ -1261,6 +1299,20 @@ func (m *FS) Rename(oldPath, newPath string) int {
 	delete(m.events, newClean)
 	delete(m.localCommits, oldClean)
 	delete(m.localCommits, newClean)
+	if m.metadata != nil {
+		tree := m.metadata.Snapshot()["tree"]
+		moved := []node.Node{{Path: oldClean, Kind: node.KindDeleted}, {Path: newClean, Kind: node.KindDeleted}}
+		sourceNode.Path = newClean
+		moved = append(moved, sourceNode)
+		for _, n := range tree {
+			p := fusePath(n.Path)
+			if strings.HasPrefix(p, oldClean+"/") {
+				n.Path = newClean + strings.TrimPrefix(p, oldClean)
+				moved = append(moved, n)
+			}
+		}
+		m.replicaApplyLocked(moved...)
+	}
 	m.directories.invalidateListings(oldClean)
 	m.directories.invalidateListings(newClean)
 	return 0

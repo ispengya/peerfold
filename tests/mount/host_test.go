@@ -1,3 +1,5 @@
+//go:build !darwin
+
 package mount
 
 import (
@@ -295,24 +297,13 @@ func TestGetattrReportsDirectoriesAsWritable(t *testing.T) {
 	}
 }
 
-// The adapter must widen the mode to owner, group and world together, not just
-// the owner. This mount sets no uid/gid, so WinFsp's user-mode library maps
-// uid=0 to the "Nobody" SID (S-1-5-0) that never matches the caller's token;
-// the only ACE that can grant the caller access is the world (Everyone,
-// S-1-1-0) ACE, which carries the world permission bits. Widening owner alone
-// (0700) leaves the world bits at zero, so an open of a freshly created file is
-// refused with ACCESS_DENIED before any FUSE callback runs.
-func TestIntToStatWidensToWorldReadWriteExecute(t *testing.T) {
-	in := Stat{Mode: modeRegular | 0o600, Size: 1, Mtime: 1700000000, Nlink: 1}
-	st := intToStat(&in)
-	if st.Mode&fuse.S_IRWXU != fuse.S_IRWXU {
-		t.Errorf("owner bits = %o, want rwx", st.Mode&fuse.S_IRWXU)
-	}
-	if st.Mode&fuse.S_IRWXG != fuse.S_IRWXG {
-		t.Errorf("group bits = %o, want rwx", st.Mode&fuse.S_IRWXG)
-	}
-	if st.Mode&fuse.S_IRWXO != fuse.S_IRWXO {
-		t.Errorf("world bits = %o, want rwx: the caller reaches the mount as the world principal", st.Mode&fuse.S_IRWXO)
+// Widen read/write access while preserving the owner's executable bit.
+func TestIntToStatPreservesExecuteBits(t *testing.T) {
+	for _, mode := range []uint32{0600, 0644, 0700, 0755} {
+		st := intToStat(&Stat{Mode: modeRegular | mode, Nlink: 1})
+		if st.Mode&0777 != mode|0666 {
+			t.Errorf("mode %o became %o", mode, st.Mode)
+		}
 	}
 }
 
@@ -1004,4 +995,15 @@ func TestInitStartsTheWatchAndDestroyFlushes(t *testing.T) {
 			"to save, not a reason to lose the edit", got, "bye")
 	}
 
+}
+
+func TestStatConversionPreservesOwnerIdentityAndCtime(t *testing.T) {
+	in := Stat{Ino: 123, DriverIno: 456, Uid: 501, Gid: 20, Ctime: 1700000000123456789, Mtime: 1600000000000000000, Mode: modeRegular | 0644, Nlink: 1}
+	out := intToStat(&in)
+	if out.Ino != platformStatInode(456) || out.Uid != 501 || out.Gid != 20 || out.Ctim.Sec != 1700000000 || out.Ctim.Nsec != 123456789 {
+		t.Fatalf("identity/ctime lost: %+v", out)
+	}
+	if out.Mtim.Sec != 1600000000 || out.Mode&0100 != 0 {
+		t.Fatalf("mtime/execute bit changed: %+v", out)
+	}
 }

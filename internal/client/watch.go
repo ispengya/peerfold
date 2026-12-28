@@ -409,17 +409,7 @@ func (w *watch) addAndEmitTree(dir string) {
 		// appeared disagreed with the same subtree read by the initial scan:
 		// a directory arrived with mode 0, and a symlink or a Windows junction
 		// vanished from a tree the scan had put it in.
-		kind := classify(info.Mode(), d.IsDir())
-		n := node.Node{
-			Nlink: metadataLinks(info),
-			Path:  rel,
-			Kind:  kind,
-			Mode:  uint32(info.Mode()),
-			Mtime: info.ModTime().UnixNano(),
-		}
-		if kind == node.KindFile {
-			n.Size = info.Size()
-		}
+		n := nodeFromInfo(rel, info)
 		w.enqueue([]node.Node{n})
 		return nil
 	})
@@ -502,16 +492,11 @@ func (w *watch) handle(ev fsnotify.Event) {
 	// disagree about what a given entry is.
 	kind := classify(info.Mode(), info.IsDir())
 	if kind != node.KindFile && kind != node.KindDir {
-		w.enqueue([]node.Node{{
-			Path:  rel,
-			Kind:  kind,
-			Mode:  uint32(info.Mode()),
-			Mtime: info.ModTime().UnixNano(),
-		}})
+		w.enqueue([]node.Node{nodeFromInfo(rel, info)})
 		return
 	}
 	if info.IsDir() {
-		w.enqueue([]node.Node{{Path: rel, Kind: node.KindDir, Mode: uint32(info.Mode()), Mtime: info.ModTime().UnixNano()}})
+		w.enqueue([]node.Node{nodeFromInfo(rel, info)})
 		if ev.Op&fsnotify.Create != 0 {
 			// Watch the new directory and report what is already inside it.
 			//
@@ -542,14 +527,7 @@ func (w *watch) handle(ev fsnotify.Event) {
 		}
 		w.created[rel] = ev.Name
 	}
-	w.enqueue([]node.Node{{
-		Path:  rel,
-		Kind:  node.KindFile,
-		Nlink: metadataLinks(info),
-		Size:  info.Size(),
-		Mode:  uint32(info.Mode()),
-		Mtime: info.ModTime().UnixNano(),
-	}})
+	w.enqueue([]node.Node{nodeFromInfo(rel, info)})
 }
 
 // enqueue adds nodes to the open batch, starting its window if this is the
@@ -607,8 +585,7 @@ func (w *watch) flush() {
 			continue
 		}
 		if info, err := w.sh.lookup(path); err == nil && info.Mode().IsRegular() {
-			n.Size, n.Mode, n.Mtime = info.Size(), uint32(info.Mode()), info.ModTime().UnixNano()
-			n.Nlink = metadataLinks(info)
+			n = nodeFromInfo(rel, info)
 			w.pending[rel] = n
 		}
 	}

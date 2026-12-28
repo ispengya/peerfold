@@ -4,7 +4,7 @@ Tauri 2 使用系统 WebView 展示界面（Mac 为 WKWebView，Windows 为 WebV
 
 ## 下载与安装
 
-Mac 桌面发布包支持 M 系列 Mac，需要 macOS 13+。在 [GitHub Releases](https://github.com/ispengya/peerfold/releases) 下载 `peerfold-desktop-<版本>-darwin-arm64.dmg`，打开后将 Peerfold 拖入「应用程序」，从「应用程序」启动。升级前先停止旧版全部功能并退出。挂载网络磁盘另需 macOS 15.4+ 和 macFUSE。
+Mac 桌面发布包支持 M 系列 Mac，需要 macOS 13+。在 [GitHub Releases](https://github.com/ispengya/peerfold/releases) 下载 `peerfold-desktop-<版本>-darwin-arm64.dmg`，打开后将 Peerfold 拖入「应用程序」，从「应用程序」启动。升级前先停止旧版全部功能并退出。挂载使用系统内置的 NFSv4。
 
 当前采用临时签名，尚未经过 Apple Developer ID 签名和公证。macOS 可能阻止首次打开；确认来源可信后，在「系统设置 → 隐私与安全性」查看拦截提示并允许打开。保持默认系统启动安全策略。
 
@@ -24,7 +24,7 @@ Windows 安装包当前未配置代码签名，系统可能提示未知发布者
 
 ## 本地构建
 
-两平台均需要 Node.js、Rust stable 和 Go 1.27+。Mac 另需 Xcode 命令行工具与 macFUSE 构建头文件；Windows x64 另需 Visual Studio 2022 Build Tools 的「使用 C++ 的桌面开发」、Windows SDK 和 Rust 的 `x86_64-pc-windows-msvc` 工具链。Windows 的 Go 核心使用纯 Go 构建，无需 WinFsp 开发头文件。用户打开打包后的应用无需这些开发工具。
+两平台均需要 Node.js、Rust stable 和 Go 1.27+。Mac 另需 Xcode 命令行工具；Windows x64 另需 Visual Studio 2022 Build Tools 的「使用 C++ 的桌面开发」、Windows SDK 和 Rust 的 `x86_64-pc-windows-msvc` 工具链。Windows 的 Go 核心使用纯 Go 构建，无需 WinFsp 开发头文件。用户打开打包后的应用无需这些开发工具。
 
 在 desktop 目录运行以下命令。
 
@@ -35,7 +35,7 @@ Windows 安装包当前未配置代码签名，系统可能提示未知发布者
 
     npm run desktop:build
 
-Mac 输出位于 `src-tauri/target/release/bundle/macos/Peerfold.app`，Windows 安装器位于 `src-tauri/target/release/bundle/nsis/`。打包前自动编译 Go 核心和维护工具。Mac 非标准 macFUSE 头文件位置可通过 `CGO_CFLAGS` 指定。
+Mac 输出位于 `src-tauri/target/release/bundle/macos/Peerfold.app`，Windows 安装器位于 `src-tauri/target/release/bundle/nsis/`。打包前自动编译 Go 核心和维护工具。
 
 ## 构建安装包与发布
 
@@ -94,9 +94,7 @@ Rust 只向应用包内 peerfold 发送 __desktop 请求，使用 stdin/stdout J
 
 Windows 挂载使用 WinFsp；桌面程序调用后台时隐藏控制台窗口，打开文件夹使用资源管理器，连接信息通过原生 Unicode 剪贴板复制。
 
-Mac 挂载固定使用 FSKit 用户态后端，需要 macOS 15.4+ 与最新版 macFUSE。在「通用 → 登录项与扩展 → 文件系统扩展」中启用 macFUSE。保留默认启动安全策略。
-
-当前 cgofuse 固定到上游 PR #108 的提交 52c299a632f0，以支持 FSKit 的 renamex 回调。本机已通过 FSKit 挂载、读写、覆盖重命名、新建目录与正常卸载测试。符号链接在目录列表和属性查询中均报告为链接本身，打开或穿过链接仍会被拒绝，避免 FSKit 复核列表属性时导致整个目录枚举失败。已通过连续重新挂载、增删符号链接及硬链接后的目录枚举和远端新增文件刷新测试。FSKit 系统缓存仍可能保留远端旧路径，界面提供重新挂载入口。旧版 macOS 仍可运行服务端和共享。
+Mac 的新建和已有磁盘统一使用系统自带的 NFSv4.0。升级时请先关闭文件并停止旧版，随后按原配置恢复挂载。设置页检查系统工具，磁盘卡片显示 NFSv4。无需安装 macFUSE、允许扩展或开启系统 NFS 服务。适配器只监听本机私有 Unix 域套接字。暂不支持扩展属性和新建以 ._ 开头的普通文件。实测环境与边界见 [macOS 挂载记录](../guides/macos-fskit-issues.md)。
 
 配置、凭据、日志和运行记录统一存放在用户目录的 Peerfold 文件夹下（Windows 为 %USERPROFILE% 下的 Peerfold，Mac 为 ~/Peerfold/）。server 保存服务端数据，clients/<设备名> 保存共享端数据，mount 保存默认挂载设置、mounts/<编号> 保存其他挂载设置，runtime 保存操作锁，shares 保存新建的默认共享目录。挂载入口默认为 ~/Peerfold Drive，可在概览的「网络磁盘 → 修改位置」中输入完整路径或选择空文件夹。新目录会在挂载时自动创建；已挂载时保存会卸载并在新位置重新挂载，已停止时只保存位置。旧版升级前需先停止旧版全部功能，再打开新版，程序会迁移旧数据目录。
 
@@ -120,4 +118,4 @@ Mac 挂载固定使用 FSKit 用户态后端，需要 macOS 15.4+ 与最新版 m
 这是路径边界加固，不是进程级系统沙箱。其他有本机权限的程序仍可移动已经打开的目录、修改文件或更改系统挂载；`os.Root` 也不会隔离其他文件系统挂载。挂载盘内的写入和删除仍作用于共享端原文件，本次不包含只读共享、回收站或版本恢复功能。
 
 
-后台核心使用强化运行时签名，并单独声明加载不同开发者签名动态库的权限，以便使用系统中独立安装的 macFUSE。该权限只用于核心可执行文件，桌面界面和维护工具不申请此权限。
+后台核心和维护工具启用强化运行时签名，不再申请关闭动态库签名验证的权限。

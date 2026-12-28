@@ -68,11 +68,15 @@ const writeTimeout = 10 * time.Minute
 // New binds the listener, so Addr is meaningful before Serve is called and
 // "127.0.0.1:0" reports the port the kernel actually chose.
 type Server struct {
-	ln     net.Listener
-	lnErr  error
-	ix     *index.Index
-	reg    *Registry
-	router *Router
+	// metadataMu orders index changes, snapshot boundaries and event publication.
+	// Never hold it while streaming bytes to a peer.
+	metadataMu  sync.Mutex
+	metadataSeq uint64
+	ln          net.Listener
+	lnErr       error
+	ix          *index.Index
+	reg         *Registry
+	router      *Router
 
 	mu     sync.Mutex
 	conns  map[net.Conn]struct{}
@@ -142,6 +146,7 @@ func NewWithOptions(listen string, opt Options) *Server {
 		tokensPath:   opt.TokensPath,
 		enrollSecret: opt.EnrollSecret,
 	}
+	s.router.onMutation = s.publishMutation
 	if opt.TokensPath != "" && opt.TLSConfig == nil {
 		s.lnErr = errors.New("server: token authentication requires TLS")
 		return s
@@ -454,9 +459,11 @@ func (s *Server) handleConn(conn net.Conn) {
 	cleanup := func() {
 		cleanupOnce.Do(func() {
 			logging.Infof("server: client %q disconnected", hb.Name)
-			s.broadcastOwnerGone(hb.Name)
+			s.metadataMu.Lock()
 			s.ix.RemoveClient(hb.Name)
 			s.reg.Unregister(hb.Name)
+			s.publishMetadataLocked(marshalOwnerGone(hb.Name))
+			s.metadataMu.Unlock()
 			// The router link goes last. A request forwarded to a client that
 			// is on its way out must find it gone and fail, rather than be
 			// written into a connection nobody is reading.
@@ -527,6 +534,23 @@ func (s *Server) replyHello(c *proto.Conn, id uint64, name string, aggregate, co
 // reconnects immediately then finds the name free. Viewers pass nil, because
 // their teardown has nothing a reconnect could race.
 func (s *Server) serveLoop(name string, c *proto.Conn, onBye func()) {
+	var lastOwnerSeq uint64
+	ownerEvent := func(e proto.Envelope) {
+		var update proto.EventBody
+		if json.Unmarshal(e.Body, &update) != nil {
+			_ = c.Close()
+			return
+		}
+		if update.Seq != 0 {
+			if update.Seq != lastOwnerSeq+1 {
+				logging.Errorf("server: owner %q event sequence jumped from %d to %d; withdrawing stale tree", name, lastOwnerSeq, update.Seq)
+				_ = c.Close()
+				return
+			}
+			lastOwnerSeq = update.Seq
+		}
+		s.applyEvent(name, e)
+	}
 	for {
 		// RecvAny, not Recv: a client's update is a frame this loop has to act
 		// on, and the skipping that suits a viewer would discard it here.
@@ -607,6 +631,12 @@ func (s *Server) serveLoop(name string, c *proto.Conn, onBye func()) {
 			continue
 		}
 
+		if env.Kind == proto.KindSnapshot {
+			if err := s.replySnapshot(c, env); err != nil {
+				return
+			}
+			continue
+		}
 		if env.Kind == proto.KindList {
 			if err := s.replyList(c, env); err != nil {
 				return
@@ -647,7 +677,7 @@ func (s *Server) serveLoop(name string, c *proto.Conn, onBye func()) {
 			// The handler is passed in because the answer and the owner's own
 			// change events share this connection: an event can arrive between
 			// the answer's frames, and reading the answer must not throw it away.
-			if !s.router.complete(name, env, func(e proto.Envelope) { s.applyEvent(name, e) }) {
+			if !s.router.complete(name, env, ownerEvent) {
 				_ = c.Send(proto.Envelope{ID: env.ID, Kind: env.Kind, Err: "unsolicited reply: nothing is waiting for this"})
 			}
 			continue
@@ -667,7 +697,7 @@ func (s *Server) serveLoop(name string, c *proto.Conn, onBye func()) {
 		// every one of them is empty, and the stream has to be read here
 		// because only this goroutine may read this connection.
 		if env.Kind == proto.KindWriteOK {
-			if !s.router.complete(name, env, func(e proto.Envelope) { s.applyEvent(name, e) }) {
+			if !s.router.complete(name, env, ownerEvent) {
 				_ = c.Send(proto.Envelope{ID: env.ID, Kind: env.Kind, Err: "unsolicited reply: nothing is waiting for this"})
 			}
 			continue
@@ -694,7 +724,7 @@ func (s *Server) serveLoop(name string, c *proto.Conn, onBye func()) {
 				// one of these is a protocol error rather than a change.
 				continue
 			}
-			s.applyEvent(name, env)
+			ownerEvent(env)
 			continue
 		}
 
@@ -785,6 +815,8 @@ func (s *Server) applyEvent(name string, env proto.Envelope) {
 	// A deletion is not a node with a kind; it is an instruction to drop the
 	// path and everything under it. It is turned into the index's own removal
 	// here, so no other layer has to know the marker exists.
+	s.metadataMu.Lock()
+	defer s.metadataMu.Unlock()
 	s.ix.Apply(name, nodes)
 
 	// The update goes out with the client name on it, because a path is only
@@ -795,7 +827,7 @@ func (s *Server) applyEvent(name string, env proto.Envelope) {
 	if err != nil {
 		return
 	}
-	s.broadcast(proto.Envelope{Kind: proto.KindEvent, Body: body})
+	s.publishMetadataLocked(proto.Envelope{Kind: proto.KindEvent, Body: body})
 }
 
 // withClient prefixes every node's path with the client that reported it.
@@ -822,6 +854,7 @@ func toNodeJSON(nodes []node.Node) []proto.NodeJSON {
 	out := make([]proto.NodeJSON, 0, len(nodes))
 	for _, n := range nodes {
 		out = append(out, proto.NodeJSON{
+			Ino: n.Ino, Dev: n.Dev, Ctime: n.Ctime, Uid: n.Uid, Gid: n.Gid,
 			Nlink: n.Nlink,
 			Path:  n.Path,
 			Kind:  uint8(n.Kind),
@@ -838,6 +871,7 @@ func fromNodeJSON(in []proto.NodeJSON) []node.Node {
 	out := make([]node.Node, 0, len(in))
 	for _, n := range in {
 		out = append(out, node.Node{
+			Ino: n.Ino, Dev: n.Dev, Ctime: n.Ctime, Uid: n.Uid, Gid: n.Gid,
 			Nlink: n.Nlink,
 			Path:  n.Path,
 			Kind:  node.Kind(n.Kind),
@@ -861,7 +895,9 @@ func (s *Server) broadcastOwnerGone(name string) {
 	if name == "" {
 		return
 	}
-	s.broadcast(marshalOwnerGone(name))
+	s.metadataMu.Lock()
+	defer s.metadataMu.Unlock()
+	s.publishMetadataLocked(marshalOwnerGone(name))
 }
 
 func marshalOwnerGone(name string) proto.Envelope {
@@ -884,7 +920,9 @@ func (s *Server) broadcastOwnerJoined(name string) {
 	if name == "" {
 		return
 	}
-	s.broadcast(marshalOwnerPresent(name))
+	s.metadataMu.Lock()
+	defer s.metadataMu.Unlock()
+	s.publishMetadataLocked(marshalOwnerPresent(name))
 }
 
 // broadcastOwnerReady repeats the join after the tree upload has finished.
@@ -898,7 +936,9 @@ func (s *Server) broadcastOwnerReady(name string) {
 	if name == "" {
 		return
 	}
-	s.broadcast(marshalOwnerPresent(name))
+	s.metadataMu.Lock()
+	defer s.metadataMu.Unlock()
+	s.publishMetadataLocked(marshalOwnerPresent(name))
 }
 
 // marshalOwnerPresent is the event that makes a client's root entry visible.
@@ -1033,7 +1073,7 @@ func (s *Server) replyRead(c *proto.Conn, env proto.Envelope) error {
 	// head over as soon as the owner announces the answer, and the chunks then
 	// follow the channel the owner's serve loop is filling. That ordering is
 	// what removes the wait for a whole unit before the reader sees anything.
-	if err := c.Send(proto.Envelope{ID: env.ID, Kind: proto.KindReadOK, Err: reply.Err, Revision: reply.Revision}); err != nil {
+	if err := c.Send(proto.Envelope{ID: env.ID, Kind: proto.KindReadOK, Err: reply.Err, Revision: reply.Revision, Body: reply.Body}); err != nil {
 		// The requester cannot receive the head. The owner's stream still has
 		// to be consumed, or its serve loop blocks on the content channel.
 		go func() {
@@ -1110,6 +1150,15 @@ func (s *Server) replyWrite(c *proto.Conn, env proto.Envelope) error {
 	switch env.Kind {
 	case proto.KindWrite:
 		return s.replyPut(c, env)
+	case proto.KindChmod:
+		var b proto.ChmodBody
+		if err := json.Unmarshal(env.Body, &b); err != nil {
+			return s.writeAnswer(c, env, err)
+		}
+		if !s.router.supports(b.Client, proto.CapMetadataSnapshot) {
+			return s.writeAnswer(c, env, errtoken.With(errtoken.Unsupported, errors.New("owner does not support chmod")))
+		}
+		return s.replyNamed(c, env, b.Client, "chmod")
 	case proto.KindChtimes:
 		var b proto.ChtimesBody
 		if err := json.Unmarshal(env.Body, &b); err != nil {
@@ -1183,7 +1232,7 @@ func (s *Server) replyNamed(c *proto.Conn, env proto.Envelope, client, what stri
 	if reply.Err != "" {
 		return s.writeAnswer(c, env, errors.New(reply.Err))
 	}
-	return s.writeAnswer(c, env, nil)
+	return s.writeAnswerBody(c, env, nil, reply.Body)
 }
 
 // replyRename forwards a rename, adding only the check this layer can make.
@@ -1455,6 +1504,7 @@ func (s *Server) applyBatch(name string, env proto.Envelope) error {
 			return fmt.Errorf("bad tree batch: node %d has invalid kind %d", i, n.Kind)
 		}
 		nodes = append(nodes, node.Node{
+			Ino: n.Ino, Dev: n.Dev, Ctime: n.Ctime, Uid: n.Uid, Gid: n.Gid,
 			Nlink: n.Nlink,
 			Path:  n.Path,
 			Kind:  kind,
@@ -1463,6 +1513,10 @@ func (s *Server) applyBatch(name string, env proto.Envelope) error {
 			Mtime: n.Mtime,
 		})
 	}
+	s.metadataMu.Lock()
+	defer s.metadataMu.Unlock()
 	s.ix.Apply(name, nodes)
+	body, _ := json.Marshal(proto.EventBody{Nodes: withClient(name, toNodeJSON(nodes))})
+	s.publishMetadataLocked(proto.Envelope{Kind: proto.KindEvent, Body: body})
 	return nil
 }

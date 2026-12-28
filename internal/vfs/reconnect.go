@@ -123,10 +123,14 @@ func (m *FS) adopt(c Backend) {
 	// Before the swap: this is the loop reading the caller that is about to be
 	// replaced.
 	m.stopWatch()
+	m.metadataSync.Lock()
+	defer m.metadataSync.Unlock()
 
 	m.mu.Lock()
 	old := m.caller
 	m.caller = c
+	m.metadata = nil
+	m.metadataNumbered = false
 	m.isDisconnected = false
 	// The new connection has thrown away everything the old one told us. The
 	// table goes first, so a lookup racing this call cannot see a path from the
@@ -223,10 +227,9 @@ func (m *FS) discardDirtyOnDisconnect() {
 //
 // FUSE has no whole-filesystem invalidate, so the only way to do this is to walk
 // the paths that were handed out and ask per path. The table is bounded by
-// InvalidateTable, and what falls out of it is covered by attr_timeout instead --
-// a path the kernel was never told about, or one evicted from the table, keeps its
-// stale attribute until that timeout expires, which is the bound the table trades
-// against unbounded memory.
+// InvalidateTable. Evicted paths depend on the driver's cache policy. Neither
+// the notification hook nor attr_timeout establishes a visibility deadline on
+// FSKit, which currently does not honor external FUSE invalidation.
 //
 // The hook is nil before a host adapter is installed. The table is still walked
 // rather than skipped, so the loop and its bound are exercised by the tests.

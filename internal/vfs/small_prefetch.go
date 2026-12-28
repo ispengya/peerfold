@@ -3,6 +3,7 @@ package vfs
 import (
 	"path"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/ispengya/peerfold/internal/node"
@@ -48,6 +49,18 @@ func (m *FS) prefetchSmallSiblings(current string) {
 		candidates = entry.smallFiles
 	}
 	m.directories.mu.Unlock()
+	if ix := m.replica(); ix != nil {
+		candidates = nil
+		nodes, err := ix.Children("tree", strings.TrimPrefix(dir, "/"))
+		if err == nil {
+			for _, n := range nodes {
+				if n.Kind == node.KindFile && n.Nlink <= 1 && n.Size > 0 && n.Size <= smallFileLimit {
+					candidates = append(candidates, fusePath(n.Path))
+				}
+			}
+			sort.Strings(candidates)
+		}
+	}
 	// Scan forward from the requested name, wrapping once. This avoids warming
 	// the same first few names on every read in a large directory.
 	start := sort.SearchStrings(candidates, current)

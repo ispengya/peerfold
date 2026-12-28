@@ -3,8 +3,8 @@ import { listen } from "@tauri-apps/api/event";
 import "./style.css";
 
 const isWindows = navigator.userAgent.includes("Windows");
-const driverName = isWindows ? "WinFsp" : "FSKit";
-const driverPackage = isWindows ? "WinFsp" : "macFUSE";
+const isMac = navigator.userAgent.includes("Macintosh");
+const driverName = isWindows ? "WinFsp" : "NFSv4";
 const trayLocation = isWindows ? "Windows 系统托盘" : "macOS 菜单栏";
 
 const appIconURL = new URL("../src-tauri/icons/icon.png", import.meta.url).href;
@@ -550,7 +550,7 @@ function welcome() {
   note.append(
     icon("check"),
     node("span", "主程序已包含，无需安装 Go"),
-    node("span", "挂载时再检查 " + driverPackage, "muted"),
+    node("span", isMac ? "使用系统自带的 NFSv4" : "挂载时再检查 WinFsp", "muted"),
   );
   content.append(choices, note);
   return content;
@@ -748,10 +748,9 @@ function mountsPage(main: HTMLElement) {
     const controls = actions(button("修改位置", () => editMountPoint(drive)));
     if (roleOnline(drive)) controls.append(button("重新挂载", () => void remountDrive(drive)), button("打开磁盘", () => void act(async () => { await invoke("open_folder", {id:drive.ID,share:null}); }), "primary"));
     controls.append(roleControl(drive));
-    const card = panel(drive.Server, status(drive) + " · " + drive.MountPoint, "drive", controls);
+    const card = panel(drive.Server, status(drive) + (isMac ? " · NFSv4 · " : " · ") + drive.MountPoint, "drive", controls);
     if (drive.ConnectionPhase === "reconnecting") card.append(node("p", "服务端连接已中断，正在有限重试。磁盘入口暂时保留，期间读写会报告失败；重试耗尽后自动卸载。", "inline-tip"));
     if (drive.ConnectionError && !drive.Paused) card.append(node("p", drive.ConnectionError, "inline-tip"));
-    if (!isWindows && roleOnline(drive)) card.append(node("p", "远端变化可能受 FSKit 系统缓存影响。若内容未刷新，请先保存并关闭文件，再重新挂载。", "inline-tip"));
     card.append(connectionSettings(drive));
     main.append(card);
   }
@@ -1279,20 +1278,11 @@ function settingsPage(main: HTMLElement) {
       "div",
       isWindows
         ? "挂载网络磁盘需要 WinFsp。安装后点击检查挂载环境即可重试；创建服务端与共享文件夹无需驱动。"
-        : "挂载使用 macFUSE 的 FSKit 用户态后端，需要 macOS 15.4+。安装后在登录项与扩展中启用文件系统扩展，保持默认启动安全策略。",
+        : "使用 macOS 自带的 NFSv4 工具挂载，无需安装驱动或启用扩展。检查仅确认本机系统工具可用。",
       "inline-tip",
     ),
-    actions(
-      button(
-        driverPackage + " 官方安装说明",
-        () => void invoke("open_help", { topic: "driver" }),
-      ),
-      ...(!isWindows ? [button(
-        "打开文件系统扩展设置",
-        () => void invoke("open_help", { topic: "extensions" }),
-      )] : []),
-    ),
   );
+  if (isWindows) environment.append(actions(button("WinFsp 官方安装说明", () => void invoke("open_help", { topic: "driver" }))));
   main.append(environment);
   const tools = panel(
     "日志与设置",
@@ -1523,7 +1513,8 @@ function setupPage(main: HTMLElement) {
       mountPointInput(s.mountPoint, (v) => (s.mountPoint = v)),
       node(
         "p",
-        "请选择空文件夹，或输入挂载时自动创建的新目录。每个网络同时允许一台电脑挂载。缺少驱动时，共享功能可以继续运行。",
+        "请选择空文件夹，或输入挂载时自动创建的新目录。每个网络同时允许一台电脑挂载。" +
+          (isMac ? "本机使用 NFSv4，暂不支持扩展属性和新建以 ._ 开头的文件。" : "缺少驱动时，共享功能可以继续运行。"),
         "small-copy",
       ),
     );
@@ -1601,24 +1592,9 @@ function render() {
     notice.append(icon("info"));
     const body = node("div", "", "grow");
     body.append(node("strong", "需要你处理"), node("p", warning));
-    if (
-      warning.includes("macFUSE") ||
-      warning.includes("FSKit") ||
-      warning.includes("WinFsp") ||
-      warning.includes("驱动")
-    )
-      body.append(
-        actions(
-          button(
-            driverPackage + " 安装说明",
-            () => void invoke("open_help", { topic: "driver" }),
-          ),
-          ...(!isWindows ? [button(
-            "文件系统扩展设置",
-            () => void invoke("open_help", { topic: "extensions" }),
-          )] : []),
-        ),
-      );
+    if (isWindows && (warning.includes("WinFsp") || warning.includes("驱动"))) {
+      body.append(actions(button("WinFsp 安装说明", () => void invoke("open_help", { topic: "driver" }))));
+    }
     notice.append(
       body,
       button(

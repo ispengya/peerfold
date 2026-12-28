@@ -399,7 +399,7 @@ func (c *Client) deliver(env proto.Envelope) {
 
 func isWriteRequest(kind string) bool {
 	switch kind {
-	case proto.KindWrite, proto.KindMkdir, proto.KindRemove, proto.KindRename, proto.KindChtimes, proto.KindSymlink, proto.KindLink:
+	case proto.KindChmod, proto.KindWrite, proto.KindMkdir, proto.KindRemove, proto.KindRename, proto.KindChtimes, proto.KindSymlink, proto.KindLink:
 		return true
 	}
 	return false

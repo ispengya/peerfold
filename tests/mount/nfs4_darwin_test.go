@@ -1,0 +1,207 @@
+package mount
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/ispengya/peerfold/internal/client"
+	"github.com/ispengya/peerfold/internal/server"
+	"github.com/ispengya/peerfold/internal/viewer"
+)
+
+func requireNFS(t *testing.T) {
+	t.Helper()
+	if os.Getenv("PEERFOLD_E2E_NFS4") != "1" {
+		t.Skip("run tests/nfs4/run.sh for real mounts")
+	}
+}
+func mountNFS(t *testing.T, addr, point string) func() {
+	t.Helper()
+	v, err := viewer.DialMount(addr, "nfs4", point)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready := make(chan struct{})
+	done := make(chan error, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	r := Runner{Mount: point, Caller: NewPooledViewerCaller(v, 4), Opts: DefaultOptions(), OnReady: func() { close(ready) }}
+	go func() { done <- r.Run(ctx) }()
+	select {
+	case err := <-done:
+		cancel()
+		t.Fatalf("mount: %v", err)
+	case <-ready:
+	case <-time.After(40 * time.Second):
+		cancel()
+		t.Fatal("startup timeout")
+	}
+	return func() {
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Error(err)
+			}
+		case <-time.After(20 * time.Second):
+			t.Error("unmount timeout")
+		}
+	}
+}
+
+func TestDarwinNFS4WriteAndReconnect(t *testing.T) {
+	requireNFS(t)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	base, err := os.MkdirTemp("/private/tmp", "peerfold-nfs-test-")
+	must(err)
+	root, point := filepath.Join(base, "src"), filepath.Join(base, "drive with spaces")
+	must(os.Mkdir(root, 0700))
+	s := server.New("127.0.0.1:0")
+	if s.Addr() == nil {
+		t.Fatal("bind")
+	}
+	go s.Serve()
+	defer s.Close()
+	addr := s.Addr().String()
+	shares, err := client.NewShares([]string{"S=" + root}, nil)
+	must(err)
+	owner, err := client.Dial(client.Options{Server: addr, Name: "owner", Shares: shares})
+	must(err)
+	defer owner.Close()
+	watch, err := owner.StartSync()
+	must(err)
+	defer watch.Close()
+	v, err := viewer.DialMount(addr, "laptop", point)
+	must(err)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ready := make(chan struct{})
+	done := make(chan error, 1)
+	online := make(chan struct{}, 1)
+	retry := make(chan struct{}, 1)
+	resume := make(chan struct{})
+	opts := DefaultOptions()
+	opts.GiveUpAfter = 10 * time.Second
+	opts.OnConnectionState = func(phase string, err error) {
+		switch phase {
+		case "reconnecting":
+			retry <- struct{}{}
+		case "connected":
+			online <- struct{}{}
+		}
+	}
+	r := Runner{Mount: point, Caller: NewPooledViewerCaller(v, 4), Opts: opts, OnReady: func() { close(ready) }, ReconnectContext: func(ctx context.Context) (Caller, error) {
+		select {
+		case <-resume:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		fresh, err := viewer.DialMountContext(ctx, addr, "laptop", point, viewer.DialConfig{})
+		if err != nil {
+			return nil, err
+		}
+		return NewPooledViewerCaller(fresh, 4), nil
+	}}
+	go func() { done <- r.Run(ctx) }()
+	defer func() {
+		cancel()
+		select {
+		case err := <-done:
+			must(err)
+		case <-time.After(20 * time.Second):
+			t.Fatal("unmount timeout")
+		}
+		if _, ok, err := nfsMountID(point, ""); err != nil || ok {
+			t.Fatal("volume left mounted", err)
+		}
+		os.RemoveAll(base)
+	}()
+	await := func(ch chan struct{}) {
+		t.Helper()
+		select {
+		case <-ch:
+		case err := <-done:
+			done <- err
+			t.Fatal("early exit", err)
+		case <-time.After(15 * time.Second):
+			t.Fatal("phase timeout")
+		}
+	}
+	await(ready)
+	remote := filepath.Join(point, "owner", "S")
+	name := filepath.Join(remote, "多段 写入")
+	local := filepath.Join(root, filepath.Base(name))
+	verify := func(p string, want []byte) {
+		t.Helper()
+		got, err := os.ReadFile(p)
+		must(err)
+		if !bytes.Equal(got, want) {
+			t.Fatalf("%s got %d bytes, want %d", p, len(got), len(want))
+		}
+	}
+	data := bytes.Repeat([]byte("abcdef123456"), 96000)
+	f, err := os.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0644)
+	must(err)
+	_, err = f.Write(data)
+	must(err)
+	must(f.Sync())
+	verify(local, data)
+	if _, err := os.Stat(filepath.Join(root, "._"+filepath.Base(name))); !os.IsNotExist(err) {
+		t.Fatalf("AppleDouble sidecar: %v", err)
+	}
+	_, err = f.WriteAt([]byte("PATCH"), 12345)
+	must(err)
+	copy(data[12345:], "PATCH")
+	must(f.Sync())
+	verify(local, data)
+	must(f.Truncate(54321))
+	data = data[:54321]
+	_, err = f.WriteAt([]byte("end"), 54318)
+	must(err)
+	copy(data[54318:], "end")
+	must(f.Close())
+	verify(local, data)
+	verify(name, data)
+	must(os.Chmod(name, 0755))
+	st, err := os.Stat(local)
+	must(err)
+	if st.Mode()&0100 == 0 {
+		t.Fatal("lost execute bit")
+	}
+	must(os.WriteFile(name+".tmp", []byte("edited"), 0644))
+	must(os.Rename(name+".tmp", name))
+	verify(name, []byte("edited"))
+	verify(local, []byte("edited"))
+	if err := os.Symlink("../../outside", name+".escape"); err == nil {
+		t.Fatal("symlink escaped share")
+	}
+	must(v.Close())
+	await(retry)
+	must(os.WriteFile(local, []byte("remote"), 0644))
+	close(resume)
+	await(online)
+	verify(name, []byte("remote"))
+	must(os.WriteFile(name, []byte("back"), 0644))
+	verify(local, []byte("back"))
+	must(os.Remove(name))
+	if _, err := os.Stat(local); !os.IsNotExist(err) {
+		t.Fatal("owner file not removed", err)
+	}
+	must(exec.Command("/sbin/umount", point).Run())
+	select {
+	case err := <-done:
+		done <- err
+		must(err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("external unmount not detected")
+	}
+}

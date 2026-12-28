@@ -17,6 +17,7 @@ import (
 // Writes accumulate in memory or a local staging file. The wire still carries
 // whole files; publication snapshots remain immutable while new writes arrive.
 type openFile struct {
+	committedIno     uint64 // owner replacement acknowledged for this handle
 	directoryEntries []node.Node
 	directoryLoaded  bool
 	linked           bool
@@ -351,18 +352,26 @@ func (m *FS) flushWithDurability(fh uint64, durable bool) int {
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	var committedID uint64
 	if committed.Mtime != 0 {
-		n := node.Node{Path: path, Kind: node.KindFile, Size: committed.Size, Mode: committed.Mode, Mtime: committed.Mtime, Nlink: committed.Nlink}
+		n := node.Node{Path: path, Kind: node.KindFile, Size: committed.Size, Mode: committed.Mode, Mtime: committed.Mtime, Nlink: committed.Nlink, Ino: committed.Ino, Dev: committed.Dev, Ctime: committed.Ctime, Uid: committed.Uid, Gid: committed.Gid}
 		if m.localCommits == nil {
 			m.localCommits = map[string]node.Node{}
 		}
+		if committed.Ino != 0 {
+			committedID = statFor(n).DriverIno
+		}
 		m.localCommits[path] = n
 		m.events[path] = n
+		m.replicaApplyLocked(n)
 	}
 	// The handle is looked up again rather than reused: it can have been released
 	// and reallocated while the upload was in flight, and marking a different
 	// handle clean would be worse than doing nothing.
 	if h2, ok := m.files[fh]; ok {
+		if committedID != 0 {
+			h2.committedIno = committedID
+		}
 		h2.revision, h2.revisionKnown = revision, true
 		h2.markFlushed(version)
 		h2.needsSync = !durable
@@ -377,6 +386,8 @@ func (m *FS) flushWithDurability(fh uint64, durable bool) int {
 				other.spool = nil
 				other.writes = map[int64][]byte{}
 				other.loaded = (snapshot.body != nil && other.spoolDir == "") || snapshot.size == 0
+				// A SETATTR truncate may have committed via a second handle.
+				other.committedIno = committedID
 				other.revision, other.revisionKnown = revision, true
 				other.needsSync = !durable
 				if snapshot.body != nil && other.spoolDir == "" {
@@ -404,7 +415,11 @@ func (m *FS) flushWithDurability(fh uint64, durable bool) int {
 	// cost the next Readdir a whole-directory refetch. A name the listing does
 	// not know yet is left to the pending overlay, which carries the size the
 	// upload just gave it.
-	m.directories.updateListingChild(path, snapshot.size, time.Now().UnixNano())
+	if committed.Mtime != 0 {
+		m.directories.applyListingEvents([]node.Node{m.events[path]}, nil)
+	} else {
+		m.directories.updateListingChild(path, snapshot.size, time.Now().UnixNano())
+	}
 	return 0
 }
 

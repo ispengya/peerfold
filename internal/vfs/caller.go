@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ispengya/peerfold/internal/index"
 	"github.com/ispengya/peerfold/internal/node"
 )
 
@@ -92,7 +93,11 @@ func (e errStr) Error() string { return string(e) }
 // and converting once at the boundary is cheaper than converting at every call
 // site.
 type FS struct {
-	disconnects chan struct{}
+	metrics          ioMetrics
+	metadataSync     sync.Mutex
+	metadata         *index.Index
+	metadataNumbered bool
+	disconnects      chan struct{}
 	// caller is the only way this package reaches the federation. It is an
 	// interface so the tests can drive the core without a wire.
 	//
@@ -156,20 +161,10 @@ type FS struct {
 	loadMu      sync.Mutex
 	directories *directoryCache
 
-	// events is what the watch channel has told this mount, keyed by full path.
-	//
-	// It is not a copy of the federation's index and it is not a whole-tree
-	// cache: it holds only the paths that were named by an event, and every other
-	// path still goes to the caller. Its one job is to keep a push that arrived
-	// from being contradicted by a listing the caller answers from its own
-	// (older, for that path) index -- which is what D5's detection makes
-	// survivable, because a listing that disagrees with a push is otherwise
-	// indistinguishable from a listing that is simply right.
-	//
-	// A deleted path is kept here as node.KindDeleted rather than removed, so the
-	// deletion continues to shadow the listing. Without the tombstone, the entry
-	// would be indistinguishable from "never heard of it" and the next listing
-	// would resurrect it.
+	// events overlays acknowledged local operations and recent owner updates.
+	// Complete mount metadata lives in metadata; legacy backends still resolve
+	// unmentioned paths through the bounded directory cache. Tombstones shadow
+	// old listings until owner updates have caught up.
 	events       map[string]node.Node
 	localCommits map[string]node.Node
 
@@ -347,10 +342,9 @@ type Options struct {
 	// InvalidateTable bounds how many paths are remembered as having been
 	// handed to the kernel. FUSE has no whole-filesystem invalidate, so a
 	// refresh has to walk what was given out; without a cap that set would grow
-	// for the life of the mount. A path evicted from it is not remembered, and
-	// the attr_timeout bounds how long the kernel can act on the stale
-	// attribute -- so the cap trades a bounded amount of staleness for a
-	// bounded amount of memory.
+	// for the life of the mount. Evicted paths rely on the driver's cache policy.
+	// This is best effort: FSKit can retain entries beyond attr_timeout and
+	// currently does not honor external invalidation notifications.
 	InvalidateTable int
 
 	// ReconnectMin and ReconnectMax bound the supervisor's backoff. The first

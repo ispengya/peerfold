@@ -199,3 +199,21 @@ func (c *viewerCaller) Readlink(path string) (string, error) {
 	}
 	return c.v.Readlink(toIndexPath(path))
 }
+
+func (c *viewerCaller) Snapshot() ([]node.Node, uint64, error) {
+	c.Watch()
+	return c.v.Snapshot()
+}
+
+func (c *viewerCaller) Metadata(path string) (node.Node, error) {
+	// The primary serializes metadata mutations with watch delivery.
+	return c.v.Metadata(toIndexPath(path))
+}
+
+func (c *viewerCaller) CreateFile(path string, exclusive bool) (node.Node, error) {
+	return c.v.CreateFile(toIndexPath(path), exclusive)
+}
+
+func (c *viewerCaller) Chmod(path string, mode uint32) error {
+	return c.v.Chmod(toIndexPath(path), mode)
+}

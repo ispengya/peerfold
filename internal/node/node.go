@@ -48,6 +48,12 @@ const (
 // Mtime is Unix nanoseconds. Size is the file's length in bytes and is 0 for
 // directories and for zero-byte files.
 type Node struct {
+	// Owner identity; Dev disambiguates inode numbers across owner volumes.
+	Ino   uint64
+	Dev   uint64
+	Ctime int64
+	Uid   uint32
+	Gid   uint32
 	Nlink uint32
 	Path  string
 	Kind  Kind

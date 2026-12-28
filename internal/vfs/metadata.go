@@ -1,9 +1,12 @@
 package vfs
 
 import (
+	"encoding/binary"
+	"hash/fnv"
 	"log"
 	stdpath "path"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/ispengya/peerfold/internal/node"
@@ -29,18 +32,17 @@ const (
 	modeTypeMask = modeDir | modeRegular | modeSymlink
 )
 
-// Stat is the four fields the core needs. The host adapter copies them into
-// whatever the platform's stat structure looks like.
-//
-// The core has its own type rather than using cgofuse's because that one has
-// fifteen fields and differs between platforms. Four fields are all that can be
-// derived from an index entry, and keeping the core's view small is what lets its
-// tests run on any platform without the FUSE library.
+// Stat carries owner attributes independently of the host driver.
 type Stat struct {
-	Mode  uint32
-	Size  int64
-	Mtime int64 // Unix nanoseconds, matching node.Node.Mtime.
-	Nlink uint32
+	// DriverIno disambiguates owners/volumes. Ino remains the true owner inode.
+	DriverIno uint64
+	Ino       uint64
+	Ctime     int64
+	Uid, Gid  uint32
+	Mode      uint32
+	Size      int64
+	Mtime     int64 // Unix nanoseconds, matching node.Node.Mtime.
+	Nlink     uint32
 }
 
 // Statfs is synthetic. There is no single true capacity for a federation of
@@ -83,14 +85,8 @@ func typeBits(kind node.Kind) uint32 {
 
 // statFor turns an index entry into a Stat.
 //
-// The owner's permission bits are preserved and the type bits are replaced, not
-// merged. The index records the owner's full FileMode since the scan started
-// reporting it, so the type bits are already present in n.Mode; ORing the kind's
-// bits on top without clearing the originals would set two type bits at once,
-// and which one a reader honours is then arbitrary.
-//
-// The mask keeps the permission and setuid/setgid/sticky bits and drops
-// everything above them.
+// Preserve owner execution bits and replace Go FileMode type bits with POSIX
+// type bits. Read/write access is widened because the owner authorizes IO.
 func statFor(n node.Node) Stat {
 	mode := uint32(n.Mode) & 0o7777
 	mode |= typeBits(n.Kind)
@@ -105,7 +101,29 @@ func statFor(n node.Node) Stat {
 	if n.Kind == node.KindDir {
 		nlink = 2
 	}
-	return Stat{Mode: mode, Size: n.Size, Mtime: n.Mtime, Nlink: nlink}
+	// Git tracks the owner execute bit. Only directories gain traversal bits.
+	mode |= 0o666
+	if n.Kind == node.KindDir {
+		mode |= 0o111
+	}
+	ino := n.Ino
+	if ino == 0 {
+		h := fnv.New64a()
+		h.Write([]byte(n.Path))
+		ino = h.Sum64() | (uint64(1) << 63)
+	}
+	driverIno := ino
+	if n.Ino != 0 {
+		h := fnv.New64a()
+		owner := strings.Split(strings.TrimPrefix(n.Path, "/"), "/")[0]
+		h.Write([]byte(owner))
+		var identity [16]byte
+		binary.LittleEndian.PutUint64(identity[:8], n.Dev)
+		binary.LittleEndian.PutUint64(identity[8:], n.Ino>>32)
+		h.Write(identity[:])
+		driverIno = (h.Sum64() & 0xffffffff00000000) | (n.Ino & 0xffffffff)
+	}
+	return Stat{DriverIno: driverIno, Ino: ino, Ctime: n.Ctime, Uid: n.Uid, Gid: n.Gid, Mode: mode, Size: n.Size, Mtime: n.Mtime, Nlink: nlink}
 }
 
 // Getattr reports the attributes of one path.
@@ -136,20 +154,12 @@ func (m *FS) Getattr(path string, st *Stat, fh uint64) int {
 			// A pending file may have no index entry yet. Its uploaded body is
 			// the truth until the watcher catches up, so a Getattr immediately
 			// after Flush reports the length Windows expects rather than ENOENT.
-			*st = Stat{Mode: modeRegular | 0o777, Size: int64(len(body)), Mtime: time.Now().UnixNano(), Nlink: 1}
+			*st = Stat{Mode: modeRegular | 0o666, Size: int64(len(body)), Mtime: time.Now().UnixNano(), Nlink: 1}
 			return 0
 		}
 		return code
 	}
-	// The index does not carry a mode beyond the type, and Windows refuses an
-	// open whose reported mode lacks the bit the open asked for -- which is how
-	// a file the owner recorded as 0644 became unopenable through the mount.
-	// The owner's own read-only choice is preserved on the owner's disk; the
-	// mount is a federation surface, and every node it reports is readable,
-	// writable and traversable by the caller. That is owner, group and world
-	// together, not the owner alone: the adapter does not set uid/gid, so the
-	// caller reaches the mount as the world principal.
-	n.Mode |= 0o777
+
 	m.mu.Lock()
 	if h, ok := m.handle(fh); ok && h.dirty {
 		n.Size = h.size
@@ -228,12 +238,7 @@ func (m *FS) Readdir(path string, fill func(name string, st *Stat, off int64) bo
 	for i := max(int64(0), off-2); i < int64(len(children)); i++ {
 		c := children[i]
 		st := statFor(c)
-		// Every child is reported with read, write and execute for owner, group
-		// and world, the same widening Getattr applies: Windows refuses an open
-		// with access denied when the reported mode lacks the bit the open asked
-		// for, and a directory listing is where the kernel caches the mode the
-		// next open will be checked against.
-		st.Mode |= 0o777
+
 		if c.Kind == node.KindSymlink {
 			// Report the link itself. Opening or traversing it remains refused.
 			st.Mode |= modeSymlink
@@ -270,8 +275,11 @@ func (m *FS) overlayLocalListing(dir string, children []node.Node) []node.Node {
 	present := make(map[string]bool, len(children))
 	out := make([]node.Node, 0, len(children)+len(m.pendingPaths))
 	for _, c := range children {
-		if ev, ok := m.events[c.Path]; ok && ev.Kind == node.KindDeleted {
-			continue
+		if ev, ok := m.events[c.Path]; ok {
+			if ev.Kind == node.KindDeleted {
+				continue
+			}
+			c = ev
 		}
 		out = append(out, c)
 		present[c.Path] = true
@@ -284,7 +292,7 @@ func (m *FS) overlayLocalListing(dir string, children []node.Node) []node.Node {
 		if err != nil || parent != dir {
 			continue
 		}
-		n := node.Node{Path: p, Kind: kind, Mode: 0o777, Mtime: time.Now().UnixNano()}
+		n := node.Node{Path: p, Kind: kind, Mode: 0o666, Mtime: time.Now().UnixNano()}
 		if event, ok := m.events[p]; ok && event.Kind != node.KindDeleted {
 			n = event
 		}

@@ -27,8 +27,9 @@ import (
 // through a channel: a channel would let the loop return while content was still
 // outstanding.
 type Router struct {
-	mu      sync.Mutex
-	clients map[string]*clientLink
+	onMutation func(string, proto.Envelope, proto.Envelope)
+	mu         sync.Mutex
+	clients    map[string]*clientLink
 }
 
 func (r *Router) supports(name, capability string) bool {
@@ -49,6 +50,7 @@ type clientLink struct {
 
 // forwarded is one in-flight request: who is waiting for it.
 type forwarded struct {
+	request proto.Envelope
 	// ch receives the thing that wakes the waiter: the owner's control frame for
 	// an answer that carries content, or a reply that never came from the owner
 	// at all.
@@ -282,6 +284,9 @@ func (r *Router) complete(name string, env proto.Envelope, onEvent func(proto.En
 			env.Err = tail.Err
 		}
 	}
+	if env.Err == "" && f.request.Kind != "" && r.onMutation != nil {
+		r.onMutation(name, f.request, env)
+	}
 	f.ch <- settled{env: env}
 	return true
 }
@@ -341,7 +346,7 @@ func (r *Router) settle(name string, id uint64, reply proto.Envelope, reason err
 // matched both would have the server read its own request as the answer to it.
 func isWriteRequest(kind string) bool {
 	switch kind {
-	case proto.KindWrite, proto.KindMkdir, proto.KindRemove, proto.KindRename, proto.KindChtimes, proto.KindSymlink, proto.KindLink:
+	case proto.KindChmod, proto.KindWrite, proto.KindMkdir, proto.KindRemove, proto.KindRename, proto.KindChtimes, proto.KindSymlink, proto.KindLink:
 		return true
 	}
 	return false
@@ -451,7 +456,7 @@ func (r *Router) ForwardWrite(ctx context.Context, client string, env proto.Enve
 	}
 	link.next++
 	id := link.next
-	f := &forwarded{ch: make(chan settled, 1)}
+	f := &forwarded{ch: make(chan settled, 1), request: env}
 	link.pending[id] = f
 	r.mu.Unlock()
 

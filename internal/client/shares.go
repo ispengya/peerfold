@@ -263,16 +263,14 @@ func Scan(sh Shares, batch int, emit func([]node.Node) error) error {
 			return err
 		}
 		rootInfo, err := handle.Stat(".")
+		if err == nil {
+			rootInfo, err = enrichLinkInfo(handle, ".", rootInfo)
+		}
 		_ = handle.Close()
 		if err != nil {
 			return fmt.Errorf("client: share %q: %w", name, err)
 		}
-		header := node.Node{
-			Path:  name,
-			Kind:  node.KindDir,
-			Mode:  uint32(rootInfo.Mode()),
-			Mtime: rootInfo.ModTime().UnixNano(),
-		}
+		header := nodeFromInfo(name, rootInfo)
 		if err := add(header); err != nil {
 			return err
 		}
@@ -311,16 +309,7 @@ func Scan(sh Shares, batch int, emit func([]node.Node) error) error {
 			if err != nil {
 				return err
 			}
-			n := node.Node{
-				Nlink: metadataLinks(info),
-				Path:  name + "/" + filepath.ToSlash(rel),
-				Mode:  uint32(info.Mode()),
-				Mtime: info.ModTime().UnixNano(),
-			}
-			n.Kind = classify(info.Mode(), d.IsDir())
-			if n.Kind == node.KindFile {
-				n.Size = info.Size()
-			}
+			n := nodeFromInfo(name+"/"+filepath.ToSlash(rel), info)
 			return add(n)
 		})
 		logging.Infof("tree scan: end share=%q visited=%d elapsed=%s error=%v", name, visited, time.Since(started), err)

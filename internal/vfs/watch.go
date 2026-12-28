@@ -150,6 +150,8 @@ func (m *FS) watchLoop(done chan struct{}, exited chan struct{}) {
 // the stale flag records that something was missed, not that what arrived is
 // suspect.
 func (m *FS) applyEvent(b Batch) bool {
+	m.metadataSync.Lock()
+	defer m.metadataSync.Unlock()
 	m.mu.Lock()
 
 	// A batch that arrives after the watch was stopped is dropped. The loop's
@@ -180,15 +182,21 @@ func (m *FS) applyEvent(b Batch) bool {
 	// just attached has no idea what the previous sequence was, and inventing a
 	// gap for the low order bits of a reconnect's counter would mark every fresh
 	// mount stale.
+	// A snapshot already contains these queued updates.
+	if m.metadataNumbered && b.Seq != 0 && b.Seq <= m.lastSeq {
+		m.mu.Unlock()
+		return false
+	}
 	gap := false
 	if b.Seq != 0 {
-		if m.lastSeq != 0 && b.Seq != m.lastSeq+1 {
+		if (m.lastSeq != 0 || m.metadataNumbered) && b.Seq != m.lastSeq+1 {
 			// A gap means the transport dropped events, and nothing else in the
 			// system reports it: a drop is not an error at any layer below, it is
 			// the designed behaviour of a non-blocking emit.
 			log.Printf("mount: the event sequence jumped from %d to %d, so "+
 				"events were lost and the tree cannot be trusted", m.lastSeq, b.Seq)
 			m.isStale = true
+			m.metadata = nil
 			gap = true
 			clear(m.events)
 			clear(m.localCommits)
@@ -201,6 +209,8 @@ func (m *FS) applyEvent(b Batch) bool {
 	}
 
 	if b.Resync {
+		m.metadata = nil
+		m.isStale = true
 		clear(m.events)
 		clear(m.localCommits)
 		m.directories.clearListings()
@@ -215,6 +225,7 @@ func (m *FS) applyEvent(b Batch) bool {
 	// Invalidation is collected and applied once, after the loop. Doing it per
 	// node took the listing lock once per path, and a tombstone scanned every
 	// cached listing; a batch from a build can carry hundreds of nodes.
+	var accepted []node.Node
 	var changed []node.Node
 	var removedSubtrees []string
 	invalidPaths := 0
@@ -233,7 +244,11 @@ func (m *FS) applyEvent(b Batch) bool {
 			continue
 		}
 		if saved, ok := m.localCommits[n.Path]; ok {
-			if n.Kind != node.KindDeleted && n.Mtime < saved.Mtime {
+			older := n.Mtime < saved.Mtime
+			if n.Ctime != 0 && saved.Ctime != 0 {
+				older = n.Ctime < saved.Ctime
+			}
+			if n.Kind != node.KindDeleted && older {
 				continue
 			}
 			delete(m.localCommits, n.Path)
@@ -291,13 +306,16 @@ func (m *FS) applyEvent(b Batch) bool {
 			// indistinguishable from a path that was never mentioned, and the
 			// next listing would bring it back.
 			m.events[n.Path] = node.Node{Path: n.Path, Kind: node.KindDeleted}
+			accepted = append(accepted, n)
 			if isRootChild(n.Path) {
 				withdrawn = true
 			}
 			continue
 		}
 		m.events[n.Path] = n
+		accepted = append(accepted, n)
 	}
+	m.replicaApplyLocked(accepted...)
 	hook := m.invalidatePath
 	m.mu.Unlock()
 
@@ -399,7 +417,13 @@ func (m *FS) forgetSubtreeLocked(p string, notify map[string]struct{}) {
 // evidence the tree is empty, and if the server really is gone the watch channel
 // closes and the reconnect path takes over.
 func (m *FS) anyOwnerRemains() bool {
-	children, err := m.call().List("/")
+	var children []node.Node
+	var err error
+	if ix := m.replica(); ix != nil {
+		children, err = ix.Children("tree", "")
+	} else {
+		children, err = m.listRemote("/")
+	}
 	if err != nil {
 		return true
 	}
@@ -488,10 +512,9 @@ func (m *FS) noteInodeLocked(_ uint64, p string) {
 	}
 	// Drop entries until the table is back inside its cap. Which ones is
 	// arbitrary -- Go's map iteration order is unspecified -- and that is
-	// acceptable because the table is a best-effort hint: an entry that is
-	// dropped is one the kernel may keep a stale attribute for until its
-	// attr_timeout expires, which is the bound the table exists to trade against
-	// unbounded memory.
+	// acceptable only as a best-effort hint. Evicted entries rely on the
+	// driver's own cache policy; attr_timeout is not a proven visibility
+	// deadline on FSKit.
 	for k := range m.handed {
 		delete(m.handed, k)
 		if len(m.handed) <= m.opts.InvalidateTable {

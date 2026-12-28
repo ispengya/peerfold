@@ -290,3 +290,19 @@ func validPath(p string) bool {
 	// event/accepted-path checks, and the client's scanner cannot drift apart.
 	return node.ValidRelPath(p)
 }
+
+// Snapshot copies all indexed nodes under one read lock. Callers may stream
+// the copy without holding the index lock across network IO.
+func (ix *Index) Snapshot() map[string][]node.Node {
+	ix.mu.RLock()
+	defer ix.mu.RUnlock()
+	out := make(map[string][]node.Node, len(ix.clients))
+	for owner, entries := range ix.clients {
+		nodes := make([]node.Node, 0, len(entries))
+		for _, n := range entries {
+			nodes = append(nodes, n)
+		}
+		out[owner] = nodes
+	}
+	return out
+}

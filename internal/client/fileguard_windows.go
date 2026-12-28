@@ -3,6 +3,7 @@ package client
 import (
 	"fmt"
 	"os"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -28,7 +29,9 @@ func linkCount(file *os.File, _ os.FileInfo) (uint64, error) {
 
 type linkedFileInfo struct {
 	os.FileInfo
-	links uint32
+	links    uint32
+	ino, dev uint64
+	ctime    int64
 }
 
 func metadataLinks(info os.FileInfo) uint32 {
@@ -38,7 +41,7 @@ func metadataLinks(info os.FileInfo) uint32 {
 	return 0
 }
 func enrichLinkInfo(root *os.Root, name string, info os.FileInfo) (os.FileInfo, error) {
-	if !info.Mode().IsRegular() {
+	if !info.Mode().IsRegular() && !info.IsDir() {
 		return info, nil
 	}
 	f, err := root.OpenFile(name, readOpenFlags(), 0)
@@ -57,5 +60,17 @@ func enrichLinkInfo(root *os.Root, name string, info os.FileInfo) (os.FileInfo, 
 	if err != nil {
 		return nil, err
 	}
-	return linkedFileInfo{FileInfo: pinned, links: uint32(n)}, nil
+	var identity windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(windows.Handle(f.Fd()), &identity); err != nil {
+		return nil, err
+	}
+	var basic struct {
+		CreationTime, LastAccessTime, LastWriteTime, ChangeTime int64
+		FileAttributes                                          uint32
+		Padding                                                 uint32
+	}
+	if err := windows.GetFileInformationByHandleEx(windows.Handle(f.Fd()), windows.FileBasicInfo, (*byte)(unsafe.Pointer(&basic)), uint32(unsafe.Sizeof(basic))); err != nil {
+		return nil, err
+	}
+	return linkedFileInfo{FileInfo: pinned, links: uint32(n), ino: uint64(identity.FileIndexHigh)<<32 | uint64(identity.FileIndexLow), dev: uint64(identity.VolumeSerialNumber), ctime: (basic.ChangeTime - 116444736000000000) * 100}, nil
 }

@@ -320,6 +320,10 @@ func (v *Viewer) handshake(timeout time.Duration, name, mountPoint string, watch
 	if mountPoint != "" && !v.pc.Supports(proto.CapResync) {
 		return fmt.Errorf("viewer: mount requires resync-v1 support; upgrade the server before mounting")
 	}
+	if mountPoint != "" && !v.pc.Supports(proto.CapMetadataSnapshot) {
+		return fmt.Errorf("viewer: mount requires metadata-snapshot-v1 support; upgrade the server before mounting")
+	}
+
 	return nil
 }
 
@@ -484,6 +488,7 @@ func (v *Viewer) list(path string) ([]node.Node, error) {
 	out := make([]node.Node, 0, len(b.Nodes))
 	for _, n := range b.Nodes {
 		out = append(out, node.Node{
+			Ino: n.Ino, Dev: n.Dev, Ctime: n.Ctime, Uid: n.Uid, Gid: n.Gid,
 			Nlink: n.Nlink,
 			Path:  n.Path,
 			Kind:  node.Kind(n.Kind),

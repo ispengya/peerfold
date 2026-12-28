@@ -142,16 +142,12 @@ fn open_folder(app: tauri::AppHandle, id: String, share: Option<String>) -> Resu
 fn open_help(topic: String) -> Result<(), String> {
     let target = match topic.as_str() {
         "driver" if cfg!(target_os = "windows") => "https://winfsp.dev/",
-        "driver" => "https://macfuse.github.io/",
         "privacy" => "x-apple.systempreferences:com.apple.preference.security?Privacy",
-        "extensions" => {
-            "x-apple.systempreferences:com.apple.LoginItems-Settings.extension?ExtensionItems"
-        }
         "go" => "https://go.dev/dl/",
         "releases" => "https://github.com/ispengya/peerfold/releases",
         _ => return Err("帮助入口不存在".into()),
     };
-    if cfg!(target_os = "windows") && ["privacy", "extensions"].contains(&topic.as_str()) {
+    if cfg!(target_os = "windows") && topic == "privacy" {
         return Err("该设置仅适用于 macOS".into());
     }
     platform::open(target)

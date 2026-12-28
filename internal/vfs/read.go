@@ -220,6 +220,12 @@ func (m *FS) Read(path string, buf []byte, off int64, fh uint64) int {
 		return -EIO
 	}
 
+	// Reads through an existing descriptor can bypass Getattr entirely. A
+	// missed event still requires repairing its size before deciding EOF.
+	if err := m.ensureMetadata(); err != nil {
+		return errnoFor(err)
+	}
+
 	// The handle is consulted under the lock, and everything needed is copied
 	// out there. The lock is released before any wire call: a read can take tens
 	// of seconds, and holding the mount's lock for that would block every other
@@ -231,7 +237,7 @@ func (m *FS) Read(path string, buf []byte, off int64, fh uint64) int {
 	if t.linked && t.content == nil {
 		// Mutable inode aliases require current owner authorization and cannot
 		// trust path-keyed cached data after another alias changes locally.
-		data, err := m.call().Read(t.path, off, min(len(buf), m.readChunk()))
+		data, err := m.readRemote(t.path, off, min(len(buf), m.readChunk()))
 		if err != nil {
 			return errnoFor(err)
 		}
@@ -541,7 +547,7 @@ func (m *FS) pendingStat(path string, fh uint64, st *Stat) int {
 	var mode uint32
 	var size int64
 	if ok {
-		mode = modeRegular | 0o777
+		mode = modeRegular | 0o666
 		if h.kind == node.KindDir {
 			mode = modeDir | 0o777
 		}

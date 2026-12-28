@@ -1,3 +1,5 @@
+//go:build !darwin
+
 // The cgofuse adapter: the thin layer between a filesystem interface designed
 // for a kernel and the operation core in this package.
 //
@@ -89,16 +91,14 @@ var _ fuse.FileSystemInterface = (*cgofuseHost)(nil)
 // chance to get it wrong -- a file described with the directory bit set makes the
 // kernel try to list it.
 //
-// All three timestamps come from the one Mtime the index carries. A federation has
-// no notion of when a file was last read, and inventing one would be inventing a
-// fact; reporting the modification time for all three is what a filesystem with no
-// atime support reports.
+// Copy owner change time independently of modification time.
 func intToStat(in *Stat) fuse.Stat_t {
 	// Node and Stat both carry Unix nanoseconds. Only the driver adapter
 	// converts that representation into a platform timespec.
 	t := fuse.NewTimespec(time.Unix(0, in.Mtime))
-	mode := in.Mode
+	mode := in.Mode | 0o666
 	if mode&modeTypeMask == modeDir {
+		mode |= 0o111
 		// The mount's namespace is writable through the owning client; the
 		// owner's read-only bits do not mean the federation cannot create a
 		// child there.
@@ -106,26 +106,22 @@ func intToStat(in *Stat) fuse.Stat_t {
 		// The root's configured mode is permission bits only, so it carries no
 		// type field. A root reported without S_IFDIR makes Windows treat the
 		// mount point as a file and refuse the whole mount.
-		mode |= fuse.S_IFDIR
+		mode |= fuse.S_IFDIR | 0o111
 	}
-	// Every node is reported with read, write and execute for owner, group and
-	// world. This mount does not set Uid or Gid, so WinFsp's user-mode library
-	// maps uid=0/gid=0 to a SID (S-1-5-0, "Nobody") that never matches the
-	// caller's token. The only ACE that can grant the caller access is the
-	// world (S-1-1-0, "Everyone") ACE, and it carries the world permission
-	// bits. Widening owner alone to 0700 leaves the world bits at zero, so an
-	// open of a freshly created file is refused with ACCESS_DENIED before it
-	// reaches any FUSE callback. The owner's own read-only choice is preserved
-	// on the owner's disk; the mount is a federation surface, and the caller
-	// goes through it as the world principal.
-	mode |= fuse.S_IRWXU | fuse.S_IRWXG | fuse.S_IRWXO
+
+	ino := in.DriverIno
+	if ino == 0 {
+		ino = in.Ino
+	}
+	ino = platformStatInode(ino)
 	return fuse.Stat_t{
-		Mode:  mode,
+		Mode: mode,
+		Ino:  ino, Uid: in.Uid, Gid: in.Gid,
 		Nlink: in.Nlink,
 		Size:  in.Size,
 		Atim:  t,
 		Mtim:  t,
-		Ctim:  t,
+		Ctim:  fuse.NewTimespec(time.Unix(0, in.Ctime)),
 	}
 }
 
@@ -145,6 +141,7 @@ func newHost(caller Caller, opts Options, onReady func(), mountPoint string) (*f
 	m := New(caller, opts)
 	h := &cgofuseHost{m: m, onReady: onReady}
 	host := fuse.NewFileSystemHost(h)
+	host.SetUseIno(true)
 	h.host = host
 
 	// Windows caches directory entries for the life of the handle, so a peer that
@@ -158,22 +155,9 @@ func newHost(caller Caller, opts Options, onReady func(), mountPoint string) (*f
 	// whether an ordinary editor save reaches this filesystem's Rename callback.
 	host.SetCapDeleteAccess(true)
 
-	// The invalidation hook. This is the one kernel-cache primitive FUSE offers,
-	// and it is the reason the core keeps a table of the paths it has handed out:
-	// there is no "everything is stale" call, so a reconnect has to name each path
-	// it wants the kernel to forget.
-	//
-	// The per-path action is NOTIFY_CREATE|NOTIFY_UNLINK. That combination reads
-	// oddly for a single path and is deliberate: it is the pair that makes the
-	// kernel revalidate an entry rather than use its cached attributes, and it does
-	// not assert whether the node was created, removed or changed -- which the
-	// mount does not know, because a peer's tree can have done any of the three
-	// while the connection was down.
-	//
-	// Notify's bool return says whether the OS accepted the notification, and it
-	// is reported rather than dropped: the core counts the refusals across a whole
-	// refresh and logs one line, because a refused notification means the kernel
-	// goes on serving an attribute the mount knows to be wrong.
+	// cgofuse.Notify is implemented by WinFsp only.
+	// Keep failures visible to the VFS refresh accounting instead of treating
+	// enqueueing a notification as proof that applications see fresh data.
 	driver := platformDriver(host, mountPoint)
 	m.SetHooks(Hooks{InvalidatePath: func(p string) bool { return host.Notify(p, fuse.NOTIFY_CREATE|fuse.NOTIFY_UNLINK) }, GiveUp: func() { driver.Unmount() }})
 
@@ -212,7 +196,7 @@ func (h *cgofuseHost) Getattr(path string, st *fuse.Stat_t, fh uint64) int {
 		return code
 	}
 	*st = intToStat(&core)
-	h.trace("Getattr", path, "status=0")
+	h.trace("Getattr", path, fmt.Sprintf("status=0 ino=%d uid=%d gid=%d", st.Ino, st.Uid, st.Gid))
 	return 0
 }
 
@@ -285,14 +269,13 @@ func (h *cgofuseHost) Opendir(path string) (int, uint64) {
 }
 
 func (h *cgofuseHost) Create(path string, flags int, mode uint32) (int, uint64) {
-	// WinFsp sends O_CREAT|O_RDWR|O_TRUNC in Create's flags, but cgofuse's
-	// Windows build calls that third bit O_EXCL. This adapter only needs the
-	// access bits, and O_TRUNC is deliberately ignored: the operation core
-	// creates or opens a whole-file handle and performs truncation through
-	// Truncate, so translating the flag here would not change the operation.
+	// Unix O_EXCL is preserved. The Windows adapter receives CRT flags whose
+	// exclusive bit overlaps WinFsp create-disposition flags; preserve its
+	// existing translation until a disposition-aware Windows callback is added.
 	h.trace("Create", path, "enter")
+	exclusive := runtime.GOOS != "windows" && flags&fuse.O_EXCL != 0
 	flags &^= fuse.O_EXCL | fuse.O_TRUNC | fuse.O_CREAT
-	handle, code := h.m.Create(path, mode, isReadOnlyFlags(flags))
+	handle, code := h.m.CreateWithFlags(path, mode, isReadOnlyFlags(flags), exclusive)
 	h.trace("Create", path, fmt.Sprintf("status=%d handle=%d", code, failureHandle(code, handle)))
 	if code == 0 {
 		// A new name is now in the index. Windows keeps a negative lookup cached,
@@ -429,15 +412,12 @@ func (h *cgofuseHost) Getxattr(path string, name string) (int, []byte) {
 // from concluding the filesystem cannot be read from.
 func (h *cgofuseHost) Listxattr(path string, fill func(name string) bool) int { return 0 }
 
-// Chmod, Chown, and Access are no-ops for a different reason from the rest of
-// the base class. Windows can issue them as part of an ordinary create, and
-// WinFsp turns an ENOSYS from any of them into a failed create before the mount
-// gets to write the file. The federation does not preserve those attributes, so
-// success means "the request is harmless here" rather than "this filesystem
-// implemented it".
+// Chmod is executed by the owner. Chown and Access remain compatibility
+// callbacks; owner uid/gid are reported but ownership changes are unsupported.
 func (h *cgofuseHost) Chmod(path string, mode uint32) int {
-	h.trace("Chmod", path, "0")
-	return 0
+	code := h.m.Chmod(path, mode, noHandle)
+	h.trace("Chmod", path, fmt.Sprint(code))
+	return code
 }
 
 func (h *cgofuseHost) Chown(path string, uid, gid uint32) int {
@@ -465,11 +445,6 @@ func (h *cgofuseHost) Readlink(path string) (int, string) {
 }
 
 func (h *cgofuseHost) Link(oldpath, newpath string) int {
-	// FSKit returns EIO after a successful remote link. Refuse before mutation
-	// until the bridge can preserve kernel file identity reliably.
-	if runtime.GOOS == "darwin" {
-		return -EOPNOTSUPP
-	}
 	code := h.m.Link(oldpath, newpath)
 	h.trace("Link", newpath, fmt.Sprint(code))
 	return code
@@ -620,8 +595,9 @@ func (h *cgofuseHost) Utimens3(path string, tmsp []fuse.Timespec, fh uint64) int
 }
 
 func (h *cgofuseHost) Chmod3(path string, mode uint32, fh uint64) int {
-	h.trace("Chmod3", path, "0")
-	return 0
+	code := h.m.Chmod(path, mode, fh)
+	h.trace("Chmod3", path, fmt.Sprint(code))
+	return code
 }
 
 func (h *cgofuseHost) Chown3(path string, uid, gid, fh uint32) int {

@@ -2,7 +2,10 @@ package viewer
 
 import (
 	"encoding/json"
+	"fmt"
+	"github.com/ispengya/peerfold/internal/node"
 	"io"
+	"strings"
 
 	"github.com/ispengya/peerfold/internal/proto"
 )
@@ -137,4 +140,80 @@ func (p *ConnPool) ExtraTime(path, which string, value proto.FileTime) error {
 	err = v.ExtraTime(path, which, value)
 	p.release(v, err)
 	return err
+}
+
+// Metadata returns the owner's current attributes, using the same bounded read
+// protocol as content without requesting file bytes.
+func (v *Viewer) Metadata(path string) (node.Node, error) {
+	var result node.Node
+	if err := v.require(proto.CapMetadataSnapshot); err != nil {
+		return result, err
+	}
+	client, rest, err := splitWritePath("metadata", path)
+	if err != nil {
+		return result, err
+	}
+	err = v.stream(func() error {
+		body, _ := json.Marshal(proto.ReadBody{Client: client, Path: rest, MetadataOnly: true, N: 0})
+		id, err := v.send(proto.KindRead, body)
+		if err != nil {
+			return err
+		}
+		head, err := v.recv(callTimeout)
+		if err != nil {
+			return err
+		}
+		if head.ID != id || head.Kind != proto.KindReadOK {
+			return fmt.Errorf("invalid metadata response")
+		}
+		if _, err := v.readContent(id); err != nil {
+			return err
+		}
+		tail, err := v.recv(callTimeout)
+		if err != nil {
+			return err
+		}
+		if tail.ID != id || tail.Kind != proto.KindReadOK {
+			return fmt.Errorf("invalid metadata closing response")
+		}
+		if head.Err != "" {
+			return businessError(head.Err)
+		}
+		if tail.Err != "" {
+			return businessError(tail.Err)
+		}
+		var n proto.NodeJSON
+		if err := json.Unmarshal(head.Body, &n); err != nil {
+			return err
+		}
+		result = nodeJSONToNodes([]proto.NodeJSON{n})[0]
+		return nil
+	})
+	return result, err
+}
+
+func (v *Viewer) CreateFile(path string, exclusive bool) (node.Node, error) {
+	var result proto.NodeJSON
+	err := v.stream(func() error {
+		return v.putBodyResult(path, strings.NewReader(""), proto.WriteModeCreate, proto.WriteDurabilityRelaxed, nil, &result)
+	})
+	if err != nil {
+		if exclusive || !strings.Contains(err.Error(), "eexist:") {
+			return node.Node{}, err
+		}
+		return v.Metadata(path)
+	}
+	return nodeJSONToNodes([]proto.NodeJSON{result})[0], nil
+}
+
+func (v *Viewer) Chmod(path string, mode uint32) error {
+	if err := v.require(proto.CapMetadataSnapshot); err != nil {
+		return err
+	}
+	client, rest, err := splitWritePath("chmod", path)
+	if err != nil {
+		return err
+	}
+	body, _ := json.Marshal(proto.ChmodBody{Client: client, Path: rest, Mode: mode})
+	return v.stream(func() error { return v.writeRequest(proto.KindChmod, body, "chmod "+path) })
 }

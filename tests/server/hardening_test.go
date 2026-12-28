@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"net"
 	"testing"
 	"time"
@@ -75,5 +76,50 @@ func TestQueueOverflowSendsResetEvenWithoutLaterEvents(t *testing.T) {
 	}
 	if !body.Resync {
 		t.Fatal("overflow not reported")
+	}
+}
+
+func TestLargeMetadataTransactionIsAtomicOrReset(t *testing.T) {
+	for _, count := range []int{10000, 20000} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			hub := newEventHub()
+			s := &Server{ix: &index.Index{}, events: hub}
+			a, b := net.Pipe()
+			defer a.Close()
+			defer b.Close()
+			conn := proto.NewConn(a)
+			q := newWatchQueue(conn)
+			hub.watchers[conn] = struct{}{}
+			hub.watchQueues[conn] = q
+			nodes := make([]proto.NodeJSON, count)
+			for i := range nodes {
+				nodes[i] = proto.NodeJSON{Path: fmt.Sprintf("owner/S/new/f%08d", i), Kind: uint8(node.KindFile), Size: 42, Mode: 0644, Mtime: 100, Ctime: 200}
+			}
+			body, err := json.Marshal(proto.EventBody{Nodes: nodes})
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.metadataMu.Lock()
+			s.publishMetadataLocked(proto.Envelope{Kind: proto.KindEvent, Body: body})
+			s.metadataMu.Unlock()
+			if len(q.ch) != 1 {
+				t.Fatalf("one transaction became %d separately visible batches", len(q.ch))
+			}
+			env := <-q.ch
+			var event proto.EventBody
+			if err := json.Unmarshal(env.Body, &event); err != nil {
+				t.Fatal(err)
+			}
+			if !event.Resync && len(event.Nodes) != count {
+				t.Fatalf("partial transaction: %d/%d", len(event.Nodes), count)
+			}
+			if event.Seq != 1 {
+				t.Fatalf("transaction advanced %d revisions", event.Seq)
+			}
+			if len(env.Body)+128 > proto.MaxPayload {
+				t.Fatal("unbounded event")
+			}
+			t.Logf("nodes=%d original_event_bytes=%d transmitted_bytes=%d reset=%t", count, len(body), len(env.Body), event.Resync)
+		})
 	}
 }

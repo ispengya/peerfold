@@ -94,7 +94,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin
-      - uses: ./.github/actions/macfuse-headers
       - name: Install desktop dependencies
         working-directory: desktop
         run: npm ci

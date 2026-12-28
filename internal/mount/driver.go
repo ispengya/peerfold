@@ -1,3 +1,5 @@
+//go:build !darwin
+
 package mount
 
 import (
@@ -49,8 +51,6 @@ func probeDriver() (err error) {
 
 func driverHint() string {
 	switch runtime.GOOS {
-	case "darwin":
-		return "请安装最新版 macFUSE（https://macfuse.github.io/）。Peerfold 使用 FSKit 用户态挂载，需要 macOS 15.4+，并在登录项与扩展中启用 macFUSE 文件系统扩展。无需进入恢复模式或降低启动安全策略。"
 	case "windows":
 		return "请在 https://winfsp.dev/ 安装 WinFsp，或运行 winget install --id WinFsp.WinFsp -e。完成后重新检查挂载。"
 	default:

@@ -25,14 +25,13 @@ Linux 挂载适配器仍需 FUSE3 编译依赖，运行全量测试时使用 `-t
 新增测试文件放到对应分组，保留原始包名、`_test.go` 文件名和平台构建条件。
 新增分组时同时更新 `packages.json`。跨模块流程测试放 `e2e/`，真实驱动挂载测试放 `mount/`。
 
-macOS 的 FSKit 实机验收（会建立独立临时挂载，需已启用 macFUSE）：
+## macOS 实机验收
 
-```sh
-PEERFOLD_E2E_WORKLOADS=1 go run ./tools/test -v -count=1 -timeout=8m -run '^TestDarwinRealBuildWorkloads$' ./internal/mount
-```
+在仓库根目录执行 ./tests/nfs4/run.sh 或 ./tests/nfs4/run.sh -race。需要 Go、Git、Node、npm、JDK 17 和 Maven。脚本使用正式依赖和挂载入口，在 /private/tmp 创建隔离的临时共享，结束时卸载。日志和构建样本保留在测试输出给出的目录。npm 使用本地包，Maven 首轮会下载插件。
 
-该测试使用 `/private/tmp/peerfold-workloads-*` 隔离目录与动态 localhost 端口，退出时
-卸载磁盘，保留日志及构建产物。npm 使用本地构造的 300 文件包并离线 install/ci；
-Maven 使用独立临时仓库，首次运行会下载插件。需 PATH 中有 npm、node、mvn、java。
-覆盖创建、时间戳、软链接、明确拒绝的 FSKit 硬链接、依赖重装、内容校验、打包及
-再次构建。这是小型固定场景，不代表所有 npm/Maven 项目兼容。
+- 万文件缓存测试检查同尺寸保留 mtime 的改写、已打开描述符、长度变化、负查询、删除重建、目录移动和时间戳。
+- 万文件 Git 测试检查真实 uid/gid、ctime、inode、六次干净状态的 Trace2 计数、双向 git add 和排他创建 index.lock。
+- 写入测试核对分段写、随机覆盖、截断、执行位、中文和空格路径、原子替换、断线重连与外部卸载。
+- 构建测试覆盖软硬链接、300 文件 npm 离线安装和重装、Maven 全量和增量构建及 JAR 执行。
+
+只运行一项可用 ./tests/nfs4/run.sh -run TestDarwinNFS4GitStatus。常规测试不创建真实挂载。详见 [Mac 挂载记录](../guides/macos-fskit-issues.md)、[Git 元数据副本](../guides/git-metadata.md)及[性能与一致性](../guides/metadata-performance.md)。
