@@ -3,6 +3,7 @@ package client
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -16,7 +17,7 @@ func TestWatcherOverflowReconcilesMissedCreatesAndDeletes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inner, err := fsnotify.NewWatcher()
+	inner, err := newWatchSource()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,6 +79,9 @@ func TestReconciliationRefreshesWatchesDuringMetadataScan(t *testing.T) {
 	if _, ok := w.known["S/new/nested/file"]; !ok {
 		t.Fatal("scan missed new subtree")
 	}
+	if runtime.GOOS == "windows" {
+		nested = root
+	} // Root subscriptions cover all descendants.
 	for _, watched := range w.fsw.WatchList() {
 		if filepath.Clean(watched) == filepath.Clean(nested) {
 			return
