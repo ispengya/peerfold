@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/ispengya/peerfold/internal/client"
 	"github.com/ispengya/peerfold/internal/server"
@@ -208,6 +209,46 @@ func TestE2ERealMount(t *testing.T) {
 			}
 		}
 		if err := os.Remove(name); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("replace-file", func(t *testing.T) {
+		target, temp := mountedFile(t, mountPoint, "target"), mountedFile(t, mountPoint, "replacement")
+		for path, body := range map[string]string{target: "original", temp: "updated"} {
+			f, err := os.Create(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = f.WriteString(body)
+			if err == nil {
+				err = f.Sync()
+			}
+			if closeErr := f.Close(); err != nil || closeErr != nil {
+				t.Fatal(err, closeErr)
+			}
+		}
+		dst, err := windows.UTF16PtrFromString(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		src, err := windows.UTF16PtrFromString(temp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		proc := windows.NewLazySystemDLL("kernel32.dll").NewProc("ReplaceFileW")
+		if ok, _, err := proc.Call(uintptr(unsafe.Pointer(dst)), uintptr(unsafe.Pointer(src)), 0, 0, 0, 0); ok == 0 {
+			t.Fatal(err)
+		}
+		for _, path := range []string{target, filepath.Join(shareRoot, "target")} {
+			if b, err := os.ReadFile(path); err != nil || string(b) != "updated" {
+				t.Fatalf("replacement %q, %v", b, err)
+			}
+		}
+		if _, err := os.Stat(temp); !os.IsNotExist(err) {
+			t.Fatalf("temporary name still present: %v", err)
+		}
+		if err := os.Remove(target); err != nil {
 			t.Fatal(err)
 		}
 	})
