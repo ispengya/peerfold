@@ -139,7 +139,7 @@ func newHost(caller Caller, opts Options, onReady func(), mountPoint string) (*f
 	traceCall("NewHost", "enter", "")
 	m := New(caller, opts)
 	h := &cgofuseHost{m: m, onReady: onReady}
-	host := fuse.NewFileSystemHost(h)
+	host := fuse.NewFileSystemHost(platformHost(h))
 	host.SetUseIno(true)
 	h.host = host
 

@@ -3,6 +3,7 @@
 package mount
 
 import (
+	"archive/zip"
 	"context"
 	"errors"
 	"fmt"
@@ -249,6 +250,49 @@ func TestE2ERealMount(t *testing.T) {
 			t.Fatalf("temporary name still present: %v", err)
 		}
 		if err := os.Remove(target); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("close-and-immediately-reopen", func(t *testing.T) {
+		path := mountedFile(t, mountPoint, "archive")
+		for i := 1; i <= 5; i++ {
+			content := strings.Repeat("a", i*100)
+			f, err := os.Create(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			z := zip.NewWriter(f)
+			w, err := z.Create("entry")
+			if err == nil {
+				_, err = io.WriteString(w, content)
+			}
+			zerr, ferr := z.Close(), f.Close()
+			if err != nil || zerr != nil || ferr != nil {
+				t.Fatal(err, zerr, ferr)
+			}
+			// No stat, sync, polling or retry before opening the central directory.
+			r, err := zip.OpenReader(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(r.File) != 1 {
+				r.Close()
+				t.Fatal("missing entry")
+			}
+			src, err := r.File[0].Open()
+			if err != nil {
+				r.Close()
+				t.Fatal(err)
+			}
+			b, err := io.ReadAll(src)
+			src.Close()
+			r.Close()
+			if err != nil || string(b) != content {
+				t.Fatalf("iteration %d: wrong content %q (%v)", i, b, err)
+			}
+		}
+		if err := os.Remove(path); err != nil {
 			t.Fatal(err)
 		}
 	})
