@@ -30,6 +30,12 @@ func (w *watch) remember(nodes []node.Node) {
 	}
 	for _, n := range nodes {
 		if n.Kind == node.KindDeleted {
+			// Ordinary files have no descendants. Avoid walking the entire
+			// share once per unlink during a clean or checkout.
+			if old, ok := w.known[n.Path]; !ok || old.Kind != node.KindDir {
+				delete(w.known, n.Path)
+				continue
+			}
 			for p := range w.known {
 				if p == n.Path || strings.HasPrefix(p, n.Path+"/") {
 					delete(w.known, p)
@@ -52,6 +58,7 @@ func (w *watch) reconcile() (result error) {
 	// the newer snapshot; queued kernel events will be restatted by handle.
 	clear(w.pending)
 	clear(w.created)
+	clear(w.replaced)
 	w.order = w.order[:0]
 	if w.timer != nil {
 		w.timer.Stop()
@@ -68,6 +75,13 @@ func (w *watch) reconcile() (result error) {
 		}
 		n, ok := next[p]
 		if !ok || (old.Kind == node.KindDir && n.Kind != node.KindDir) {
+			// A removed directory already covers all its descendants.
+			if i := strings.LastIndexByte(p, '/'); i >= 0 {
+				parent := p[:i]
+				if oldParent, exists := w.known[parent]; exists && oldParent.Kind == node.KindDir && next[parent].Kind != node.KindDir {
+					continue
+				}
+			}
 			deleted = append(deleted, p)
 		}
 	}

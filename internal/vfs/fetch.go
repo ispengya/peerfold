@@ -1,6 +1,7 @@
 package vfs
 
 import (
+	"errors"
 	"sync"
 
 	"github.com/ispengya/peerfold/internal/node"
@@ -8,6 +9,8 @@ import (
 
 // prefetchDepth bounds how many units ahead a read-ahead fills.
 const prefetchDepth = 4
+
+var errReadRebound = errors.New("file handle changed paths during read")
 
 // chunkFlight is one in-flight ranged read. Waiters share its result instead of
 // sending the same range over the wire again.
@@ -39,6 +42,11 @@ func (m *FS) fetchChunk(fh uint64, path string, chunkIdx int64, unit int) ([]byt
 		return m.readUnit(path, chunkIdx, unit)
 	}
 
+	// A rename can rebind fh after the caller captured path. Do not put
+	// bytes from the old spelling into the new generation or its flight.
+	if key.path != path {
+		return nil, errReadRebound
+	}
 	m.inflightMu.Lock()
 	if f, ok := m.inflight[key]; ok {
 		m.inflightMu.Unlock()

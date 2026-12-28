@@ -1,6 +1,7 @@
 package client
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/ispengya/peerfold/internal/node"
@@ -88,5 +89,38 @@ func TestTheCountBoundFlushesWithoutWaitingForTheWindow(t *testing.T) {
 	// enqueue flushes as soon as the distinct count reaches the bound.
 	if len(*got) != maxEventBatch {
 		t.Fatalf("emitted %d nodes before flush, want %d", len(*got), maxEventBatch)
+	}
+}
+
+func TestReplaceDirectoryInSingleWindow(t *testing.T) {
+	w, got := newBatchWatcher(t)
+	w.remember([]node.Node{{Path: "S/d", Kind: node.KindDir}, {Path: "S/d/old"}})
+	w.enqueue([]node.Node{{Path: "S/d/stale"}, {Path: "S/d", Kind: node.KindDeleted}, {Path: "S/d", Kind: node.KindDir}, {Path: "S/d/new"}, {Path: "S/d", Kind: node.KindDir, Mtime: 5}})
+	w.flush()
+	if len(*got) != 3 || (*got)[0].Kind != node.KindDeleted || (*got)[1].Path != "S/d" || (*got)[1].Mtime != 5 || (*got)[2].Path != "S/d/new" {
+		t.Fatalf("replacement lost deletion or reordered children: %+v", *got)
+	}
+	if len(w.known) != 2 {
+		t.Fatal(w.known)
+	}
+}
+
+func BenchmarkRememberFileDeletes(b *testing.B) {
+	w := &watch{known: make(map[string]node.Node)}
+	for i := 0; i < 100000; i++ {
+		p := fmt.Sprintf("S/f%d", i)
+		w.known[p] = node.Node{Path: p}
+	}
+	files := make([]node.Node, 512)
+	deleted := make([]node.Node, len(files))
+	for i := range files {
+		p := fmt.Sprintf("S/f%d", i)
+		files[i] = node.Node{Path: p}
+		deleted[i] = node.Node{Path: p, Kind: node.KindDeleted}
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		w.remember(deleted)
+		w.remember(files)
 	}
 }

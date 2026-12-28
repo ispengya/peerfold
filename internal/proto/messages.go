@@ -361,7 +361,8 @@ type ClientsOKBody struct {
 // SnapshotBody marks the revision boundary; data frames contain bounded node
 // batches, with paths in the aggregated namespace.
 type SnapshotBody struct {
-	Seq uint64 `json:"seq"`
+	Seq   uint64 `json:"seq"`
+	Count int    `json:"count,omitempty"` // Optional for older senders.
 }
 
 type ChmodBody struct {

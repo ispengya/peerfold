@@ -390,17 +390,23 @@ const tempSuffix = ".peerfold.tmp"
 // existing name outright, symlink or not. The randomness also keeps two
 // concurrent writes to the same target from sharing one temporary file and
 // publishing each other's half-written bytes.
-func openTempFile(parent *os.Root, _ string) (*os.File, string, error) {
+func (f *FS) openTempFile(parent *os.Root) (*os.File, string, error) {
 	for attempt := 0; attempt < 10; attempt++ {
 		var b [8]byte
 		if _, err := rand.Read(b[:]); err != nil {
 			return nil, "", fmt.Errorf("client: temporary file: %w", err)
 		}
 		name := ".peerfold-" + hex.EncodeToString(b[:]) + tempSuffix
+		// Register before creation so a fast watcher cannot publish partial bytes.
+		path := filepath.Join(parent.Name(), name)
+		if _, busy := f.shares.staging.LoadOrStore(path, struct{}{}); busy {
+			continue
+		}
 		fh, err := parent.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 		if err == nil {
 			return fh, name, nil
 		}
+		f.shares.staging.Delete(path)
 		if !errors.Is(err, os.ErrExist) {
 			return nil, "", err
 		}
@@ -478,10 +484,11 @@ func (f *FS) replaceConditional(share, rel string, sink func(io.Writer) error, v
 		mode = old.Mode().Perm()
 		preserveMode = true
 	}
-	fh, tmp, err := openTempFile(parent, base)
+	fh, tmp, err := f.openTempFile(parent)
 	if err != nil {
 		return err
 	}
+	defer f.shares.staging.Delete(filepath.Join(parent.Name(), tmp))
 	if preserveMode {
 		if err := fh.Chmod(mode); err != nil {
 			_ = fh.Close()
@@ -716,6 +723,8 @@ func (f *FS) Mkdir(share, rel string) error {
 	if err != nil {
 		return err
 	}
+	f.publishMu.Lock()
+	defer f.publishMu.Unlock()
 	return tokenForOSError(root.Mkdir(name, 0o755))
 }
 
@@ -760,5 +769,9 @@ func (f *FS) Remove(share, rel string) error {
 	if err != nil {
 		return err
 	}
+	// Do not unlink a name between a cooperating writer's revision check
+	// and publication. A local process outside peerfold cannot take this lock.
+	f.publishMu.Lock()
+	defer f.publishMu.Unlock()
 	return tokenForOSError(root.Remove(name))
 }

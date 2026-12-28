@@ -34,16 +34,35 @@ import (
 func (c *Client) Watch() (io.Closer, error) { return Watch(c.shares, c.eventPublisher()) }
 
 func (c *Client) eventPublisher() func([]node.Node) error {
-	var seq uint64
 	return func(nodes []node.Node) error {
-		seq++
-		body, err := json.Marshal(proto.EventBody{Seq: seq, Nodes: toNodeJSON(nodes)})
-		if err != nil {
-			return err
-		}
-		_, err = c.send(proto.KindEvent, body, false)
+		c.eventMu.Lock()
+		defer c.eventMu.Unlock()
+		return c.sendChanges(toNodeJSON(nodes))
+	}
+}
+
+// The count limit alone cannot bound an event with long or escaped paths.
+// Split before sending anything that would poison this connection.
+func (c *Client) sendChanges(nodes []proto.NodeJSON) error {
+	body, err := json.Marshal(proto.EventBody{Seq: c.eventSeq + 1, Nodes: nodes})
+	if err != nil {
 		return err
 	}
+	if len(body)+128 > proto.MaxPayload {
+		if len(nodes) == 1 {
+			return fmt.Errorf("client: event node exceeds frame limit")
+		}
+		mid := len(nodes) / 2
+		if err := c.sendChanges(nodes[:mid]); err != nil {
+			return err
+		}
+		return c.sendChanges(nodes[mid:])
+	}
+	if _, err := c.send(proto.KindEvent, body, false); err != nil {
+		return err
+	}
+	c.eventSeq++
+	return nil
 }
 
 // StartSync registers filesystem watches before uploading the initial tree.
@@ -222,7 +241,7 @@ type watchRoot struct {
 // written and closed is reported once with its final size.
 //
 // The window is short enough that an interactive change is still pushed in a
-// blink, and the count bound keeps one batch far below the wire's frame limit.
+// blink. The publisher also splits batches by their encoded byte length.
 const (
 	eventBatchWindow = 50 * time.Millisecond
 	maxEventBatch    = 512
@@ -255,10 +274,13 @@ type watch struct {
 	// On macOS the write may precede registration of a new file with kqueue.
 	// Remember creations until flush so we can report the completed write.
 	created map[string]string
-	pending map[string]node.Node
-	order   []string
-	timer   *time.Timer
-	timerC  <-chan time.Time
+	// Directory tombstones must survive a same-window recreation to
+	// remove descendants that no longer appear in the replacement.
+	replaced map[string]bool
+	pending  map[string]node.Node
+	order    []string
+	timer    *time.Timer
+	timerC   <-chan time.Time
 
 	roots []watchRoot
 	done  chan struct{}
@@ -465,14 +487,9 @@ func (w *watch) handle(ev fsnotify.Event) {
 		return
 	}
 
-	// A removed path is reported as an instruction to drop it, and nothing
-	// about it can be read: it is gone, and the size and mtime a stat would
-	// return belong to whatever comes next at that name, if anything.
-	if ev.Op&fsnotify.Remove != 0 || ev.Op&fsnotify.Rename != 0 {
-		w.enqueue([]node.Node{{Path: rel, Kind: node.KindDeleted}})
-		return
-	}
-
+	// By the time a queued delete is handled a new entry may occupy the
+	// name (atomic save, or a rebuild). Publish the current occupant.
+	removed := ev.Has(fsnotify.Remove) || ev.Has(fsnotify.Rename)
 	info, err := w.sh.lookup(ev.Name)
 	if err != nil {
 		// The event names something that is already gone, so it is a removal
@@ -496,8 +513,14 @@ func (w *watch) handle(ev fsnotify.Event) {
 		return
 	}
 	if info.IsDir() {
-		w.enqueue([]node.Node{nodeFromInfo(rel, info)})
-		if ev.Op&fsnotify.Create != 0 {
+		dir := nodeFromInfo(rel, info)
+		old, known := w.known[rel]
+		replaced := known && (old.Kind != node.KindDir || (old.Ino != 0 && dir.Ino != 0 && (old.Ino != dir.Ino || old.Dev != dir.Dev)))
+		if removed || replaced {
+			w.enqueue([]node.Node{{Path: rel, Kind: node.KindDeleted}})
+		}
+		w.enqueue([]node.Node{dir})
+		if removed || replaced || ev.Has(fsnotify.Create) {
 			// Watch the new directory and report what is already inside it.
 			//
 			// Adding a watch takes effect from the moment it lands, so anything
@@ -542,6 +565,22 @@ func (w *watch) enqueue(nodes []node.Node) {
 		return
 	}
 	for _, n := range nodes {
+		old, known := w.known[n.Path]
+		if known && old.Kind == node.KindDir && (n.Kind != node.KindDir || (old.Ino != 0 && n.Ino != 0 && (old.Ino != n.Ino || old.Dev != n.Dev))) {
+			if w.replaced == nil {
+				w.replaced = map[string]bool{}
+			}
+			w.replaced[n.Path] = true
+		}
+		if n.Kind == node.KindDeleted && (w.replaced[n.Path] || w.pending[n.Path].Kind == node.KindDir) {
+			for p := range w.pending {
+				if strings.HasPrefix(p, n.Path+"/") {
+					delete(w.pending, p)
+					delete(w.created, p)
+					delete(w.replaced, p)
+				}
+			}
+		}
 		w.pending[n.Path] = n
 		w.order = append(w.order, n.Path)
 	}
@@ -558,7 +597,7 @@ func (w *watch) enqueue(nodes []node.Node) {
 	}
 }
 
-// flush sends the open batch, in last-change order and with one node per path.
+// flush sends the latest state of each path, preserving directory replacements.
 //
 // Walking order backwards and keeping the first occurrence of each path is what
 // gives "latest state, latest position": a path that was created and then
@@ -584,9 +623,10 @@ func (w *watch) flush() {
 		if n.Kind != node.KindFile {
 			continue
 		}
-		if info, err := w.sh.lookup(path); err == nil && info.Mode().IsRegular() {
-			n = nodeFromInfo(rel, info)
-			w.pending[rel] = n
+		if info, err := w.sh.lookup(path); err == nil {
+			w.pending[rel] = nodeFromInfo(rel, info)
+		} else if os.IsNotExist(err) {
+			w.pending[rel] = node.Node{Path: rel, Kind: node.KindDeleted}
 		}
 	}
 	clear(w.created)
@@ -599,7 +639,9 @@ func (w *watch) flush() {
 			continue
 		}
 		seen[p] = struct{}{}
-		reverse = append(reverse, w.pending[p])
+		if n, ok := w.pending[p]; ok {
+			reverse = append(reverse, n)
+		}
 	}
 	nodes := make([]node.Node, len(reverse))
 	for i := range reverse {
@@ -608,6 +650,20 @@ func (w *watch) flush() {
 	clear(w.pending)
 	w.order = w.order[:0]
 	nodes = dropUnderDeleted(nodes)
+	// Repeated directory updates can follow their children. Always revive
+	// parents first, keeping last-change order among siblings.
+	sort.SliceStable(nodes, func(i, j int) bool { return strings.Count(nodes[i].Path, "/") < strings.Count(nodes[j].Path, "/") })
+	if len(w.replaced) > 0 {
+		ordered := make([]node.Node, 0, len(nodes)+len(w.replaced))
+		for _, n := range nodes {
+			if w.replaced[n.Path] && n.Kind != node.KindDeleted {
+				ordered = append(ordered, node.Node{Path: n.Path, Kind: node.KindDeleted})
+			}
+			ordered = append(ordered, n)
+		}
+		nodes = ordered
+		clear(w.replaced)
+	}
 
 	if len(nodes) > 0 {
 		if err := w.emit(nodes); err != nil {
@@ -641,7 +697,7 @@ func dropUnderDeleted(nodes []node.Node) []node.Node {
 				break
 			}
 			p = p[:i]
-			if anc, ok := byPath[p]; ok && anc.Kind == node.KindDeleted {
+			if anc, ok := byPath[p]; ok && anc.Kind != node.KindDir {
 				shadowed = true
 				break
 			}

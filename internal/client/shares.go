@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ispengya/peerfold/internal/logging"
@@ -26,6 +27,8 @@ import (
 // tree is mounted inside a shared directory, that subtree feeds back into the
 // index. Keeping it out is what stops the recursion.
 type Shares struct {
+	// Copies passed to the scanner, watcher and writer share this registry.
+	staging     *sync.Map
 	context     context.Context
 	progress    func()
 	onDirectory func(string)
@@ -48,7 +51,7 @@ func NewShares(pairs []string, exclude []string) (Shares, error) {
 // NewSharesWithPatterns adds per-share relative glob rules without changing
 // the literal absolute exclusions accepted by NewShares and the CLI.
 func NewSharesWithPatterns(pairs []string, exclude []string, patterns map[string][]string) (Shares, error) {
-	sh := Shares{roots: make(map[string]string, len(pairs)), identities: make(map[string]os.FileInfo, len(pairs))}
+	sh := Shares{staging: new(sync.Map), roots: make(map[string]string, len(pairs)), identities: make(map[string]os.FileInfo, len(pairs))}
 	for _, pair := range pairs {
 		name, root, ok := strings.Cut(pair, "=")
 		if !ok {
@@ -147,6 +150,11 @@ func (s Shares) Names() []string {
 // one. The second case matters: an exclusion that only matched its own root
 // would still index everything under it.
 func (s Shares) Excluded(abs string) bool {
+	if s.staging != nil && strings.HasSuffix(abs, tempSuffix) {
+		if _, active := s.staging.Load(filepath.Clean(abs)); active {
+			return true
+		}
+	}
 	for _, e := range s.excluded {
 		if node.IsUnder(e, abs) {
 			return true

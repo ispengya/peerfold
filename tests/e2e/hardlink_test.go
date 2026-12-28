@@ -109,3 +109,49 @@ func TestHardLinkPublishesPendingEmptySource(t *testing.T) {
 		t.Fatal(c)
 	}
 }
+
+func TestUnlinkReplicatesSurvivingLinkCount(t *testing.T) {
+	s, addr := startServer(t)
+	root := share(t, "S", map[string]string{"a": "original"})
+	join(t, addr, "owner", "S="+root)
+	newMount := func() *mount.Mount {
+		v, err := viewer.Dial(addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := mount.New(mount.NewPooledViewerCaller(v, 2), mount.DefaultOptions())
+		t.Cleanup(func() { m.Close() })
+		if err := m.SyncMetadata(); err != nil {
+			t.Fatal(err)
+		}
+		m.StartWatch()
+		return m
+	}
+	a, b := newMount(), newMount()
+	const p = "/owner/S/a"
+	linkCount := func(m *mount.Mount, want uint32) bool {
+		var st mount.Stat
+		return m.Getattr(p, &st, 0) == 0 && uint32(st.Nlink) == want
+	}
+	for i, name := range []string{"/owner/S/b", "/owner/S/c"} {
+		if c := a.Link(p, name); c != 0 {
+			t.Fatal(c)
+		}
+		waitFor(t, "link count", func() bool { return linkCount(b, uint32(i+2)) })
+	}
+	for i, name := range []string{"/owner/S/b", "/owner/S/c"} {
+		if c := a.Unlink(name); c != 0 {
+			t.Fatal(c)
+		}
+		want := uint32(2 - i)
+		if n, ok := s.Index().Lookup("owner", "S/a"); !ok || n.Nlink != want {
+			t.Fatalf("stale server link count: %+v", n)
+		}
+		waitFor(t, "surviving aliases", func() bool { return linkCount(a, want) && linkCount(b, want) })
+	}
+	fh, c := b.Open(p, mount.OReadWrite)
+	if c != 0 {
+		t.Fatalf("surviving file remained read-only: %d", c)
+	}
+	b.Release(p, fh)
+}

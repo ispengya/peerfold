@@ -30,12 +30,20 @@ func (m *FS) ensureRevision(h *openFile) error {
 	if err != nil {
 		return err
 	}
+	// Only Create can reserve a missing name. A stale open must never
+	// treat an absent revision as an existing zero-length file.
+	if revision == "" {
+		return errNotFound
+	}
 	size, err := proto.RevisionSize(revision)
 	if err != nil {
 		return err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if h.fh != 0 && m.files[h.fh] != h {
+		return fmt.Errorf("file handle retired while reading revision")
+	}
 	if h.path != path {
 		return fmt.Errorf("path changed while reading revision")
 	}

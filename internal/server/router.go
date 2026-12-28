@@ -320,10 +320,11 @@ func pumpStream(from *proto.Conn, fromID uint64, body *[]byte, onEvent func(prot
 // The error is carried separately from the envelope rather than flattened into
 // its Err field, so the waiter can still recognise it: a caller that wants to
 // know whether the owner is offline needs the value, not a sentence about it.
-func (r *Router) settle(name string, id uint64, reply proto.Envelope, reason error) {
+func (r *Router) settle(name string, expected *clientLink, id uint64, reply proto.Envelope, reason error) {
 	r.mu.Lock()
 	link, ok := r.clients[name]
-	if !ok {
+	// Request IDs restart at one on every connection.
+	if !ok || link != expected {
 		r.mu.Unlock()
 		return
 	}
@@ -410,7 +411,7 @@ func (r *Router) Send(ctx context.Context, client string, env proto.Envelope) (p
 
 	env.ID = id
 	if err := link.conn.Send(env); err != nil {
-		r.settle(client, id, proto.Envelope{ID: env.ID, Kind: env.Kind, Err: err.Error()}, err)
+		r.settle(client, link, id, proto.Envelope{ID: env.ID, Kind: env.Kind, Err: err.Error()}, err)
 		return proto.Envelope{}, nil, fmt.Errorf("server: forward to %q: %w", client, err)
 	}
 
@@ -426,7 +427,7 @@ func (r *Router) Send(ctx context.Context, client string, env proto.Envelope) (p
 		}
 		return got.env, content, nil
 	case <-ctx.Done():
-		r.settle(client, id, proto.Envelope{ID: env.ID, Kind: env.Kind, Err: ctx.Err().Error()}, ctx.Err())
+		r.settle(client, link, id, proto.Envelope{ID: env.ID, Kind: env.Kind, Err: ctx.Err().Error()}, ctx.Err())
 		return proto.Envelope{}, nil, fmt.Errorf("server: %q did not answer: %w", client, ctx.Err())
 	}
 }
@@ -462,7 +463,7 @@ func (r *Router) ForwardWrite(ctx context.Context, client string, env proto.Enve
 
 	env.ID = id
 	if err := link.conn.SendAnnounced(id, env, content); err != nil {
-		r.settle(client, id, proto.Envelope{ID: env.ID, Kind: env.Kind, Err: err.Error()}, err)
+		r.settle(client, link, id, proto.Envelope{ID: env.ID, Kind: env.Kind, Err: err.Error()}, err)
 		return proto.Envelope{}, fmt.Errorf("server: forward to %q: %w", client, err)
 	}
 
@@ -476,7 +477,7 @@ func (r *Router) ForwardWrite(ctx context.Context, client string, env proto.Enve
 		}
 		return got.env, nil
 	case <-ctx.Done():
-		r.settle(client, id, proto.Envelope{ID: env.ID, Kind: env.Kind, Err: ctx.Err().Error()}, ctx.Err())
+		r.settle(client, link, id, proto.Envelope{ID: env.ID, Kind: env.Kind, Err: ctx.Err().Error()}, ctx.Err())
 		return proto.Envelope{}, fmt.Errorf("server: %q did not answer: %w", client, ctx.Err())
 	}
 }

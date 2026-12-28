@@ -326,7 +326,7 @@ func (m *FS) deletedAncestorLocked(p string) bool {
 		if err != nil {
 			return false
 		}
-		if ev, ok := m.events[parent]; ok && ev.Kind == node.KindDeleted {
+		if ev, ok := m.events[parent]; ok && ev.Kind != node.KindDir {
 			return true
 		}
 		p = parent
@@ -354,7 +354,7 @@ func Clean(p string) (string, error) {
 	// root, but it does so silently. Reject the attempt instead of quietly
 	// serving a different path: a caller that asked for ".." is either buggy
 	// or hostile, and neither should be answered with a plausible-looking file.
-	for _, seg := range strings.Split(p, "/") {
+	for seg := range strings.SplitSeq(p, "/") {
 		if seg == ".." {
 			return "", errStr("mount: path escapes the root: " + p)
 		}

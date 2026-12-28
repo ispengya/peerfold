@@ -310,6 +310,12 @@ func (m *FS) flushWithDurability(fh uint64, durable bool) int {
 			return -EIO
 		}
 	}
+	// A watcher may have dropped the just-loaded base while the lock was
+	// released. Never turn that invalidation into a zero-filled durable save.
+	if durable && h.isClean() && h.needsSync && !h.loaded {
+		m.mu.Unlock()
+		return -EIO
+	}
 	snapshot, err := m.snapshotLocked(h)
 	if err != nil {
 		m.mu.Unlock()

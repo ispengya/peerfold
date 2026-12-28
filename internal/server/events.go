@@ -200,7 +200,17 @@ func (q *watchQueue) run(s *eventHub) {
 				}
 				env = proto.Envelope{Kind: proto.KindEvent, Body: []byte("{\"resync\":true}")}
 			}
-			sent := q.conn.SendWithin(env, s.broadcastTimeout) == nil
+			err := q.conn.SendWithin(env, s.broadcastTimeout)
+			// A failed frame write poisons proto.Conn. If this was the last
+			// change, waiting for another send would leave an indefinitely stale
+			// mount. Disconnect so its supervisor can recover from a snapshot.
+			if err != nil && q.requireResync {
+				logging.Errorf("server: watch delivery failed, reconnect required: %v", err)
+				q.stop()
+				_ = q.conn.Close()
+				return
+			}
+			sent := err == nil
 
 			s.mu.Lock()
 			if sent {
@@ -227,9 +237,6 @@ func (q *watchQueue) run(s *eventHub) {
 			s.mu.Unlock()
 			if retire {
 				q.stop()
-				if q.requireResync {
-					_ = q.conn.Close()
-				}
 				return
 			}
 		}

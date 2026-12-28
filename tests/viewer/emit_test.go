@@ -225,3 +225,13 @@ func TestEmitAndCloseCannotMeetOnAClosedChannel(t *testing.T) {
 	// Publishing after Close is a no-op, not a send on a closed channel.
 	v.emit([]node.Node{{Path: "win/Documents/z.txt"}})
 }
+
+func TestResetPreservesSnapshotBoundary(t *testing.T) {
+	v := &Viewer{events: make(chan Event, 1)}
+	v.emitSeq(6, nil)
+	body, _ := json.Marshal(proto.EventBody{Seq: 7, Resync: true})
+	v.publishEvent(proto.Envelope{Body: body})
+	if e := <-v.events; !e.Resync || e.Seq != 7 {
+		t.Fatal(e)
+	}
+}

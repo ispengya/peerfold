@@ -58,6 +58,11 @@ func (ix *Index) Apply(client string, nodes []node.Node) {
 			ix.removeLocked(client, n.Path)
 			continue
 		}
+		// A replacement may arrive as a single upsert. A file or link
+		// must never keep the old directory's children.
+		if n.Kind != node.KindDir && len(ix.kids[client][n.Path]) != 0 {
+			ix.removeLocked(client, n.Path)
+		}
 		if ix.clients == nil {
 			ix.clients = make(map[string]map[string]node.Node)
 		}
@@ -70,7 +75,11 @@ func (ix *Index) Apply(client string, nodes []node.Node) {
 			// Index implicit ancestors too: removal must include a subtree even
 			// when a peer published a child before its parent.
 			for child := n.Path; child != ""; child = parentOf(child) {
-				ix.addKidLocked(client, parentOf(child), child)
+				parent := parentOf(child)
+				if _, linked := ix.kids[client][parent][child]; linked {
+					break
+				}
+				ix.addKidLocked(client, parent, child)
 			}
 		}
 		m[n.Path] = n
@@ -231,7 +240,7 @@ func (ix *Index) Children(client, dir string) ([]node.Node, error) {
 	if !ok {
 		return nil, ErrNotFound
 	}
-	if parent.Kind == node.KindFile {
+	if parent.Kind != node.KindDir {
 		return nil, ErrNotDir
 	}
 
@@ -305,4 +314,49 @@ func (ix *Index) Snapshot() map[string][]node.Node {
 		out[owner] = nodes
 	}
 	return out
+}
+
+// Descendants returns a parent-first copy of the entries below path, including
+// branches whose intermediate directories have yet to arrive. Callers serialize
+// the subsequent rename with other mutations using their metadata lock.
+func (ix *Index) Descendants(client, path string) []node.Node {
+	ix.mu.RLock()
+	defer ix.mu.RUnlock()
+	dirs, entries := ix.kids[client], ix.clients[client]
+	var out []node.Node
+	pending := []string{path}
+	for len(pending) > 0 {
+		p := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		for child := range dirs[p] {
+			if n, ok := entries[child]; ok {
+				out = append(out, n)
+			}
+			if len(dirs[child]) != 0 {
+				pending = append(pending, child)
+			}
+		}
+	}
+	return out
+}
+
+// LinkedPeers returns other known names for the same hard-linked file. The
+// scan is confined to hard-link mutations. Ordinary unlinks only do a lookup.
+// Paths in a mount replica also include the owner, so limit the search to the
+// given namespace. This is metadata only, never an authorization check.
+func (ix *Index) LinkedPeers(client, path, prefix string) []node.Node {
+	ix.mu.RLock()
+	defer ix.mu.RUnlock()
+	entries := ix.clients[client]
+	file, ok := entries[path]
+	if !ok || file.Kind != node.KindFile || file.Nlink < 2 || file.Ino == 0 {
+		return nil
+	}
+	var peers []node.Node
+	for name, n := range entries {
+		if name != path && n.Kind == node.KindFile && n.Dev == file.Dev && n.Ino == file.Ino && strings.HasPrefix(name, prefix) {
+			peers = append(peers, n)
+		}
+	}
+	return peers
 }

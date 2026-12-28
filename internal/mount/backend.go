@@ -206,14 +206,22 @@ func (c *viewerCaller) Snapshot() ([]node.Node, uint64, error) {
 }
 
 func (c *viewerCaller) Metadata(path string) (node.Node, error) {
-	// The primary serializes metadata mutations with watch delivery.
+	if c.pool != nil {
+		return c.pool.Metadata(toIndexPath(path))
+	}
 	return c.v.Metadata(toIndexPath(path))
 }
 
 func (c *viewerCaller) CreateFile(path string, exclusive bool) (node.Node, error) {
+	if c.pool != nil {
+		return c.pool.CreateFile(toIndexPath(path), exclusive)
+	}
 	return c.v.CreateFile(toIndexPath(path), exclusive)
 }
 
 func (c *viewerCaller) Chmod(path string, mode uint32) error {
+	if c.pool != nil {
+		return c.pool.Chmod(toIndexPath(path), mode)
+	}
 	return c.v.Chmod(toIndexPath(path), mode)
 }

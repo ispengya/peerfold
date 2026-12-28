@@ -3,10 +3,10 @@ package viewer
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/ispengya/peerfold/internal/node"
 	"io"
 	"strings"
 
+	"github.com/ispengya/peerfold/internal/node"
 	"github.com/ispengya/peerfold/internal/proto"
 )
 
@@ -216,4 +216,32 @@ func (v *Viewer) Chmod(path string, mode uint32) error {
 	}
 	body, _ := json.Marshal(proto.ChmodBody{Client: client, Path: rest, Mode: mode})
 	return v.stream(func() error { return v.writeRequest(proto.KindChmod, body, "chmod "+path) })
+}
+
+func (p *ConnPool) Metadata(path string) (node.Node, error) {
+	v, err := p.acquire()
+	if err != nil {
+		return node.Node{}, err
+	}
+	n, err := v.Metadata(path)
+	p.release(v, err)
+	return n, err
+}
+func (p *ConnPool) CreateFile(path string, exclusive bool) (node.Node, error) {
+	v, err := p.acquire()
+	if err != nil {
+		return node.Node{}, err
+	}
+	n, err := v.CreateFile(path, exclusive)
+	p.release(v, err)
+	return n, err
+}
+func (p *ConnPool) Chmod(path string, mode uint32) error {
+	v, err := p.acquire()
+	if err != nil {
+		return err
+	}
+	err = v.Chmod(path, mode)
+	p.release(v, err)
+	return err
 }

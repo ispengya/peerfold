@@ -123,21 +123,24 @@ func (m *FS) adopt(c Backend) {
 	// Before the swap: this is the loop reading the caller that is about to be
 	// replaced.
 	m.stopWatch()
+	// Link and Symlink resolve metadata with namespaceMu held. Take the
+	// same order here and keep writes out until dirty handles are fenced.
+	m.namespaceMu.Lock()
 	m.metadataSync.Lock()
-	defer m.metadataSync.Unlock()
 
 	m.mu.Lock()
 	old := m.caller
 	m.caller = c
 	m.metadata = nil
 	m.metadataNumbered = false
-	m.isDisconnected = false
+	m.isDisconnected = true
 	// The new connection has thrown away everything the old one told us. The
 	// table goes first, so a lookup racing this call cannot see a path from the
 	// old connection described as if it came from the new one.
-	for k := range m.events {
-		delete(m.events, k)
-	}
+	clear(m.events)
+	clear(m.pendingPaths)
+	clear(m.pendingContent)
+	clear(m.pendingUploaded)
 	m.lastSeq = 0
 	clear(m.localCommits)
 	m.mu.Unlock()
@@ -152,7 +155,15 @@ func (m *FS) adopt(c Backend) {
 
 	m.directories.clearListings()
 	m.cache.clear()
-	m.discardDirtyOnDisconnect()
+	m.metadataSync.Unlock()
+	notify := m.fenceDirtyHandles()
+	m.mu.Lock()
+	m.isDisconnected = false
+	m.mu.Unlock()
+	m.namespaceMu.Unlock()
+	if notify != nil {
+		notify()
+	}
 	m.invalidateAll()
 	m.startWatch()
 }
@@ -161,12 +172,20 @@ func (m *FS) adopt(c Backend) {
 // Backends without versioning or a recovery directory use the legacy discard
 // notification path below.
 func (m *FS) discardDirtyOnDisconnect() {
+	m.namespaceMu.Lock()
+	notify := m.fenceDirtyHandles()
+	m.namespaceMu.Unlock()
+	if notify != nil {
+		notify()
+	}
+}
+
+// The caller holds namespaceMu. Run external discard callbacks after unlock.
+func (m *FS) fenceDirtyHandles() func() {
 	// Production mounts retain versioned edits across reconnect. They must not
 	// be replayed automatically against a possibly changed owner.
 	_, versioned := m.call().(VersionedBackend)
 	if m.opts.RecoveryDir != "" || versioned {
-		m.namespaceMu.Lock()
-		defer m.namespaceMu.Unlock()
 		m.mu.Lock()
 		var handles []uint64
 		for fh, h := range m.files {
@@ -184,41 +203,35 @@ func (m *FS) discardDirtyOnDisconnect() {
 		if len(handles) > 0 {
 			log.Printf("mount: retained %d unsaved handle(s) after disconnect; review recovery copies before saving", len(handles))
 		}
-		return
+		return nil
 	}
 	m.mu.Lock()
 	paths := make([]string, 0, len(m.files))
 	for _, h := range m.files {
 		if !h.isClean() {
 			paths = append(paths, h.path)
-			h.version++
-			h.dirtyVersion = h.version
-			h.dirty = false
-			buf := h.content()
-			for i := range buf {
-				buf[i] = 0
-			}
-			delete(m.files, h.fh)
-			m.cache.unbindLocked(h.fh)
+			m.closeHandle(h.fh)
 		}
 	}
 	hook := m.onDiscard
 	m.mu.Unlock()
 
-	seen := make(map[string]struct{}, len(paths))
-	for _, p := range paths {
-		if _, once := seen[p]; once {
-			continue
+	return func() {
+		seen := make(map[string]struct{}, len(paths))
+		for _, p := range paths {
+			if _, once := seen[p]; once {
+				continue
+			}
+			seen[p] = struct{}{}
+			if hook != nil {
+				hook(p)
+			}
 		}
-		seen[p] = struct{}{}
-		if hook != nil {
-			hook(p)
+		if len(paths) > 0 {
+			log.Printf("mount: the connection was lost with %d unflushed file(s); "+
+				"their unsaved contents were discarded and the owners' copies are "+
+				"unchanged", len(paths))
 		}
-	}
-	if len(paths) > 0 {
-		log.Printf("mount: the connection was lost with %d unflushed file(s); "+
-			"their unsaved contents were discarded and the owners' copies are "+
-			"unchanged", len(paths))
 	}
 }
 

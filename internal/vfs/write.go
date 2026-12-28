@@ -22,43 +22,6 @@ import (
 // A symlink at the path is refused with ELOOP, the same as everywhere else. A
 // directory is EISDIR, because a writable handle on a directory would have to
 // answer writes that have no meaning.
-// pendingCreate reports whether a handle is currently open at the path but the
-// index does not know the file yet.
-//
-// It is used only by the adapter's immediate post-create attribute query. The
-// wire is authoritative for every other lookup, so a stale pending handle must
-// not answer ordinary reads, opens, or listings.
-func (m *FS) pendingCreate(path string) bool {
-	cleaned, err := Clean(path)
-	if err != nil {
-		return false
-	}
-	if m.offline() {
-		return false
-	}
-	m.mu.Lock()
-	if _, pending := m.pendingPaths[cleaned]; pending {
-		m.mu.Unlock()
-		return true
-	}
-	var open bool
-	for _, h := range m.files {
-		if h.path == cleaned {
-			open = true
-			break
-		}
-	}
-	m.mu.Unlock()
-	if open {
-		// An open handle makes the immediate post-open attribute query the owner's
-		// authoritative answer rather than a stale negative lookup. This is the
-		// same window as a newly created name, and the adapter uses it only for
-		// the one callback WinFsp issues immediately after Create/Open.
-		return true
-	}
-	return false
-}
-
 func (m *FS) Create(path string, mode uint32, access int) (uint64, int) {
 	return m.CreateWithFlags(path, mode, access, false)
 }
@@ -76,7 +39,7 @@ func (m *FS) CreateWithFlags(path string, mode uint32, access int, exclusive boo
 	// A directory opened through the file-open callback must be refused before
 	// cgofuse writes a handle into WinFsp's per-open context. Opendir owns
 	// directory handles; Open must not invent one.
-	if m.pendingDirectory(cleaned) && m.isDirPath(cleaned) {
+	if m.pendingDirectory(cleaned) {
 		return 0, -EISDIR
 	}
 	// The parent lookup enforces the shape of the path: a missing parent is
@@ -94,8 +57,8 @@ func (m *FS) CreateWithFlags(path string, mode uint32, access int, exclusive boo
 	// holding the mount's lock while waiting on the wire is the deadlock this
 	// package avoids everywhere else.
 	existing, lookupCode := m.lookup(cleaned)
-	if lookupCode == -ELOOP {
-		return 0, -ELOOP
+	if lookupCode != 0 && lookupCode != -ENOENT {
+		return 0, lookupCode
 	}
 	if lookupCode == 0 && existing.Kind == node.KindDir {
 		return 0, -EISDIR
@@ -111,6 +74,15 @@ func (m *FS) CreateWithFlags(path string, mode uint32, access int, exclusive boo
 		if err != nil {
 			return 0, errnoFor(err)
 		}
+		if n.Kind == node.KindSymlink {
+			return 0, -ELOOP
+		}
+		if n.Kind == node.KindDir {
+			return 0, -EISDIR
+		}
+		if n.Nlink > 1 {
+			return 0, -EOPNOTSUPP
+		}
 		n.Path = cleaned
 		existing, lookupCode = n, 0
 		created = &n
@@ -123,12 +95,12 @@ func (m *FS) CreateWithFlags(path string, mode uint32, access int, exclusive boo
 	var revision string
 	versioned, hasVersions := m.call().(VersionedBackend)
 	if hasVersions {
-		if lookupCode != 0 && lookupCode != -ENOENT {
-			return 0, lookupCode
-		}
 		revision, err = versioned.Revision(cleaned)
 		if err != nil {
 			return 0, errnoFor(err)
+		}
+		if revision == "" && lookupCode == 0 {
+			return 0, -ENOENT
 		}
 	}
 	m.mu.Lock()
@@ -191,6 +163,7 @@ func (m *FS) CreateWithFlags(path string, mode uint32, access int, exclusive boo
 	delete(m.events, cleaned)
 	delete(m.localCommits, cleaned)
 	if created != nil {
+		m.cache.invalidate(cleaned)
 		m.events[cleaned] = *created
 		m.localCommits[cleaned] = *created
 		m.replicaApplyLocked(*created)
@@ -245,6 +218,11 @@ func (m *FS) Write(path string, buf []byte, off int64, fh uint64) int {
 		// has to become a whole-file upload. writeThroughPath handles that via
 		// the pending table, so the fallback is reached below without holding
 		// the handle lock.
+		// A retired production handle must never become a path-based
+		// write to a replacement file with the same name.
+		if _, versioned := m.call().(VersionedBackend); versioned && fh != 0 && fh != noHandle {
+			return -EBADF
+		}
 		if fh != noHandle {
 			return m.writeThroughPath(path, buf, off)
 		}
@@ -309,6 +287,10 @@ func (m *FS) Write(path string, buf []byte, off int64, fh uint64) int {
 		if h.readOnly {
 			m.mu.Unlock()
 			return -EBADF
+		}
+		if !h.loaded { // invalidated after ensureLoaded returned
+			m.mu.Unlock()
+			return -EIO
 		}
 	}
 	// The handle records a write as a status, where zero means it was taken. The
@@ -406,6 +388,11 @@ func (m *FS) writeThroughPath(path string, buf []byte, off int64) int {
 	}
 
 	m.mu.Lock()
+	if m.files[fh] != h || !h.loaded {
+		m.closeHandle(fh)
+		m.mu.Unlock()
+		return -EIO
+	}
 	if err := m.prepareBufferLocked(h, max(h.size, off+int64(len(buf)))); err != nil {
 		m.closeHandle(fh)
 		m.mu.Unlock()
@@ -661,6 +648,10 @@ func (m *FS) Truncate(path string, size int64, fh uint64) int {
 			m.mu.Unlock()
 			return -EBADF
 		}
+		if size > 0 && !h.loaded && h.isClean() {
+			m.mu.Unlock()
+			return -EIO
+		}
 		if err := m.prepareBufferLocked(h, size); err != nil {
 			m.mu.Unlock()
 			return -ENOSPC
@@ -671,6 +662,9 @@ func (m *FS) Truncate(path string, size int64, fh uint64) int {
 	}
 	m.mu.Unlock()
 	m.namespaceMu.RUnlock()
+	if _, versioned := m.call().(VersionedBackend); versioned && fh != 0 && fh != noHandle {
+		return -EBADF
+	}
 
 	cleaned, err := Clean(path)
 	if err != nil {
@@ -712,6 +706,11 @@ func (m *FS) Truncate(path string, size int64, fh uint64) int {
 	}
 
 	m.mu.Lock()
+	if m.files[tmp] != th || (size > 0 && !th.loaded) {
+		m.closeHandle(tmp)
+		m.mu.Unlock()
+		return -EIO
+	}
 	if err := m.prepareBufferLocked(th, size); err != nil {
 		m.closeHandle(tmp)
 		m.mu.Unlock()
@@ -973,6 +972,12 @@ func (m *FS) Unlink(path string) int {
 	}
 	m.mu.Unlock()
 
+	var peers []node.Node
+	if ix := m.replica(); ix != nil {
+		key := strings.TrimPrefix(cleaned, "/")
+		owner, _ := node.SplitFirst(key)
+		peers = ix.LinkedPeers("tree", key, owner+"/")
+	}
 	if err := m.call().Remove(cleaned); err != nil && errnoFor(err) != -ENOENT {
 		return errnoFor(err)
 	}
@@ -989,8 +994,11 @@ func (m *FS) Unlink(path string) int {
 	// The owner's watch event arrives a round trip later. Until then the
 	// server's index still lists this name, so the tombstone is what keeps
 	// lookup and Readdir from bringing it back.
-	m.events[cleaned] = node.Node{Path: cleaned, Kind: node.KindDeleted}
+	m.removeMetadataLocked(cleaned)
 	m.mu.Unlock()
+	for _, peer := range peers {
+		m.refreshMetadataAfterMutation(fusePath(peer.Path))
+	}
 	m.cache.invalidate(cleaned)
 	m.directories.invalidateListings(cleaned)
 	return 0
@@ -1014,9 +1022,12 @@ func (m *FS) Rmdir(path string) int {
 		return -EPERM
 	}
 	m.mu.Lock()
-	_, pending := m.pendingPaths[cleaned]
+	pendingKind, pending := m.pendingPaths[cleaned]
 	m.mu.Unlock()
 	if pending {
+		if pendingKind != node.KindDir {
+			return -ENOTDIR
+		}
 		// The directory was created through this mount but has not reached the
 		// owner's index yet. Removing it through the wire would be an ENOENT
 		// even though the caller is removing the directory it just created.
@@ -1026,7 +1037,7 @@ func (m *FS) Rmdir(path string) int {
 		m.mu.Lock()
 		delete(m.pendingPaths, cleaned)
 		delete(m.pendingContent, cleaned)
-		m.events[cleaned] = node.Node{Path: cleaned, Kind: node.KindDeleted}
+		m.removeMetadataLocked(cleaned)
 		m.mu.Unlock()
 		m.cache.invalidate(cleaned)
 		m.directories.invalidateListings(cleaned)
@@ -1045,7 +1056,7 @@ func (m *FS) Rmdir(path string) int {
 		return errnoFor(err)
 	}
 	m.mu.Lock()
-	m.events[cleaned] = node.Node{Path: cleaned, Kind: node.KindDeleted}
+	m.removeMetadataLocked(cleaned)
 	m.mu.Unlock()
 	m.cache.invalidateTree(cleaned)
 	m.directories.invalidateListings(cleaned)
@@ -1082,9 +1093,11 @@ func (m *FS) Rename(oldPath, newPath string) int {
 		return -EPERM
 	}
 	if oldClean == newClean {
-		// A move onto itself. POSIX says this is a success and leaves the file
-		// alone, so nothing is done and nothing is reported.
-		return 0
+		_, code := m.lookupEntry(oldClean, true)
+		return code
+	}
+	if strings.HasPrefix(newClean, oldClean+"/") {
+		return -EINVAL
 	}
 	// A name created through this mount may not be in the owner's index yet.
 	// The editor's temp-file rename arrives in that window, and resolving the
@@ -1094,7 +1107,8 @@ func (m *FS) Rename(oldPath, newPath string) int {
 	sourceSize := int64(0)
 	resolvedKind := node.KindFile
 	sourceNode := node.Node{}
-	if n, code := m.lookupEntry(oldClean, true); code == 0 {
+	n, lookupCode := m.lookupEntry(oldClean, true)
+	if lookupCode == 0 {
 		sourceSize = n.Size
 		sourceNode = n
 		resolvedKind = n.Kind
@@ -1106,10 +1120,8 @@ func (m *FS) Rename(oldPath, newPath string) int {
 		sourceFlushed = true
 	}
 	m.mu.Unlock()
-	if !sourcePending {
-		if _, present := m.kindAt(oldClean); !present {
-			return -ENOENT
-		}
+	if !sourcePending && lookupCode != 0 {
+		return lookupCode
 	}
 	// The destination must be free or a file. A directory is EISDIR: renaming
 	// a file onto a directory is a refusal on every filesystem. The lookup
@@ -1154,17 +1166,25 @@ func (m *FS) Rename(oldPath, newPath string) int {
 	m.namespaceMu.Lock()
 	defer m.namespaceMu.Unlock()
 	m.mu.Lock()
+	// All open writers must agree on the base revision. Map iteration
+	// order must never decide whether a stale editor can replace a file.
+	var openSource, openTarget string
+	var hasSource, hasTarget bool
 	for _, h := range m.files {
 		if h.path == oldClean {
 			sourceSize = h.size
-			if h.revisionKnown && sourceRevision != nil {
-				value := h.revision
-				sourceRevision = &value
-			}
 		}
-		if h.path == newClean && h.revisionKnown && targetRevision != nil {
-			value := h.revision
-			targetRevision = &value
+		if h.revisionKnown && sourceRevision != nil && (h.path == oldClean || h.path == newClean) {
+			if (h.path == oldClean && hasSource && openSource != h.revision) ||
+				(h.path == newClean && hasTarget && openTarget != h.revision) {
+				m.mu.Unlock()
+				return -EIO
+			}
+			if h.path == oldClean {
+				openSource, hasSource = h.revision, true
+			} else {
+				openTarget, hasTarget = h.revision, true
+			}
 		}
 		if (h.path == oldClean || strings.HasPrefix(h.path, oldClean+"/") || h.path == newClean) && !h.isClean() {
 			m.mu.Unlock()
@@ -1172,6 +1192,20 @@ func (m *FS) Rename(oldPath, newPath string) int {
 		}
 	}
 	m.mu.Unlock()
+
+	if hasSource {
+		sourceRevision = &openSource
+	}
+	if hasTarget {
+		targetRevision = &openTarget
+	}
+	if sourceRevision != nil {
+		size, err := proto.RevisionSize(*sourceRevision)
+		if err != nil {
+			return -EIO
+		}
+		sourceSize = size
+	}
 
 	// The wire is authoritative for a name the owner knows. A name in the index
 	// is known; a name this mount created becomes known when its create reaches
@@ -1241,6 +1275,9 @@ func (m *FS) Rename(oldPath, newPath string) int {
 			h.contentSize = sourceSize
 			h.loaded = sourceSize == 0
 			h.revision, h.revisionKnown = "", false
+			if sourceRevision != nil && !h.readOnly {
+				h.revision, h.revisionKnown = *sourceRevision, true
+			}
 			h.needsSync = true
 			h.version++
 			h.dirtyVersion = h.version
@@ -1264,8 +1301,13 @@ func (m *FS) Rename(oldPath, newPath string) int {
 	}
 	// The bytes under the old name now live under the new one, and the new name
 	// may have replaced a different file. Both paths' cached chunks are stale.
-	m.cache.invalidate(oldClean)
-	m.cache.invalidate(newClean)
+	if resolvedKind == node.KindDir {
+		m.cache.invalidateTree(oldClean)
+		m.cache.invalidateTree(newClean)
+	} else {
+		m.cache.invalidate(oldClean)
+		m.cache.invalidate(newClean)
+	}
 	// The source's name now lives at the destination. A destination this mount
 	// created keeps its own entry only if it was the one being replaced; a
 	// rename onto a free name leaves the destination pending, and dropping it
@@ -1293,26 +1335,7 @@ func (m *FS) Rename(oldPath, newPath string) int {
 			delete(m.pendingUploaded, p)
 		}
 	}
-	// The old name is gone on the owner, but its event has not arrived; the
-	// destination replaces whatever was there, so any tombstone must go.
-	m.events[oldClean] = node.Node{Path: oldClean, Kind: node.KindDeleted}
-	delete(m.events, newClean)
-	delete(m.localCommits, oldClean)
-	delete(m.localCommits, newClean)
-	if m.metadata != nil {
-		tree := m.metadata.Snapshot()["tree"]
-		moved := []node.Node{{Path: oldClean, Kind: node.KindDeleted}, {Path: newClean, Kind: node.KindDeleted}}
-		sourceNode.Path = newClean
-		moved = append(moved, sourceNode)
-		for _, n := range tree {
-			p := fusePath(n.Path)
-			if strings.HasPrefix(p, oldClean+"/") {
-				n.Path = newClean + strings.TrimPrefix(p, oldClean)
-				moved = append(moved, n)
-			}
-		}
-		m.replicaApplyLocked(moved...)
-	}
+	m.renameMetadataLocked(oldClean, newClean, sourceNode)
 	m.directories.invalidateListings(oldClean)
 	m.directories.invalidateListings(newClean)
 	return 0

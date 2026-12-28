@@ -151,7 +151,6 @@ func (m *FS) watchLoop(done chan struct{}, exited chan struct{}) {
 // suspect.
 func (m *FS) applyEvent(b Batch) bool {
 	m.metadataSync.Lock()
-	defer m.metadataSync.Unlock()
 	m.mu.Lock()
 
 	// A batch that arrives after the watch was stopped is dropped. The loop's
@@ -160,6 +159,7 @@ func (m *FS) applyEvent(b Batch) bool {
 	// already received.
 	if m.watchStopping {
 		m.mu.Unlock()
+		m.metadataSync.Unlock()
 		return false
 	}
 
@@ -172,6 +172,7 @@ func (m *FS) applyEvent(b Batch) bool {
 		m.mu.Lock()
 		if m.watchStopping {
 			m.mu.Unlock()
+			m.metadataSync.Unlock()
 			return false
 		}
 	}
@@ -185,6 +186,7 @@ func (m *FS) applyEvent(b Batch) bool {
 	// A snapshot already contains these queued updates.
 	if m.metadataNumbered && b.Seq != 0 && b.Seq <= m.lastSeq {
 		m.mu.Unlock()
+		m.metadataSync.Unlock()
 		return false
 	}
 	gap := false
@@ -215,6 +217,19 @@ func (m *FS) applyEvent(b Batch) bool {
 		clear(m.localCommits)
 		m.directories.clearListings()
 		gap = true
+	}
+	if gap && m.metadataNumbered {
+		// A snapshot supersedes acknowledged names. An unuploaded create
+		// still belongs to its local writer.
+		for p, kind := range m.pendingPaths {
+			_, uploaded := m.pendingUploaded[p]
+			_, buffered := m.pendingContent[p]
+			if kind != node.KindFile || uploaded || buffered {
+				delete(m.pendingPaths, p)
+			}
+		}
+		clear(m.pendingContent)
+		clear(m.pendingUploaded)
 	}
 	withdrawn := false
 	// notify collects what the kernel has to forget. The hook is called after the
@@ -266,13 +281,22 @@ func (m *FS) applyEvent(b Batch) bool {
 
 		// The path and its parent both changed as far as listings are
 		// concerned: membership, attributes, or (for a directory) children.
-		if n.Kind == node.KindDeleted {
+		removeTree := n.Kind == node.KindDeleted
+		if !removeTree && n.Kind != node.KindDir {
+			previous, ok := m.events[n.Path]
+			if !ok && m.metadata != nil {
+				previous, ok = m.metadata.Lookup("tree", strings.TrimPrefix(n.Path, "/"))
+			}
+			removeTree = ok && previous.Kind == node.KindDir
+		}
+		if removeTree {
 			// A tombstone on a directory covers its whole subtree. Descendant
 			// entries from before the deletion would otherwise answer a lookup
 			// for a path that no longer exists.
 			m.forgetSubtreeLocked(n.Path, notify)
 			removedSubtrees = append(removedSubtrees, n.Path)
-		} else {
+		}
+		if n.Kind != node.KindDeleted {
 			changed = append(changed, n)
 		}
 		delete(m.pendingPaths, n.Path)
@@ -280,22 +304,11 @@ func (m *FS) applyEvent(b Batch) bool {
 		delete(m.pendingUploaded, n.Path)
 		if n.Kind == node.KindFile {
 			for _, h := range m.files {
-				if h.path == n.Path && h.kind == node.KindFile && h.isClean() {
-					// Content invalidation alone is insufficient: an old length
-					// would truncate reads after growth or retain stale EOF after
-					// shrink. Dirty handles keep their private unsaved snapshot.
-					h.size, h.contentSize = n.Size, n.Size
-					discardSpool(h.spool)
-					h.spool = nil
-					h.writes = map[int64][]byte{}
-					h.loaded = n.Size == 0
-				}
-			}
-		}
-		if n.Nlink > 1 {
-			for _, h := range m.files {
 				if h.path == n.Path {
-					h.linked = true
+					h.refreshClean(n)
+					if n.Nlink > 1 {
+						h.linked = true
+					}
 				}
 			}
 		}
@@ -338,9 +351,11 @@ func (m *FS) applyEvent(b Batch) bool {
 		// The gap case has no list of paths to work from: every path the kernel
 		// may be caching is suspect, and the named paths in this batch are only
 		// the ones that happened to survive.
+		m.metadataSync.Unlock()
 		m.invalidateAll()
 		return withdrawn
 	}
+	m.metadataSync.Unlock()
 	if hook != nil {
 		for p := range notify {
 			hook(p)

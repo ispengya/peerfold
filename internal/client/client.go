@@ -112,6 +112,10 @@ type Client struct {
 	aggregate   bool
 	issuedToken string
 
+	// Watch restarts on this connection must continue the same sequence.
+	eventMu  sync.Mutex
+	eventSeq uint64
+
 	mu        sync.Mutex
 	onBatch   func(int)
 	nextID    uint64

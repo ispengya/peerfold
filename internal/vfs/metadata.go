@@ -115,7 +115,7 @@ func statFor(n node.Node) Stat {
 	driverIno := ino
 	if n.Ino != 0 {
 		h := fnv.New64a()
-		owner := strings.Split(strings.TrimPrefix(n.Path, "/"), "/")[0]
+		owner, _, _ := strings.Cut(strings.TrimPrefix(n.Path, "/"), "/")
 		h.Write([]byte(owner))
 		var identity [16]byte
 		binary.LittleEndian.PutUint64(identity[:8], n.Dev)
@@ -147,10 +147,10 @@ func (m *FS) Getattr(path string, st *Stat, fh uint64) int {
 	// makes FSKit fail the entire parent enumeration when it revalidates entries.
 	n, code := m.lookupEntry(path, true)
 	if code != 0 {
-		if code == -ENOENT && m.pendingCreate(path) && m.pendingStat(path, fh, st) == 0 {
+		if code == -ENOENT && m.pendingStat(path, fh, st) == 0 {
 			return 0
 		}
-		if body, ok := m.pendingContentSnapshot(path); ok {
+		if body, ok := m.pendingContentSnapshot(path); code == -ENOENT && ok {
 			// A pending file may have no index entry yet. Its uploaded body is
 			// the truth until the watcher catches up, so a Getattr immediately
 			// after Flush reports the length Windows expects rather than ENOENT.
@@ -161,7 +161,7 @@ func (m *FS) Getattr(path string, st *Stat, fh uint64) int {
 	}
 
 	m.mu.Lock()
-	if h, ok := m.handle(fh); ok && h.dirty {
+	if h, ok := m.handle(fh); ok && h.dirty && h.path == n.Path {
 		n.Size = h.size
 	}
 	m.mu.Unlock()

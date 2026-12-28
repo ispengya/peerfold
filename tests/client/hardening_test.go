@@ -2,6 +2,7 @@ package client
 
 import (
 	"encoding/json"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -141,6 +142,117 @@ func TestScanToleratesEntryDeletedAfterEnumeration(t *testing.T) {
 		}
 		return nil
 	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestScanAndWatchHideOnlyActiveStagingFile(t *testing.T) {
+	root := t.TempDir()
+	sh, err := NewShares([]string{"S=" + root}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := NewFS(sh)
+	defer files.Close()
+	user := ".peerfold-1234567890abcdef.peerfold.tmp"
+	if err := os.WriteFile(filepath.Join(root, user), []byte("user"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	w, got := newBatchWatcher(t)
+	w.sh = sh
+	w.roots = []watchRoot{{name: "S", root: root}}
+	var staged string
+	err = files.replaceAtomically("S", "saved", func(out io.Writer) error {
+		if _, err := out.Write([]byte("partial")); err != nil {
+			return err
+		}
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			return err
+		}
+		for _, item := range entries {
+			path := filepath.Join(root, item.Name())
+			if item.Name() != user {
+				staged = path
+			}
+			w.handle(fsnotify.Event{Name: path, Op: fsnotify.Create})
+		}
+		w.flush()
+		if len(*got) != 1 || (*got)[0].Path != "S/"+user {
+			t.Errorf("unexpected watch update: %+v", *got)
+		}
+		return Scan(sh, 10, func(nodes []node.Node) error {
+			if len(nodes) != 2 || nodes[1].Path != "S/"+user {
+				t.Errorf("unexpected scan: %+v", nodes)
+			}
+			return nil
+		})
+	}, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if staged == "" || sh.Excluded(staged) {
+		t.Fatalf("staging registration leaked: %q", staged)
+	}
+}
+
+func TestLateRemoveRestatsReplacement(t *testing.T) {
+	root := t.TempDir()
+	sh, err := NewShares([]string{"S=" + root}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "file")
+	if err := os.WriteFile(path, []byte("replacement"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	w, got := newBatchWatcher(t)
+	w.sh = sh
+	w.roots = []watchRoot{{name: "S", root: root}}
+	w.handle(fsnotify.Event{Name: path, Op: fsnotify.Remove})
+	w.flush()
+	if len(*got) != 1 || (*got)[0].Kind != node.KindFile || (*got)[0].Size != 11 {
+		t.Fatal(*got)
+	}
+}
+
+func TestLongWatchBatchAndRestartKeepOneSequence(t *testing.T) {
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	b.SetReadDeadline(time.Now().Add(5 * time.Second))
+	c := &Client{pc: proto.NewConn(a)}
+	reader := proto.NewConn(b)
+	nodes := make([]node.Node, 512)
+	for i := range nodes {
+		nodes[i] = node.Node{Path: "S/" + strings.Repeat("&", 500), Size: int64(i)}
+	}
+	done := make(chan error, 1)
+	go func() {
+		if err := c.eventPublisher()(nodes); err != nil {
+			done <- err
+			return
+		}
+		done <- c.eventPublisher()([]node.Node{{Path: "S/last", Size: 512}})
+	}()
+	count := 0
+	for seq := uint64(1); count <= 512; seq++ {
+		env, err := reader.RecvAny()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var event proto.EventBody
+		if err := json.Unmarshal(env.Body, &event); err != nil || event.Seq != seq {
+			t.Fatalf("seq %d want %d: %v", event.Seq, seq, err)
+		}
+		for _, n := range event.Nodes {
+			if n.Size != int64(count) {
+				t.Fatal("reordered event")
+			}
+			count++
+		}
+	}
+	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
 }

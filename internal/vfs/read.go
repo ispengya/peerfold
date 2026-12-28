@@ -2,6 +2,7 @@ package vfs
 
 import (
 	"log"
+	"math"
 	"sync"
 	"time"
 
@@ -36,7 +37,7 @@ func (m *FS) Open(path string, mode int) (uint64, int) {
 	// directory handles; Open must not invent one. A pending name this mount
 	// just created with Mkdir is a directory even though the index has not
 	// caught up, so the pending table is consulted first.
-	if m.pendingDirectory(cleaned) && m.isDirPath(cleaned) {
+	if m.pendingDirectory(cleaned) {
 		return 0, -EISDIR
 	}
 	// The parent lookup enforces the shape of the path: a missing parent is
@@ -108,56 +109,14 @@ func (m *FS) Open(path string, mode int) (uint64, int) {
 	return fh, 0
 }
 
-// Opendir opens one directory and returns a handle.
-//
-// The handle is what ties a Read or Readdir to the path it was opened for. The
-// core does not keep per-directory state yet -- the listing is fetched afresh
-// each time -- but the handle is still allocated so that a released directory is
-// tracked the same way a released file is.
-// newPendingDirectoryHandle allocates a handle for a directory created through
-// this mount but not yet present in the server's index.
-//
-// It is deliberately separate from Opendir: the normal path resolves the
-// directory through the wire, while this one is the narrow post-Mkdir window
-// where the client has not pushed the new node yet.
-// isDirPath reports whether the pending name is a directory rather than a file.
-func (m *FS) isDirPath(path string) bool {
+func (m *FS) pendingDirectory(path string) bool {
 	cleaned, err := Clean(path)
 	if err != nil {
 		return false
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for _, h := range m.files {
-		if h.path == cleaned && h.kind == node.KindDir {
-			return true
-		}
-	}
-	return false
-}
-
-func (m *FS) pendingDirectory(path string) bool {
-	cleaned, err := Clean(path)
-	if err != nil {
-		return false
-	}
-	if m.offline() {
-		return false
-	}
-	m.mu.Lock()
-	if kind, pending := m.pendingPaths[cleaned]; pending {
-		m.mu.Unlock()
-		return kind == node.KindDir
-	}
-	var open bool
-	for _, h := range m.files {
-		if h.path == cleaned && h.kind == node.KindDir {
-			open = true
-			break
-		}
-	}
-	m.mu.Unlock()
-	return open
+	return !m.isDisconnected && m.pendingPaths[cleaned] == node.KindDir
 }
 
 func (m *FS) newPendingDirectoryHandle(path string) (uint64, int) {
@@ -209,23 +168,41 @@ func (m *FS) Opendir(path string) (uint64, int) {
 // an error, so forwarding would either return nothing or return everything for
 // the common request of a large range.
 func (m *FS) Read(path string, buf []byte, off int64, fh uint64) int {
-	if off < 0 {
+	if off < 0 || int64(len(buf)) > math.MaxInt64-off {
 		return -EINVAL
 	}
 	if len(buf) == 0 {
 		// The kernel does issue these. An empty success, not an error.
 		return 0
 	}
-	if m.offline() {
-		return -EIO
-	}
-
 	// Reads through an existing descriptor can bypass Getattr entirely. A
 	// missed event still requires repairing its size before deciding EOF.
-	if err := m.ensureMetadata(); err != nil {
-		return errnoFor(err)
+	for attempt := 0; attempt < 3; attempt++ {
+		if m.offline() {
+			return -EIO
+		}
+		if err := m.ensureMetadata(); err != nil {
+			return errnoFor(err)
+		}
+		generation := m.cache.generation(fh)
+		n := m.readOnce(path, buf, off, fh)
+		if generation == 0 || n < 0 {
+			return n
+		}
+		// A range may combine cached blocks and parallel RPCs. Never return
+		// their concatenation if an invalidation separated the samples.
+		current := m.cache.generation(fh)
+		if current == generation {
+			return n
+		}
+		if current == 0 {
+			return -EBADF
+		}
 	}
+	return -EIO
+}
 
+func (m *FS) readOnce(path string, buf []byte, off int64, fh uint64) int {
 	// The handle is consulted under the lock, and everything needed is copied
 	// out there. The lock is released before any wire call: a read can take tens
 	// of seconds, and holding the mount's lock for that would block every other
@@ -485,6 +462,12 @@ func (m *FS) readTargetRange(path string, fh uint64, off int64, length int) (rea
 		m.mu.Unlock()
 		return t, 0
 	}
+	// A retired production descriptor must not read a new occupant of its
+	// old path. Only the explicit path forms can fall back to lookup.
+	if _, versioned := m.caller.(VersionedBackend); versioned && fh != 0 && fh != noHandle {
+		m.mu.Unlock()
+		return readSnapshot{}, -EBADF
+	}
 	m.mu.Unlock()
 
 	cleaned, err := Clean(path)
@@ -535,8 +518,13 @@ func (m *FS) pendingStat(path string, fh uint64, st *Stat) int {
 		return -EINVAL
 	}
 	m.mu.Lock()
+	if _, pending := m.pendingPaths[cleaned]; !pending || m.isDisconnected {
+		m.mu.Unlock()
+		return -ENOENT
+	}
 	h, ok := m.files[fh]
 	if !ok || h.path != cleaned {
+		ok = false
 		for _, candidate := range m.files {
 			if candidate.path == cleaned {
 				h, ok = candidate, true

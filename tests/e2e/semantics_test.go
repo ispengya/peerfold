@@ -165,6 +165,14 @@ func TestEditorRenameCannotOverwriteChangedOpenTarget(t *testing.T) {
 	if c := m.Rename("/owner/S/tmp", "/owner/S/f"); c >= 0 {
 		t.Fatal("rename overwrote changed target")
 	}
+	newer, c := m.Open("/owner/S/f", mount.OReadWrite)
+	if c != 0 {
+		t.Fatal(c)
+	}
+	defer m.Release("/owner/S/f", newer)
+	if c := m.Rename("/owner/S/tmp", "/owner/S/f"); c >= 0 {
+		t.Fatal("a newer open masked the stale editor revision")
+	}
 	data, _ := os.ReadFile(filepath.Join(root, "f"))
 	if string(data) != "external" {
 		t.Fatal(string(data))
@@ -214,5 +222,113 @@ func TestWritableOpenUsesOwnerSizeInsteadOfStaleEmptyIndex(t *testing.T) {
 	data, _ := os.ReadFile(filepath.Join(root, "f"))
 	if string(data) != "Xbcdefgh" {
 		t.Fatalf("stale size truncated file: %q", data)
+	}
+}
+
+func TestConcurrentMountSavePreservesBothVersions(t *testing.T) {
+	_, addr := startServer(t)
+	root := share(t, "S", map[string]string{"f": "original"})
+	join(t, addr, "owner", "S="+root)
+	const path = "/owner/S/f"
+	edits := [2]string{"edit-one!", "edit-two!"}
+	var mounts [2]*mount.Mount
+	var recovery [2]string
+	var handles [2]uint64
+	for i, edit := range edits {
+		v, err := viewer.Dial(addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		opts := mount.DefaultOptions()
+		opts.RecoveryDir = t.TempDir()
+		recovery[i] = opts.RecoveryDir
+		m := mount.New(mount.NewPooledViewerCaller(v, 2), opts)
+		mounts[i] = m
+		t.Cleanup(func() { m.Close() })
+		if err := m.SyncMetadata(); err != nil {
+			t.Fatal(err)
+		}
+		m.StartWatch()
+		fh, code := m.Open(path, mount.OReadWrite)
+		if code != 0 {
+			t.Fatal(code)
+		}
+		handles[i] = fh
+		if n := m.Write(path, []byte(edit), 0, fh); n != len(edit) {
+			t.Fatal(n)
+		}
+	}
+	start := make(chan struct{})
+	var results [2]chan int
+	for i, m := range mounts {
+		results[i] = make(chan int, 1)
+		go func() { <-start; results[i] <- m.Release(path, handles[i]) }()
+	}
+	close(start)
+	a, b := <-results[0], <-results[1]
+	if (a == 0) == (b == 0) {
+		t.Fatalf("expected one conflict: %d %d", a, b)
+	}
+	winner := 0
+	if b == 0 {
+		winner = 1
+	}
+	loser := 1 - winner
+	check := func(file, want string) {
+		t.Helper()
+		data, err := os.ReadFile(file)
+		if err != nil || string(data) != want {
+			t.Fatalf("%s: got %q, %v, want %q", file, data, err, want)
+		}
+	}
+	check(filepath.Join(root, "f"), edits[winner])
+	dirs, err := os.ReadDir(recovery[loser])
+	if err != nil || len(dirs) != 1 {
+		t.Fatalf("recovery: %v %v", dirs, err)
+	}
+	check(filepath.Join(recovery[loser], dirs[0].Name(), "content"), edits[loser])
+	for _, m := range mounts {
+		waitFor(t, "both replicas observe winning write", func() bool {
+			var st mount.Stat
+			if m.Getattr(path, &st, 0) != 0 || st.Size != int64(len(edits[winner])) {
+				return false
+			}
+			fh, c := m.Open(path, mount.OReadOnly)
+			if c != 0 {
+				return false
+			}
+			defer m.Release(path, fh)
+			buf := make([]byte, st.Size)
+			return m.Read(path, buf, 0, fh) == len(buf) && string(buf) == edits[winner]
+		})
+	}
+}
+
+func TestStaleReplicaCannotRecreateDeletedFile(t *testing.T) {
+	_, addr := startServer(t)
+	root := share(t, "S", map[string]string{"f": "old"})
+	join(t, addr, "owner", "S="+root)
+	v, err := viewer.Dial(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := mount.New(mount.NewPooledViewerCaller(v, 2), mount.DefaultOptions())
+	defer m.Close()
+	if err := m.SyncMetadata(); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(root, "f")
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	const p = "/owner/S/f"
+	if _, c := m.Open(p, mount.OReadWrite); c != -mount.ENOENT {
+		t.Errorf("writable open: %d", c)
+	}
+	if c := m.Truncate(p, 0, 0); c != -mount.ENOENT {
+		t.Errorf("truncate: %d", c)
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Errorf("deleted file resurrected: %v", err)
 	}
 }

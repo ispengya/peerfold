@@ -55,8 +55,9 @@ func (c *Client) uploadTreeShares(sh Shares, observe func([]node.Node)) error {
 	}
 
 	sendBatch := func(b []byte) error {
-		for batchesSent-(c.ackCount()-ackBase) >= uploadWindow {
-			acked := c.ackCount()
+		// Use one observation for both the window and the wait. A second
+		// read could see all outstanding acks and wait for an unsent batch.
+		for acked := c.ackCount(); batchesSent-(acked-ackBase) >= uploadWindow; acked = c.ackCount() {
 			if err := c.waitForAck(acked); err != nil {
 				return err
 			}

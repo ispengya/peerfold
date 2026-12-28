@@ -161,6 +161,7 @@ func (v *Viewer) publishEvent(env proto.Envelope) {
 	}
 	if b.Resync {
 		v.mu.Lock()
+		v.seq = max(v.seq, b.Seq)
 		if v.events != nil && !v.closed {
 		drain:
 			for {
@@ -170,7 +171,7 @@ func (v *Viewer) publishEvent(env proto.Envelope) {
 					break drain
 				}
 			}
-			v.events <- Event{Resync: true}
+			v.events <- Event{Seq: b.Seq, Resync: true}
 		}
 		v.mu.Unlock()
 		return
@@ -210,7 +211,10 @@ func (v *Viewer) emitSeq(seq uint64, nodes []node.Node) {
 
 // nodeJSONToNodes converts a pushed update's wire nodes to the tree's model.
 func nodeJSONToNodes(in []proto.NodeJSON) []node.Node {
-	out := make([]node.Node, 0, len(in))
+	return appendWireNodes(make([]node.Node, 0, len(in)), in)
+}
+
+func appendWireNodes(out []node.Node, in []proto.NodeJSON) []node.Node {
 	for _, n := range in {
 		out = append(out, node.Node{
 			Ino: n.Ino, Dev: n.Dev, Ctime: n.Ctime, Uid: n.Uid, Gid: n.Gid,

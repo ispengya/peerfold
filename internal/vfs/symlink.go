@@ -55,10 +55,12 @@ func (m *FS) Symlink(target, newpath string) int {
 	}
 	m.mu.Lock()
 	m.events[cleaned] = node.Node{Path: cleaned, Kind: node.KindSymlink, Mode: 0777, Size: int64(len(target)), Mtime: time.Now().UnixNano()}
+	m.replicaApplyLocked(m.events[cleaned])
 	m.pendingPaths[cleaned] = node.KindSymlink
 	m.pendingUploaded[cleaned] = int64(len(target))
 	m.mu.Unlock()
 	m.directories.invalidateListings(cleaned)
+	m.refreshMetadataAfterMutation(cleaned)
 	if m.invalidatePath != nil {
 		m.invalidatePath(cleaned)
 	}

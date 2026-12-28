@@ -60,6 +60,7 @@ func (c *fileService) satisfyRead(env proto.Envelope) error {
 		if req.MetadataOnly {
 			var n node.Node
 			n, err = c.fs.metadata(req.Path)
+			err = tokenForOSError(err)
 			if err == nil {
 				attributes, _ = json.Marshal(toNodeJSON([]node.Node{n})[0])
 			}

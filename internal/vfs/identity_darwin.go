@@ -24,15 +24,16 @@ func (m *FS) RevalidateOpen(path string) int {
 		return -EIO
 	}
 	m.metadataSync.Lock()
-	defer m.metadataSync.Unlock()
 	c, ok := m.call().(interface {
 		Metadata(string) (node.Node, error)
 	})
 	if !ok {
+		m.metadataSync.Unlock()
 		return 0
 	}
 	n, err := c.Metadata(path)
 	if err != nil {
+		m.metadataSync.Unlock()
 		return errnoFor(err)
 	}
 	n.Path = path
@@ -44,13 +45,20 @@ func (m *FS) RevalidateOpen(path string) int {
 	}
 	if known && current == n {
 		m.mu.Unlock()
+		m.metadataSync.Unlock()
 		return 0
 	}
 	m.events[path] = n
 	m.localCommits[path] = n
 	m.replicaApplyLocked(n)
+	for _, h := range m.files {
+		if h.path == path {
+			h.refreshClean(n)
+		}
+	}
 	m.mu.Unlock()
 	m.cache.invalidate(path)
+	m.metadataSync.Unlock()
 	if hook := m.invalidateHook(); hook != nil {
 		hook(path)
 	}

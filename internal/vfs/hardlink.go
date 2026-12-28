@@ -96,11 +96,14 @@ func (m *FS) Link(oldPath, newPath string) int {
 	m.events[old] = n
 	n.Path = target
 	m.events[target] = n
+	m.replicaApplyLocked(m.events[old], n)
 	m.mu.Unlock()
 	m.cache.invalidate(old)
 	m.cache.invalidate(target)
 	m.directories.invalidateListings(old)
 	m.directories.invalidateListings(target)
+	m.refreshMetadataAfterMutation(old)
+	m.refreshMetadataAfterMutation(target)
 	if m.invalidatePath != nil {
 		m.invalidatePath(old)
 		m.invalidatePath(target)

@@ -462,3 +462,27 @@ func TestRemoveSubtreeWithMissingIntermediateNodes(t *testing.T) {
 		t.Fatal("sibling removed")
 	}
 }
+
+func TestReplacingDirectoryPrunesOldDescendants(t *testing.T) {
+	for _, kind := range []node.Kind{node.KindFile, node.KindSymlink} {
+		ix, _ := tree()
+		ix.Apply("win", []node.Node{file("Documents/sub/implicit/deep", 1), file("Documents/subway/sibling", 2)})
+		if nodes := ix.Descendants("win", "Documents/sub"); len(nodes) != 2 {
+			t.Fatalf("wrong subtree: %+v", nodes)
+		}
+		ix.Apply("win", []node.Node{{Path: "Documents/sub", Kind: kind}})
+		if _, ok := ix.Lookup("win", "Documents/sub/b.txt"); ok {
+			t.Fatal("stale descendant under non-directory")
+		}
+		if _, err := ix.Children("win", "Documents/sub"); err != index.ErrNotDir {
+			t.Fatal(err)
+		}
+		ix.Apply("win", []node.Node{dir("Documents/sub")})
+		if len(ix.Descendants("win", "Documents/sub")) != 0 {
+			t.Fatal("recreation revived old children")
+		}
+		if _, ok := ix.Lookup("win", "Documents/subway/sibling"); !ok {
+			t.Fatal("removed prefix sibling")
+		}
+	}
+}

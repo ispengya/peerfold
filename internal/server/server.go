@@ -460,14 +460,13 @@ func (s *Server) handleConn(conn net.Conn) {
 		cleanupOnce.Do(func() {
 			logging.Infof("server: client %q disconnected", hb.Name)
 			s.metadataMu.Lock()
+			// Detach before releasing the name. A successor can register as
+			// soon as Unregister returns and must retain its own router link.
+			s.router.detach(hb.Name)
 			s.ix.RemoveClient(hb.Name)
 			s.reg.Unregister(hb.Name)
 			s.publishMetadataLocked(marshalOwnerGone(hb.Name))
 			s.metadataMu.Unlock()
-			// The router link goes last. A request forwarded to a client that
-			// is on its way out must find it gone and fail, rather than be
-			// written into a connection nobody is reading.
-			s.router.detach(hb.Name)
 		})
 	}
 	defer cleanup()
@@ -549,7 +548,7 @@ func (s *Server) serveLoop(name string, c *proto.Conn, onBye func()) {
 			}
 			lastOwnerSeq = update.Seq
 		}
-		s.applyEvent(name, e)
+		s.applyNodes(name, fromNodeJSON(update.Nodes))
 	}
 	for {
 		// RecvAny, not Recv: a client's update is a frame this loop has to act
@@ -779,7 +778,10 @@ func (s *Server) applyEvent(name string, env proto.Envelope) {
 	if err := json.Unmarshal(env.Body, &b); err != nil {
 		return
 	}
-	nodes := fromNodeJSON(b.Nodes)
+	s.applyNodes(name, fromNodeJSON(b.Nodes))
+}
+
+func (s *Server) applyNodes(name string, nodes []node.Node) {
 	if len(nodes) == 0 {
 		return
 	}
@@ -792,9 +794,13 @@ func (s *Server) applyEvent(name string, env proto.Envelope) {
 	// another client's directory. An event that cannot be applied is therefore
 	// not forwarded at all.
 	//
-	// The empty path is the share root, which withClient turns into the client's
+	// The empty path is the share root, which ownerPath turns into the client's
 	// own name; it is the one path that is not share-relative.
 	for _, n := range nodes {
+		if n.Size < 0 {
+			logging.Errorf("server: event from %q dropped: negative size for %q", name, n.Path)
+			return
+		}
 		if n.Path != "" && !node.ValidRelPath(n.Path) {
 			logging.Errorf("server: event from %q dropped: invalid path %q", name, n.Path)
 			return
@@ -817,53 +823,44 @@ func (s *Server) applyEvent(name string, env proto.Envelope) {
 	// here, so no other layer has to know the marker exists.
 	s.metadataMu.Lock()
 	defer s.metadataMu.Unlock()
-	s.ix.Apply(name, nodes)
-
-	// The update goes out with the client name on it, because a path is only
-	// meaningful inside one client's tree: "Documents/x.txt" names a different
-	// file on every machine.
-	out := proto.EventBody{Nodes: withClient(name, toNodeJSON(nodes))}
-	body, err := json.Marshal(out)
-	if err != nil {
-		return
-	}
-	s.publishMetadataLocked(proto.Envelope{Kind: proto.KindEvent, Body: body})
+	s.applyNodesLocked(name, nodes)
 }
 
-// withClient prefixes every node's path with the client that reported it.
-//
-// The index is keyed by client name and by path, while the watcher's own paths
-// are relative to a share. A viewer holds the aggregated form, so the name has
-// to be put back before the update leaves the server.
-func withClient(name string, nodes []proto.NodeJSON) []proto.NodeJSON {
-	out := make([]proto.NodeJSON, 0, len(nodes))
-	for _, n := range nodes {
-		if n.Path == "" {
-			// The share root, which is already the name.
-			n.Path = name
-		} else {
-			n.Path = name + "/" + n.Path
-		}
-		out = append(out, n)
+func (s *Server) applyNodesLocked(name string, nodes []node.Node) {
+	s.ix.Apply(name, nodes)
+	wire := toNodeJSON(nodes)
+	for i := range wire {
+		wire[i].Path = ownerPath(name, wire[i].Path)
 	}
-	return out
+	s.publishEventLocked(proto.EventBody{Nodes: wire})
+}
+
+func ownerPath(name, path string) string {
+	if path == "" {
+		return name
+	}
+	return name + "/" + path
 }
 
 // toNodeJSON converts nodes to their wire form.
 func toNodeJSON(nodes []node.Node) []proto.NodeJSON {
 	out := make([]proto.NodeJSON, 0, len(nodes))
 	for _, n := range nodes {
-		out = append(out, proto.NodeJSON{
-			Ino: n.Ino, Dev: n.Dev, Ctime: n.Ctime, Uid: n.Uid, Gid: n.Gid,
-			Nlink: n.Nlink,
-			Path:  n.Path,
-			Kind:  uint8(n.Kind),
-			Size:  n.Size,
-			Mode:  n.Mode,
-			Mtime: n.Mtime,
-		})
+		out = append(out, wireNode(n))
 	}
 	return out
+}
+
+func wireNode(n node.Node) proto.NodeJSON {
+	return proto.NodeJSON{
+		Ino: n.Ino, Dev: n.Dev, Ctime: n.Ctime, Uid: n.Uid, Gid: n.Gid,
+		Nlink: n.Nlink,
+		Path:  n.Path,
+		Kind:  uint8(n.Kind),
+		Size:  n.Size,
+		Mode:  n.Mode,
+		Mtime: n.Mtime,
+	}
 }
 
 // fromNodeJSON converts the wire form back to nodes.
@@ -1515,8 +1512,6 @@ func (s *Server) applyBatch(name string, env proto.Envelope) error {
 	}
 	s.metadataMu.Lock()
 	defer s.metadataMu.Unlock()
-	s.ix.Apply(name, nodes)
-	body, _ := json.Marshal(proto.EventBody{Nodes: withClient(name, toNodeJSON(nodes))})
-	s.publishMetadataLocked(proto.Envelope{Kind: proto.KindEvent, Body: body})
+	s.applyNodesLocked(name, nodes)
 	return nil
 }

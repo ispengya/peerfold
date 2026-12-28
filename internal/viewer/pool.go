@@ -133,17 +133,17 @@ func (p *ConnPool) acquire() (*Viewer, error) {
 		return nil, ErrPoolClosed
 	}
 
-	select {
-	case v := <-p.idle:
-		return v, nil
-	default:
-	}
-
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
 		<-p.tokens
 		return nil, ErrPoolClosed
+	}
+	select {
+	case v := <-p.idle:
+		p.mu.Unlock()
+		return v, nil
+	default:
 	}
 	canDial := p.created < p.size
 	if canDial {
@@ -174,28 +174,17 @@ func (p *ConnPool) acquire() (*Viewer, error) {
 
 // release returns a usable connection to the idle set, or closes a broken one.
 func (p *ConnPool) release(v *Viewer, callErr error) {
-	p.mu.Lock()
-	closed := p.closed
-	p.mu.Unlock()
-
 	var remote *remoteError
-	if (callErr != nil && !errors.As(callErr, &remote)) || closed {
-		_ = v.Close()
-		p.mu.Lock()
+	usable := callErr == nil || errors.As(callErr, &remote)
+	// Serialize the decision and the return with Close's final drain.
+	p.mu.Lock()
+	if usable && !p.closed {
+		p.idle <- v // the held token guarantees one free slot
+		p.mu.Unlock()
+	} else {
 		p.created--
 		p.mu.Unlock()
-		<-p.tokens
-		return
-	}
-	select {
-	case p.idle <- v:
-	default:
-		// Unreachable while tokens and size are equal, but closing is the safe
-		// answer if that invariant is ever changed: never leak a connection.
 		_ = v.Close()
-		p.mu.Lock()
-		p.created--
-		p.mu.Unlock()
 	}
 	<-p.tokens
 }
