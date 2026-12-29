@@ -3,10 +3,13 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -137,11 +140,15 @@ func TestDesktopMountPointRejectsInvalidWithoutChangingConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	link := filepath.Join(home, "link")
-	if err := os.Symlink(home, link); err != nil {
-		t.Fatal(err)
+	linkErr := os.Symlink(home, link)
+	if linkErr != nil && !(runtime.GOOS == "windows" && errors.Is(linkErr, syscall.Errno(1314))) {
+		t.Fatal(linkErr)
 	}
 	for _, point := range []string{"", "relative/path", home, file, link, filepath.Join(file, "child"), filepath.Join(home, "bad\x00path")} {
 		t.Run(point, func(t *testing.T) {
+			if point == link && linkErr != nil {
+				t.Skipf("symlink privilege unavailable: %v", linkErr)
+			}
 			reply := callDesktopForTest(t, desktopRequest{Action: "mount_point", ID: "mount", MountPoint: point, Confirm: true})
 			if reply.OK {
 				t.Fatal("accepted invalid mount point")

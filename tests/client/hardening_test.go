@@ -29,15 +29,26 @@ func TestPostStreamFailurePreservesFrameBoundary(t *testing.T) {
 	a, z := net.Pipe()
 	defer a.Close()
 	defer z.Close()
-	a.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
 	svc := &fileService{conn: a, pc: proto.NewConn(a), fs: files, name: "owner", shuttingDown: func() bool { return false }}
 	writer := make(chan error, 1)
-	go func() { writer <- proto.NewConn(z).SendBody(1, []byte("payload")) }()
+	// Put a distinct frame behind the failing operation. An extra drain
+	// will consume it and fail the assertion regardless of disk latency.
+	go func() {
+		defer z.Close()
+		pc := proto.NewConn(z)
+		err := pc.SendBody(1, []byte("payload"))
+		if err == nil {
+			err = pc.SendBody(2, []byte("next"))
+		}
+		writer <- err
+	}()
 	body, _ := json.Marshal(proto.WriteBody{Client: "owner", Path: "S/occupied", Durability: proto.WriteDurabilityRelaxed})
-	stop := time.AfterFunc(time.Second, func() { a.Close() })
-	defer stop.Stop()
 	started := time.Now()
 	err = svc.servePut(proto.Envelope{ID: 1, Kind: proto.KindWrite, Body: body})
+	next, readErr := svc.pc.RecvBody(2)
+	if readErr != nil || string(next) != "next" {
+		t.Fatalf("next stream %q: %v", next, readErr)
+	}
 	if werr := <-writer; werr != nil {
 		t.Fatal(werr)
 	}

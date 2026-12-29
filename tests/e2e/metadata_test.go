@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"sync"
 	"testing"
@@ -14,6 +15,11 @@ import (
 )
 
 func TestE2EMetadataReplicaAndAtomicGitLock(t *testing.T) {
+	// Both large fixtures own their TCP server and temp tree. Overlap
+	// Windows file creation, metadata I/O and cleanup within the CI budget.
+	if runtime.GOOS == "windows" {
+		t.Parallel()
+	}
 	s, addr := startServer(t)
 	files := map[string]string{".git/HEAD": "ref: refs/heads/main\n", "plain": "hello", "script": "#!/bin/sh\n"}
 	for i := 0; i < 10000; i++ {
@@ -47,8 +53,14 @@ func TestE2EMetadataReplicaAndAtomicGitLock(t *testing.T) {
 		if p == "plain" && st.Mode&0100 != 0 {
 			t.Fatal("plain became executable")
 		}
-		if p == "script" && st.Mode&0100 == 0 {
-			t.Fatal("script lost executable bit")
+		if p == "script" {
+			if runtime.GOOS == "windows" {
+				if st.Mode&0111 != 0 {
+					t.Fatal("Windows chmod fabricated execute bits")
+				}
+			} else if st.Mode&0100 == 0 {
+				t.Fatal("script lost executable bit")
+			}
 		}
 		if p == "plain" {
 			n, ok := s.Index().Lookup("owner", "S/plain")
@@ -66,10 +78,28 @@ func TestE2EMetadataReplicaAndAtomicGitLock(t *testing.T) {
 		t.Fatal(c)
 	}
 	waitFor(t, "mkdir replicated", func() bool { return b.Getattr("/owner/S/newdir", &st, 0) == 0 })
-	if c := a.Chmod("/owner/S/plain", 0755, ^uint64(0)); c != 0 {
+	mode := uint32(0755)
+	if runtime.GOOS == "windows" {
+		mode = 0444
+	}
+	if c := a.Chmod("/owner/S/plain", mode, ^uint64(0)); c != 0 {
 		t.Fatal(c)
 	}
-	waitFor(t, "chmod replicated", func() bool { return b.Getattr("/owner/S/plain", &st, 0) == 0 && st.Mode&0100 != 0 })
+	waitFor(t, "chmod replicated", func() bool {
+		if b.Getattr("/owner/S/plain", &st, 0) != 0 {
+			return false
+		}
+		if runtime.GOOS == "windows" {
+			return st.OwnerMode == 0444
+		}
+		return st.Mode&0100 != 0
+	})
+	if runtime.GOOS == "windows" {
+		if c := a.Chmod("/owner/S/plain", 0666, ^uint64(0)); c != 0 {
+			t.Fatal(c)
+		}
+		waitFor(t, "writable again", func() bool { return b.Getattr("/owner/S/plain", &st, 0) == 0 && st.OwnerMode == 0666 })
+	}
 	if c := a.Rename("/owner/S/sub", "/owner/S/moved"); c != 0 {
 		t.Fatal(c)
 	}
@@ -119,6 +149,11 @@ func TestE2EMetadataReplicaAndAtomicGitLock(t *testing.T) {
 // Uses real owner disk events and TCP replication but no kernel driver, so it
 // separates replication latency from FSKit's own attribute/content caches.
 func TestE2ETenThousandFilesOwnerChangeVisibility(t *testing.T) {
+	// Both large fixtures own their TCP server and temp tree. Overlap
+	// Windows file creation, metadata I/O and cleanup within the CI budget.
+	if runtime.GOOS == "windows" {
+		t.Parallel()
+	}
 	_, addr := startServer(t)
 	files := make(map[string]string, 10000)
 	for i := 0; i < 10000; i++ {
