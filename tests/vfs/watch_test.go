@@ -531,11 +531,22 @@ func TestWatchClosureKeepsTheIndex(t *testing.T) {
 		t.Errorf("lookup while offline = %d, want -EIO (%d); a lookup must not "+
 			"answer from an index it knows may be stale", code, -EIO)
 	}
+	// A reconnect subscribes to a fresh stream on the same backing tree.
+	// Reusing the closed channel races lookup against a second disconnect.
+	f.mu.Lock()
+	f.watchCh = nil
+	f.mu.Unlock()
+	f.watchForTest()
 	m.adopt(f)
-	if _, code := m.lookup("/a.txt"); code != 0 {
-		t.Error("a closed watch channel emptied the index: /a.txt is gone after " +
-			"the mount came back, though the caller never stopped having it")
+	defer m.stopWatch()
+	if n, code := m.lookup("/a.txt"); code != 0 || n.Size != 3 {
+		t.Fatalf("lookup after reconnect: code=%d node=%+v", code, n)
 	}
+	f.emit(1, node.Node{Path: "/a.txt", Kind: node.KindFile, Size: 7})
+	waitFor(t, 2*time.Second, func() bool {
+		n, code := m.lookup("/a.txt")
+		return code == 0 && n.Size == 7
+	}, "reconnected watch did not deliver the update")
 }
 
 // startWatch is idempotent: two connections replaced in a row must not leave two
