@@ -42,19 +42,10 @@ func (m *FS) ensureMetadata() error {
 	// Subscribe before requesting the snapshot, including on first lookup.
 	caller.Watch()
 	m.metrics.snapshots.Add(1)
-	nodes, seq, err := backend.Snapshot()
+	ix, seq, count, err := readReplica(backend)
 	if err != nil {
 		return err
 	}
-	ix := &index.Index{}
-	for i := range nodes {
-		p := strings.TrimPrefix(nodes[i].Path, "/")
-		if !node.ValidRelPath(p) || nodes[i].Kind > node.KindSymlink || nodes[i].Size < 0 {
-			return fmt.Errorf("invalid snapshot path %q", nodes[i].Path)
-		}
-		nodes[i].Path = p
-	}
-	ix.Apply("tree", nodes)
 	m.mu.Lock()
 	if m.isDisconnected {
 		m.mu.Unlock()
@@ -98,8 +89,57 @@ func (m *FS) ensureMetadata() error {
 	m.mu.Unlock()
 	// A refresh also retires bytes fetched without the missed owner's event.
 	m.cache.clear()
-	log.Printf("mount: metadata snapshot entries=%d revision=%d took=%s", len(nodes), seq, time.Since(started))
+	log.Printf("mount: metadata snapshot entries=%d revision=%d took=%s", count, seq, time.Since(started))
 	return nil
+}
+
+// Build privately. Drain even after rejecting a path so the next control
+// reply on the connection cannot be confused with this snapshot's tail.
+func readReplica(backend SnapshotBackend) (*index.Index, uint64, int, error) {
+	var ix *index.Index
+	var invalid error
+	count := 0
+	accept := func(hint int, nodes []node.Node) {
+		if invalid != nil || len(nodes) == 0 {
+			return
+		}
+		for i, n := range nodes {
+			p := strings.TrimPrefix(n.Path, "/")
+			if !node.ValidRelPath(p) || n.Kind > node.KindSymlink || n.Size < 0 {
+				invalid = fmt.Errorf("invalid snapshot path %q", n.Path)
+				return
+			}
+			nodes[i].Path = p
+		}
+		if ix == nil {
+			ix = index.NewSized("tree", hint)
+		}
+		ix.Apply("tree", nodes)
+		count += len(nodes)
+	}
+	var seq uint64
+	var err error
+	if stream, ok := backend.(interface {
+		SnapshotBatches(func(int, []node.Node)) (uint64, error)
+	}); ok {
+		seq, err = stream.SnapshotBatches(accept)
+	} else {
+		var nodes []node.Node
+		nodes, seq, err = backend.Snapshot()
+		if err == nil {
+			accept(len(nodes), nodes)
+		}
+	}
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	if invalid != nil {
+		return nil, 0, 0, invalid
+	}
+	if ix == nil {
+		ix = &index.Index{}
+	}
+	return ix, seq, count, nil
 }
 
 func (m *FS) replica() *index.Index {

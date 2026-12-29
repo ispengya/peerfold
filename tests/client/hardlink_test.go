@@ -5,7 +5,46 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/ispengya/peerfold/internal/node"
 )
+
+func TestHardLinkHintsRecheckAliasesAfterMove(t *testing.T) {
+	root := t.TempDir()
+	must := func(err error) {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, dir := range []string{"first", "second", "private"} {
+		must(os.Mkdir(filepath.Join(root, dir), 0700))
+	}
+	a, b := filepath.Join(root, "first/f"), filepath.Join(root, "second/f")
+	must(os.WriteFile(a, []byte("ok"), 0600))
+	if err := os.Link(a, b); err != nil {
+		t.Skip(err)
+	}
+	sh, err := NewSharesWithPatterns([]string{"S=" + root}, nil, map[string][]string{"S": {"private"}})
+	must(err)
+	must(Scan(sh, 1, func([]node.Node) error { return nil }))
+	if len(sh.aliases.names) != 1 {
+		t.Fatal("initial scan missed aliases")
+	}
+	f := NewFS(sh)
+	defer f.Close()
+	_, _, err = f.ReadAt("S", "first/f", 0, 2)
+	must(err)
+	must(os.Rename(b, filepath.Join(root, "private/f")))
+	if _, _, err = f.ReadAt("S", "first/f", 0, 2); err == nil {
+		t.Fatal("hidden alias authorized")
+	}
+	must(os.Remove(filepath.Join(root, "second")))
+	if err := os.Symlink("first", filepath.Join(root, "second")); err == nil {
+		if _, _, err = f.ReadAt("S", "first/f", 0, 2); err == nil {
+			t.Fatal("symlink counted as second alias")
+		}
+	}
+}
 
 func TestContainedHardLinksReadAndRefuseDestructiveReplacement(t *testing.T) {
 	dir := t.TempDir()

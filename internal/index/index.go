@@ -21,13 +21,30 @@ var ErrNotDir = errors.New("index: not a directory")
 // ErrNotFound reports that no node is indexed at the path.
 var ErrNotFound = errors.New("index: not found")
 
+// The map key already owns the path. Keeping the remaining attributes
+// pointer-free avoids scanning a second string per entry during GC.
+type attributes struct {
+	Ino, Dev              uint64
+	Ctime, Size, Mtime    int64
+	Uid, Gid, Nlink, Mode uint32
+	Kind                  node.Kind
+}
+
+func attributesOf(n node.Node) attributes {
+	return attributes{Ino: n.Ino, Dev: n.Dev, Ctime: n.Ctime, Size: n.Size, Mtime: n.Mtime, Uid: n.Uid, Gid: n.Gid, Nlink: n.Nlink, Mode: n.Mode, Kind: n.Kind}
+}
+
+func (a attributes) node(path string) node.Node {
+	return node.Node{Path: path, Ino: a.Ino, Dev: a.Dev, Ctime: a.Ctime, Size: a.Size, Mtime: a.Mtime, Uid: a.Uid, Gid: a.Gid, Nlink: a.Nlink, Mode: a.Mode, Kind: a.Kind}
+}
+
 // Index holds every client's nodes. The zero value is ready to use.
 //
 // The mutex is an RWMutex because reads dominate: a listing walks the index far
 // more often than a client pushes an update.
 type Index struct {
 	mu      sync.RWMutex
-	clients map[string]map[string]node.Node
+	clients map[string]map[string]attributes
 	// kids is the listing half of the index: client -> directory -> the full
 	// paths of its direct children. It is maintained alongside clients rather
 	// than derived on demand because Children used to scan every node of a
@@ -40,6 +57,12 @@ type Index struct {
 	kids map[string]map[string]map[string]struct{}
 }
 
+// NewSized reserves space for a single client's snapshot. Treat the remote
+// count as a bounded hint. Only call this when the first batch has arrived.
+func NewSized(client string, count int) *Index {
+	return &Index{clients: map[string]map[string]attributes{client: make(map[string]attributes, min(count, 1<<20))}}
+}
+
 // Apply stores nodes under client, replacing any node already indexed at the
 // same path. A node whose Kind is node.KindDeleted is not stored: it is an
 // instruction to remove that path, which is exactly what Remove does.
@@ -50,6 +73,7 @@ type Index struct {
 func (ix *Index) Apply(client string, nodes []node.Node) {
 	ix.mu.Lock()
 	defer ix.mu.Unlock()
+	hint := min(len(nodes), 1<<20)
 	for _, n := range nodes {
 		if !validPath(n.Path) {
 			continue
@@ -64,25 +88,28 @@ func (ix *Index) Apply(client string, nodes []node.Node) {
 			ix.removeLocked(client, n.Path)
 		}
 		if ix.clients == nil {
-			ix.clients = make(map[string]map[string]node.Node)
+			ix.clients = make(map[string]map[string]attributes)
 		}
 		m := ix.clients[client]
 		if m == nil {
-			m = make(map[string]node.Node)
+			m = make(map[string]attributes, hint)
+			// A batch may repeatedly remove and recreate the last entry.
+			hint = 0
 			ix.clients[client] = m
 		}
 		if _, exists := m[n.Path]; !exists {
 			// Index implicit ancestors too: removal must include a subtree even
 			// when a peer published a child before its parent.
-			for child := n.Path; child != ""; child = parentOf(child) {
+			for child := n.Path; child != ""; {
 				parent := parentOf(child)
 				if _, linked := ix.kids[client][parent][child]; linked {
 					break
 				}
 				ix.addKidLocked(client, parent, child)
+				child = parent
 			}
 		}
-		m[n.Path] = n
+		m[n.Path] = attributesOf(n)
 	}
 }
 
@@ -189,7 +216,7 @@ func (ix *Index) removeLocked(client, path string) {
 
 // removeOneLocked deletes one node and its entry in its parent's child set.
 // The caller holds the write lock and is responsible for the subtree.
-func (ix *Index) removeOneLocked(client string, m map[string]node.Node, path string) {
+func (ix *Index) removeOneLocked(client string, m map[string]attributes, path string) {
 	delete(m, path)
 	ix.dropKidLocked(client, parentOf(path), path)
 }
@@ -207,7 +234,10 @@ func (ix *Index) Lookup(client, path string) (node.Node, bool) {
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()
 	n, ok := ix.clients[client][path]
-	return n, ok
+	if !ok {
+		return node.Node{}, false
+	}
+	return n.node(path), true
 }
 
 // Children returns the direct children of dir on client, ascending by Path.
@@ -229,7 +259,7 @@ func (ix *Index) Children(client, dir string) ([]node.Node, error) {
 		out := make([]node.Node, 0, len(paths))
 		for p := range paths {
 			if n, ok := m[p]; ok {
-				out = append(out, n)
+				out = append(out, n.node(p))
 			}
 		}
 		sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
@@ -248,7 +278,7 @@ func (ix *Index) Children(client, dir string) ([]node.Node, error) {
 	out := make([]node.Node, 0, len(paths))
 	for p := range paths {
 		if n, ok := m[p]; ok {
-			out = append(out, n)
+			out = append(out, n.node(p))
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
@@ -305,11 +335,28 @@ func validPath(p string) bool {
 func (ix *Index) Snapshot() map[string][]node.Node {
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()
+	return ix.snapshotLocked(nil)
+}
+
+// SnapshotOwners skips partial uploads without copying their nodes.
+func (ix *Index) SnapshotOwners(owners []string) map[string][]node.Node {
+	ix.mu.RLock()
+	defer ix.mu.RUnlock()
+	selected := make(map[string]bool, len(owners))
+	for _, owner := range owners {
+		selected[owner] = true
+	}
+	return ix.snapshotLocked(selected)
+}
+func (ix *Index) snapshotLocked(selected map[string]bool) map[string][]node.Node {
 	out := make(map[string][]node.Node, len(ix.clients))
 	for owner, entries := range ix.clients {
+		if selected != nil && !selected[owner] {
+			continue
+		}
 		nodes := make([]node.Node, 0, len(entries))
-		for _, n := range entries {
-			nodes = append(nodes, n)
+		for path, n := range entries {
+			nodes = append(nodes, n.node(path))
 		}
 		out[owner] = nodes
 	}
@@ -330,7 +377,7 @@ func (ix *Index) Descendants(client, path string) []node.Node {
 		pending = pending[:len(pending)-1]
 		for child := range dirs[p] {
 			if n, ok := entries[child]; ok {
-				out = append(out, n)
+				out = append(out, n.node(child))
 			}
 			if len(dirs[child]) != 0 {
 				pending = append(pending, child)
@@ -355,7 +402,7 @@ func (ix *Index) LinkedPeers(client, path, prefix string) []node.Node {
 	var peers []node.Node
 	for name, n := range entries {
 		if name != path && n.Kind == node.KindFile && n.Dev == file.Dev && n.Ino == file.Ino && strings.HasPrefix(name, prefix) {
-			peers = append(peers, n)
+			peers = append(peers, n.node(name))
 		}
 	}
 	return peers

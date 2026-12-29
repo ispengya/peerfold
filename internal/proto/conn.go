@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -244,8 +245,9 @@ func (c *Conn) sendDataLocked(id uint64, chunk []byte) error {
 		delete(c.compressSkip, id)
 	} else if c.compress.Load() && len(chunk) >= minCompressSize {
 		if _, skip := c.compressSkip[id]; !skip {
-			if z, ok := compressChunk(chunk); ok {
-				kind, content = FrameCompressed, z
+			if z := compressChunk(chunk); z != nil {
+				defer compressedBuffers.Put(z)
+				kind, content = FrameCompressed, z.Bytes()
 			} else {
 				if c.compressSkip == nil {
 					c.compressSkip = make(map[uint64]struct{})
@@ -255,14 +257,38 @@ func (c *Conn) sendDataLocked(id uint64, chunk []byte) error {
 		}
 	}
 
-	payload := make([]byte, dataHeaderLen+len(content))
-	binary.BigEndian.PutUint64(payload[:dataHeaderLen], id)
-	copy(payload[dataHeaderLen:], content)
-	if err := WriteFrame(c.rw, kind, payload); err != nil {
+	if err := writeDataFrame(c.rw, kind, id, content); err != nil {
 		c.werr = err
 		return err
 	}
 	return nil
+}
+
+// TCP supports scatter/gather. TLS and arbitrary writers still receive one
+// contiguous frame. The stream lock covers both header and payload.
+func writeDataFrame(w io.Writer, kind FrameKind, id uint64, content []byte) error {
+	const header = frameHeaderLen + dataHeaderLen
+	size := header + len(content)
+	tcp, vector := w.(*net.TCPConn)
+	vector = vector && len(content) >= 4096
+	n := size
+	if vector {
+		n = header
+	}
+	frame := make([]byte, n)
+	frame[0] = byte(kind)
+	binary.BigEndian.PutUint32(frame[1:], uint32(dataHeaderLen+len(content)))
+	binary.BigEndian.PutUint64(frame[frameHeaderLen:], id)
+	if vector {
+		parts := net.Buffers{frame, content}
+		written, err := parts.WriteTo(tcp)
+		if err == nil && written != int64(size) {
+			return io.ErrShortWrite
+		}
+		return err
+	}
+	copy(frame[header:], content)
+	return writeCompleteFrame(w, frame)
 }
 
 // RecvData reads the next chunk of the response stream identified by id. The
@@ -359,6 +385,36 @@ func (c *Conn) SendBody(id uint64, body []byte) error {
 		body = body[n:]
 	}
 	return c.SendData(id, nil)
+}
+
+// SendReply serializes the complete owner response, including its closing
+// envelope. Other replies and tree uploads must never split this stream.
+func (c *Conn) SendReply(head Envelope, data []byte) error {
+	payload, err := json.Marshal(head)
+	if err != nil {
+		return err
+	}
+	c.wmu.Lock()
+	defer c.wmu.Unlock()
+	if c.werr != nil {
+		return c.werr
+	}
+	if err := WriteFrame(c.rw, FrameControl, payload); err != nil {
+		c.werr = err
+		return err
+	}
+	for len(data) > 0 {
+		n := min(len(data), MaxChunk)
+		if err := c.sendDataLocked(head.ID, data[:n]); err != nil {
+			return err
+		}
+		data = data[n:]
+	}
+	if err := c.sendDataLocked(head.ID, nil); err != nil {
+		return err
+	}
+	c.werr = WriteFrame(c.rw, FrameControl, payload)
+	return c.werr
 }
 
 // RecvBody reads a response stream identified by id until the peer ends it, and

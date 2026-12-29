@@ -29,6 +29,7 @@ import (
 type Shares struct {
 	// Copies passed to the scanner, watcher and writer share this registry.
 	staging     *sync.Map
+	aliases     *aliasHints
 	context     context.Context
 	progress    func()
 	onDirectory func(string)
@@ -51,7 +52,7 @@ func NewShares(pairs []string, exclude []string) (Shares, error) {
 // NewSharesWithPatterns adds per-share relative glob rules without changing
 // the literal absolute exclusions accepted by NewShares and the CLI.
 func NewSharesWithPatterns(pairs []string, exclude []string, patterns map[string][]string) (Shares, error) {
-	sh := Shares{staging: new(sync.Map), roots: make(map[string]string, len(pairs)), identities: make(map[string]os.FileInfo, len(pairs))}
+	sh := Shares{staging: new(sync.Map), aliases: new(aliasHints), roots: make(map[string]string, len(pairs)), identities: make(map[string]os.FileInfo, len(pairs))}
 	for _, pair := range pairs {
 		name, root, ok := strings.Cut(pair, "=")
 		if !ok {
@@ -289,35 +290,47 @@ func Scan(sh Shares, batch int, emit func([]node.Node) error) error {
 			continue
 		}
 
+		// Seed a bounded set of hints while visiting the tree. Only complete
+		// groups are used and all names are revalidated at read time.
+		var links map[aliasKey][]string
+		candidates := 0
 		err = sh.walk(name, ".", func(rel string, d fs.DirEntry, walkErr error) error {
 			visited++
 			if time.Since(lastReport) >= 5*time.Second {
 				logging.Infof("tree scan: progress share=%q visited=%d elapsed=%s path=%q", name, visited, time.Since(started), rel)
 				lastReport = time.Now()
 			}
-			path := filepath.Join(root, filepath.FromSlash(rel))
 			if walkErr != nil {
 				return walkErr
 			}
-			if path == root {
-				// Already emitted as the header, and dirEntry ordering means
-				// this is the first callback.
+			// walkEntries has already applied the absolute and glob exclusions.
+			if rel == "." {
 				return nil
 			}
-			if sh.Excluded(path) {
-				// A directory that is excluded must not be descended into; a
-				// file cannot be skipped, so just drop it.
+			// Staging may begin between enumeration and metadata lookup.
+			if strings.HasSuffix(rel, tempSuffix) && sh.Excluded(filepath.Join(root, filepath.FromSlash(rel))) {
 				if d.IsDir() {
 					return filepath.SkipDir
 				}
 				return nil
 			}
-
 			info, err := d.Info()
 			if err != nil {
 				return err
 			}
 			n := nodeFromInfo(name+"/"+filepath.ToSlash(rel), info)
+			if n.Kind == node.KindFile && n.Ino != 0 && n.Nlink > 1 && n.Nlink <= 64 && candidates < 4096 {
+				if links == nil {
+					links = make(map[aliasKey][]string)
+				}
+				key := aliasKey{name, n.Dev, n.Ino}
+				links[key] = append(links[key], filepath.FromSlash(rel))
+				candidates++
+				if len(links[key]) == int(n.Nlink) {
+					sh.aliases.put(key, links[key])
+					delete(links, key)
+				}
+			}
 			return add(n)
 		})
 		logging.Infof("tree scan: end share=%q visited=%d elapsed=%s error=%v", name, visited, time.Since(started), err)

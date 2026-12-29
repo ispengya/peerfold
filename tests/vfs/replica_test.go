@@ -239,3 +239,43 @@ func TestMetadataResyncPreservesDirtyHandle(t *testing.T) {
 		t.Fatalf("private content lost: %d %q", n, buf)
 	}
 }
+
+type borrowedSnapshot struct {
+	*snapshotFake
+	tail   error
+	visits int
+}
+
+func (f *borrowedSnapshot) SnapshotBatches(accept func(int, []node.Node)) (uint64, error) {
+	batch := make([]node.Node, 1)
+	for _, n := range f.nodes {
+		batch[0] = n
+		accept(0, batch)
+		clear(batch)
+		f.visits++
+	}
+	return f.seq, f.tail
+}
+func TestStreamingReplicaCommitsOnlyCompleteValidatedTree(t *testing.T) {
+	f := &borrowedSnapshot{snapshotFake: &snapshotFake{fakeCaller: newFakeCaller(), seq: 8, nodes: []node.Node{{Path: "owner", Kind: node.KindDir}, {Path: "owner/../escape"}, {Path: "/owner/last", Size: 33}}}}
+	m := New(f, DefaultOptions())
+	defer m.Close()
+	if err := m.SyncMetadata(); err == nil || m.replica() != nil || f.visits != 3 {
+		t.Fatal("invalid tree accepted or stream not drained", err, f.visits)
+	}
+	f.nodes[1].Path = "owner/first"
+	f.tail = fmt.Errorf("truncated")
+	if err := m.SyncMetadata(); err != f.tail || m.replica() != nil {
+		t.Fatal("partial tree accepted", err)
+	}
+	f.tail = nil
+	if err := m.SyncMetadata(); err != nil {
+		t.Fatal(err)
+	}
+	if m.lastSeq != 8 || m.replica().Len() != 3 {
+		t.Fatal(m.lastSeq, m.replica().Len())
+	}
+	if n, ok := m.replica().Lookup("tree", "owner/last"); !ok || n.Size != 33 {
+		t.Fatal(n)
+	}
+}

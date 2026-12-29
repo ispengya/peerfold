@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
@@ -65,7 +66,7 @@ func (c *Client) sendChanges(nodes []proto.NodeJSON) error {
 	return nil
 }
 
-// StartSync registers filesystem watches before uploading the initial tree.
+// StartSync registers watches before enumerating each directory.
 // A reconciliation repairs changes made during the upload before event delivery
 // starts. The returned watcher owns subsequent recovery and periodic checks.
 func (c *Client) StartSync() (io.Closer, error) {
@@ -120,7 +121,10 @@ func (c *Client) StartSyncContext(ctx context.Context, report func(SyncProgress)
 	if err != nil {
 		return nil, err
 	}
-	logging.Infof("client startup: directory watches registered; scanning and publishing initial tree")
+	// On non-recursive platforms Scan adds each directory before WalkDir
+	// enumerates it. The final reconciliation still covers the upload window.
+	sh.onDirectory = w.add
+	logging.Infof("client startup: scanning, registering directory watches and publishing initial tree")
 	phase("scanning")
 	if err = c.uploadTreeShares(sh, func(nodes []node.Node) { w.remember(nodes) }); err != nil {
 		w.Close()
@@ -212,7 +216,7 @@ func newWatch(sh Shares, emit func(events []node.Node) error) (*watch, error) {
 			continue
 		}
 		w.roots = append(w.roots, watchRoot{name: name, root: root})
-		if err := w.addTree(root); err != nil {
+		if err := w.subscribeRoot(root); err != nil {
 			w.Close()
 			return nil, err
 		}
@@ -252,11 +256,14 @@ type watch struct {
 	context context.Context
 	cancel  context.CancelFunc
 	known   map[string]node.Node
-	exited  chan struct{}
-	started bool
-	sh      Shares
-	emit    func([]node.Node) error
-	fsw     *watchSource
+	// replay contains successfully published events newer than the live scan.
+	replay    []node.Node
+	retryScan atomic.Bool
+	exited    chan struct{}
+	started   bool
+	sh        Shares
+	emit      func([]node.Node) error
+	fsw       *watchSource
 
 	mu     sync.Mutex
 	closed bool
@@ -287,7 +294,6 @@ type watch struct {
 	once  sync.Once
 }
 
-// Close stops the watcher and releases its handles. It is idempotent.
 func (w *watch) start() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -298,6 +304,7 @@ func (w *watch) start() {
 	go w.run()
 }
 
+// Close stops the watcher and releases its handles. It is idempotent.
 func (w *watch) Close() error {
 	w.once.Do(func() {
 		w.mu.Lock()
@@ -318,60 +325,17 @@ func (w *watch) Close() error {
 	return err
 }
 
-// addTree registers a directory and everything beneath it.
-//
-// Recursion is not optional. fsnotify watches one directory at a time and does
-// not descend, so a watcher that added only the share roots would see a new
-// subdirectory appear and then never see anything created inside it — the
-// events for its contents would simply never arrive, and the tree would be
-// silently wrong from then on.
-func (w *watch) addTree(dir string) error {
-	if runtime.GOOS == "windows" {
-		// Establish one recursive subscription before scanning the share.
-		if err := w.fsw.Add(dir); err != nil {
-			return err
-		}
-		w.handles++
+// Windows needs a recursive root subscription before the first scan.
+// Elsewhere Scan registers each directory before enumerating its children.
+func (w *watch) subscribeRoot(dir string) error {
+	if runtime.GOOS != "windows" {
 		return nil
 	}
-	started := time.Now()
-	visited, failed := 0, 0
-	lastReport := started
-	logging.Infof("watch registration: begin root=%q", dir)
-	walkErr := w.sh.walkPathEntries(dir, true, func(path string, d fs.DirEntry, err error) error {
-		visited++
-		if time.Since(lastReport) >= 5*time.Second {
-			logging.Infof("watch registration: progress visited=%d failures=%d elapsed=%s path=%q", visited, failed, time.Since(started), path)
-			lastReport = time.Now()
-		}
-		if err != nil {
-			failed++
-			if failed <= 3 {
-				logging.Errorf("watch registration: metadata failed path=%q: %v", path, err)
-			}
-			// A directory that cannot be read is skipped rather than failing
-			// the whole walk. A watcher that refused to start because one
-			// subtree was unreadable would lose every other subtree with it.
-			if d != nil && d.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !d.IsDir() {
-			return nil
-		}
-		if w.sh.Excluded(path) {
-			// An excluded subtree is not descended into: the exclusions exist
-			// so that something inside a share — a mount of the aggregated tree
-			// itself, most of all — is never reported, and walking into one
-			// would defeat that.
-			return filepath.SkipDir
-		}
-		w.add(path)
-		return nil
-	})
-	logging.Infof("watch registration: end root=%q visited=%d metadata_failures=%d elapsed=%s error=%v", dir, visited, failed, time.Since(started), walkErr)
-	return walkErr
+	if err := w.fsw.Add(dir); err != nil {
+		return err
+	}
+	w.handles++
+	return nil
 }
 
 // add registers one directory, ignoring a repeat.
@@ -381,6 +345,7 @@ func (w *watch) add(dir string) {
 	}
 	if err := w.fsw.Add(dir); err != nil {
 		if !os.IsNotExist(err) {
+			w.retryScan.Store(true)
 			logging.Errorf("watch registration: cannot watch directory=%q: %v", dir, err)
 		}
 		// A directory can vanish between the walk and the Add. That is a race
@@ -451,7 +416,40 @@ func (w *watch) addAndEmitTree(dir string) {
 // run is the watcher's only reader of the fsnotify channels.
 func (w *watch) run() {
 	defer close(w.exited)
-	ticker := time.NewTicker(time.Minute)
+	// Periodic repair covers silent losses. Only a failed watch or publication
+	// warrants a short retry. Keep ingesting kernel events during disk walks.
+	ticker := time.NewTicker(15 * time.Minute)
+	retry := time.NewTicker(time.Minute)
+	defer retry.Stop()
+	type scanResult struct {
+		nodes map[string]node.Node
+		err   error
+	}
+	var scanning chan scanResult
+	var started time.Time
+	var again bool
+	startScan := func() {
+		if scanning != nil {
+			again = true
+			return
+		}
+		w.flush()
+		w.retryScan.Store(false)
+		w.replay = make([]node.Node, 0)
+		started = time.Now()
+		result := make(chan scanResult, 1)
+		scanning = result
+		hint := len(w.known)
+		go func() {
+			nodes, err := w.scan(hint)
+			result <- scanResult{nodes, err}
+		}()
+	}
+	defer func() {
+		if scanning != nil {
+			<-scanning
+		}
+	}()
 	defer ticker.Stop()
 	for {
 		select {
@@ -467,17 +465,40 @@ func (w *watch) run() {
 			// open, so a quiet watcher parks on the fsnotify channels alone.
 			w.flush()
 		case <-ticker.C:
-			if err := w.reconcile(); err != nil && !errors.Is(err, context.Canceled) {
-				logging.Errorf("client: reconcile: %v", err)
+			startScan()
+		case <-retry.C:
+			if w.retryScan.Load() {
+				startScan()
+			}
+		case result := <-scanning:
+			scanning = nil
+			if errors.Is(result.err, context.Canceled) {
+				return
+			}
+			w.flush()
+			// A deletion or rename during the scan must also remove stale children
+			// from the private snapshot. Replay in the original publication order.
+			replay := w.replay
+			w.replay = nil
+			if result.err == nil && replay != nil {
+				shadow := watch{known: result.nodes}
+				shadow.remember(replay)
+				result.err = w.publishSnapshot(shadow.known)
+			}
+			if result.err != nil {
+				w.retryScan.Store(true)
+			}
+			logging.Infof("tree reconciliation: end elapsed=%s replayed=%d error=%v", time.Since(started), len(replay), result.err)
+			if again {
+				again = false
+				startScan()
 			}
 		case watchErr, ok := <-w.fsw.Errors:
 			if !ok {
 				return
 			}
 			logging.Errorf("client: watcher: %v", watchErr)
-			if err := w.reconcile(); err != nil && !errors.Is(err, context.Canceled) {
-				logging.Errorf("client: recover watcher: %v", err)
-			}
+			startScan()
 		}
 	}
 }
@@ -626,6 +647,7 @@ func (w *watch) flush() {
 	}
 	w.timerC = nil
 	if len(w.pending) == 0 {
+		clear(w.order)
 		w.order = w.order[:0]
 		return
 	}
@@ -660,6 +682,7 @@ func (w *watch) flush() {
 		nodes[len(reverse)-1-i] = reverse[i]
 	}
 	clear(w.pending)
+	clear(w.order)
 	w.order = w.order[:0]
 	nodes = dropUnderDeleted(nodes)
 	// Repeated directory updates can follow their children. Always revive
@@ -680,7 +703,17 @@ func (w *watch) flush() {
 	if len(nodes) > 0 {
 		if err := w.emit(nodes); err != nil {
 			logging.Errorf("client: publish changes: %v", err)
+			w.retryScan.Store(true)
+			w.replay = nil
 		} else {
+			if w.replay != nil {
+				if len(w.replay)+len(nodes) > 65536 {
+					w.replay = nil
+					w.retryScan.Store(true)
+				} else {
+					w.replay = append(w.replay, nodes...)
+				}
+			}
 			w.remember(nodes)
 		}
 	}

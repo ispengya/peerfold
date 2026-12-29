@@ -247,6 +247,15 @@ func TestDarwinNFS4Cache(t *testing.T) {
 			t.Fatalf("read after reuse: %q %v", buf[:n], err)
 		}
 	})
+	t.Run("explicit-times", func(t *testing.T) {
+		at, mt := time.Unix(123456780, 0), time.Unix(123456789, 0)
+		must(t, os.Chtimes(filepath.Join(remote, "files/f00004"), at, mt))
+		var stat syscall.Stat_t
+		must(t, syscall.Stat(filepath.Join(root, "files/f00004"), &stat))
+		if stat.Atimespec.Sec != at.Unix() || stat.Mtimespec.Sec != mt.Unix() {
+			t.Fatalf("atime=%v mtime=%v", stat.Atimespec, stat.Mtimespec)
+		}
+	})
 	t.Run("chtimes", func(t *testing.T) {
 		p := filepath.Join(remote, "files/f00003")
 		_, err := os.Stat(p)

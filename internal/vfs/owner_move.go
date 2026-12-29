@@ -69,6 +69,12 @@ func (m *FS) ownerMovesLocked(batch []node.Node, removed []string) map[string]no
 		if p == "" || p == n.Path {
 			continue
 		}
+		// OPEN can already have installed the replacement before the rename
+		// event arrives. Moving the old handle over that destination would
+		// invalidate a new mmap while its first READ is still in flight.
+		if dst, ok := m.metadata.Lookup("tree", strings.TrimPrefix(n.Path, "/")); ok && dst.Kind == node.KindFile && dst.Dev == n.Dev && dst.Ino == n.Ino {
+			continue
+		}
 		if _, exists := moves[p]; exists {
 			delete(moves, p)
 			old[k] = ""

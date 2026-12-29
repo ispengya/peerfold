@@ -3,8 +3,10 @@ package mount
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/ispengya/peerfold/internal/vfs"
+	"github.com/ispengya/peerfold/internal/viewer"
 )
 
 // Runner owns the driver and the backend session for one mounted filesystem.
@@ -19,6 +21,21 @@ type Runner struct {
 	// should use ReconnectContext so cancellation also interrupts dialing.
 	Reconnect        Reconnector
 	ReconnectContext vfs.ReconnectFunc
+}
+
+// A genuinely empty server can be mounted immediately. An owner in the
+// middle of its first upload should not produce a successful empty mount.
+func syncInitialMetadata(ctx context.Context, m *Mount) error {
+	for delay := 100 * time.Millisecond; ; delay = min(2*delay, time.Second) {
+		if err := m.SyncMetadata(); !errors.Is(err, viewer.ErrInitializing) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
+		}
+	}
 }
 
 func (r *Runner) Run(ctx context.Context) error {

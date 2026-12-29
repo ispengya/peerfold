@@ -140,8 +140,9 @@ let editingExcludes: { role: Role; name: string; paths: string } | null = null;
 const commonExcludes = [
   "node_modules", ".next", ".nuxt", ".vite", ".turbo",
   ".venv", "venv", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache",
-  "target", "build", "dist", ".gradle", "coverage", ".cache", "logs", "tmp",
+  ".gradle", ".cache",
 ].map((name) => "**/" + name);
+const buildExcludes = ["target", "build", "dist", "coverage", "logs", "tmp"].map((name) => "**/" + name);
 function excludeLines(value: string) {
   return [...new Set(value.split(/\r?\n/).map((p) => p.trim()).map((p) => p.length > 1 ? p.replace(/\/$/, "") : p).filter(Boolean))];
 }
@@ -561,8 +562,11 @@ function folderRow(r: Role, name: string, path: string, removable = false) {
   glyph.append(icon("folder"));
   const text = node("div", "", "grow");
   text.append(node("strong", name), node("span", path, "path"));
-  const count = r.ShareExcludes?.[name]?.length || 0;
-  text.append(node("span", count ? "已排除 " + count + " 个规则" : "未设置排除规则", "folder-state"));
+  const rules = r.ShareExcludes?.[name] || [];
+  text.append(node("span", rules.length ? "已设置 " + rules.length + " 条排除规则" : "未设置排除规则", "folder-state"));
+  if (rules.includes("**/dist")) {
+    text.append(node("span", "所有 dist 目录均已隐藏，Git 可能将其中的已跟踪文件显示为已删除。", "folder-state exclude-warning"));
+  }
   row.append(
     glyph,
     text,
@@ -615,6 +619,7 @@ function excludeEditor(value: string, update: (value: string) => void, root: () 
       }).catch((err) => { warning = String(err); render(); });
     }),
     button("补充常见目录", () => setValue([...new Set([...excludeLines(field.value), ...commonExcludes])].join("\n"))),
+    button("补充构建和日志目录", () => setValue([...new Set([...excludeLines(field.value), ...buildExcludes])].join("\n"))),
     button("清空", () => setValue(""), "text-button"),
     count,
   );
@@ -622,7 +627,7 @@ function excludeEditor(value: string, update: (value: string) => void, root: () 
     node("p", "规则相对于共享文件夹：* 匹配一层名称，? 匹配一个字符，** 跨任意层级。匹配目录时排除整个子树。", "exclude-help"),
     node("p", "例如 **/node_modules 排除所有层级的依赖目录；*.log 只匹配根目录，**/*.log 匹配所有层级；frontend/dist 只排除指定路径。不支持 ! 反向规则。", "exclude-help"),
     label, tools,
-    node("p", "常见目录包括依赖、缓存和构建产物；可直接修改、添加或删除。尚未创建的路径也可以填写。.git 默认保留。", "small-copy"),
+    node("p", "默认排除依赖和缓存。构建和日志目录需手动添加。请保留 Git 已跟踪的文件，避免挂载中误报删除。", "small-copy"),
   );
   return section;
 }
@@ -644,10 +649,18 @@ function excludesPage(main: HTMLElement) {
   card.append(end);
   main.append(card);
 }
+async function confirmExcludes(name: string, root: string, rules: string[]) {
+  if (!rules.length) return true;
+  const reply = await request({ Action: "check_excludes", Shares: { [name]: root }, ShareExcludes: { [name]: rules } }, true);
+  if (!reply.Warnings?.length) return true;
+  return confirmAction("确认排除这些内容？", reply.Warnings.join("\n"), "仍然排除", true);
+}
 async function saveExcludes() {
   const edit = editingExcludes!;
   await act(async () => {
-    await request({ Action: "share_excludes", ID: edit.role.ID, ShareExcludes: { [edit.name]: excludeLines(edit.paths) } });
+    const rules = excludeLines(edit.paths);
+    if (!(await confirmExcludes(edit.name, edit.role.Shares![edit.name], rules))) return;
+    await request({ Action: "share_excludes", ID: edit.role.ID, ShareExcludes: { [edit.name]: rules } });
     editingExcludes = null;
     page = "shares";
     message = "“" + edit.name + "”的排除设置已保存。";
@@ -1549,6 +1562,7 @@ async function saveSetup() {
   )
     return;
   await act(async () => {
+    if ((s.share || editingRole) && !(await confirmExcludes(s.shareName, s.folder, excludeLines(s.excludes)))) return;
     if (editingRole)
       await request({
         Action: "shares",

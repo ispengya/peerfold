@@ -212,6 +212,11 @@ func (c *viewerCaller) Snapshot() ([]node.Node, uint64, error) {
 	return c.v.Snapshot()
 }
 
+func (c *viewerCaller) SnapshotBatches(consume func(int, []node.Node)) (uint64, error) {
+	c.Watch()
+	return c.v.SnapshotBatches(consume)
+}
+
 func (c *viewerCaller) Metadata(path string) (node.Node, error) {
 	if c.pool != nil {
 		return c.pool.Metadata(toIndexPath(path))

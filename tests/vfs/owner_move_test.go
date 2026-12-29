@@ -7,7 +7,7 @@ import (
 )
 
 func TestOwnerMoveNeedsUnambiguousIdentity(t *testing.T) {
-	for _, tc := range []string{"valid", "other owner", "other share", "other volume", "other inode", "missing inode", "linked source", "linked destination", "ambiguous", "recreated", "gap"} {
+	for _, tc := range []string{"valid", "other owner", "other share", "other volume", "other inode", "missing inode", "linked source", "linked destination", "ambiguous", "recreated", "already refreshed", "gap"} {
 		t.Run(tc, func(t *testing.T) {
 			src := node.Node{Kind: node.KindFile, Path: "owner/S/old", Size: 7, Dev: 10, Ino: 123, Nlink: 1}
 			dst := src
@@ -51,6 +51,9 @@ func TestOwnerMoveNeedsUnambiguousIdentity(t *testing.T) {
 			}})
 			if err := m.SyncMetadata(); err != nil {
 				t.Fatal(err)
+			}
+			if tc == "already refreshed" {
+				m.replicaApplyLocked(dst)
 			}
 			m.applyEvent(Batch{Seq: seq, Nodes: append([]node.Node{dst, {Path: src.Path, Kind: node.KindDeleted}}, extra...)})
 			if (tc == "valid" && moves != 1) || (tc != "valid" && moves != 0) {

@@ -3,6 +3,7 @@ package vfs
 import (
 	"log"
 	"strings"
+	"time"
 
 	"github.com/ispengya/peerfold/internal/node"
 )
@@ -96,10 +97,14 @@ func (m *FS) stopWatch() {
 func (m *FS) watchLoop(done chan struct{}, exited chan struct{}) {
 	defer close(exited)
 	ch := m.call().Watch()
+	maintenance := time.NewTicker(30 * time.Second)
+	defer maintenance.Stop()
 	for {
 		select {
 		case <-done:
 			return
+		case <-maintenance.C:
+			m.cache.trimIdle()
 		case b, ok := <-ch:
 			if !ok {
 				// The channel is closed, which is the transport saying there
@@ -267,6 +272,13 @@ func (m *FS) applyEvent(b Batch) bool {
 				continue
 			}
 			delete(m.localCommits, n.Path)
+			// A close-to-open refresh may already have installed these exact
+			// attributes. Avoid retiring the new content during a mapped read.
+			if n.Kind == node.KindFile && n.Ctime != 0 && n.Ino != 0 && n == saved && m.events[n.Path] == n {
+				if _, pending := m.pendingPaths[n.Path]; !pending {
+					continue
+				}
+			}
 		}
 
 		// A create for a path under a directory this mount already knows is

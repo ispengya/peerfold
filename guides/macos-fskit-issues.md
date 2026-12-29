@@ -14,7 +14,7 @@ inode、父目录、目录项和删除通知均返回 0，已打开文件仍读�
 在 v3 比较 mtime，在 v4 比较独立的 change 属性。
 [客户端读路径](https://github.com/apple-oss-distributions/NFS/blob/93733ffccece4daee73bf6306b291d1ae69130c0/kext/nfs_bio.c#L2339-L2340)
 会检查属性，[发现变化后清理缓存](https://github.com/apple-oss-distributions/NFS/blob/93733ffccece4daee73bf6306b291d1ae69130c0/kext/nfs_vnops.c#L1973-L2011)。
-新版启用 noac 和 nonegnamecache。mtime 表示内容修改时间，ctime 表示文件状态变化时间，change 用于通知内核重新验证缓存。上游 v0.1.1 会把 mtime 当成 ctime，并按路径、长度和 mtime 推算 change。保留 mtime 的同长改写因此可能漏报。
+当前挂载关闭普通文件属性缓存，目录属性缓存 1 秒。nonegnamecache 避免缓存不存在的名称，noatime 避免读操作触发自动访问时间更新。mtime 表示内容修改时间，ctime 表示文件状态变化时间，change 用于通知内核重新验证缓存。上游 v0.1.1 会把 mtime 当成 ctime，并按路径、长度和 mtime 推算 change。保留 mtime 的同长改写因此可能漏报。
 
 [维护版 go-nfs](https://github.com/ispengya/go-nfs/tree/v0.1.2-peerfold.1) 分开编码三个属性。Peerfold 按文件和父目录更新 change，快照重建和版本表清理时整体刷新。打开已有文件时复核共享端元数据，避免刚替换的 Git 索引沿用旧长度。排他创建在共享端完成，WRITE 等待持久化确认，连续写入使用已确认的文件身份。
 

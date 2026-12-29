@@ -307,29 +307,17 @@ func isRootChild(p string) bool {
 	return p != "" && !strings.Contains(p, "/")
 }
 
-// deletedAncestor reports whether a tombstone on an ancestor shadows p.
-//
-// A tombstone is kept for the deleted directory, not copied onto every path
-// below it. A cached listing under that directory can still answer a lookup, and
-// a path whose parent is known to be gone must not be brought back by it.
-func (m *FS) deletedAncestor(p string) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.deletedAncestorLocked(p)
-}
-
-// deletedAncestorLocked is deletedAncestor for a caller that already holds
-// FS.mu.
+// A tombstone or non-directory ancestor shadows stale descendants. All
+// callers have already checked the path with Clean or cleanEventPath.
 func (m *FS) deletedAncestorLocked(p string) bool {
-	for p != "" && p != "/" {
-		parent, _, err := SplitParent(p)
-		if err != nil {
-			return false
-		}
-		if ev, ok := m.events[parent]; ok && ev.Kind != node.KindDir {
+	if len(m.events) == 0 {
+		return false
+	}
+	for len(p) > 1 {
+		p = p[:max(strings.LastIndexByte(p, '/'), 1)]
+		if ev, ok := m.events[p]; ok && ev.Kind != node.KindDir {
 			return true
 		}
-		p = parent
 	}
 	return false
 }
@@ -348,6 +336,9 @@ func Clean(p string) (string, error) {
 	}
 	if !strings.HasPrefix(p, "/") {
 		return "", errStr("mount: path must be absolute: " + p)
+	}
+	if !strings.Contains(p, "..") {
+		return path.Clean(p), nil
 	}
 	cleaned := path.Clean(p)
 	// path.Clean("/../etc") == "/etc", which already refuses to climb past the
@@ -472,7 +463,15 @@ func (m *FS) lookupEntry(p string, linkMetadata bool) (node.Node, int) {
 		// Its mode comes from the options because there is nothing to read.
 		return node.Node{Path: "/", Kind: node.KindDir, Mode: m.opts.RootMode}, 0
 	}
-	if n, ok := m.eventFor(cleaned); ok {
+	// Read the overlay and replica pointer under one lock. In particular an
+	// event cannot insert a tombstone between the exact and ancestor checks.
+	m.mu.Lock()
+	if m.isDisconnected {
+		m.mu.Unlock()
+		return node.Node{}, -EIO
+	}
+	if n, ok := m.events[cleaned]; ok {
+		m.mu.Unlock()
 		if n.Kind == node.KindDeleted {
 			// The tombstone shadows whatever a listing would say. A listing is
 			// answered from the caller's index, which for this path is older
@@ -484,12 +483,17 @@ func (m *FS) lookupEntry(p string, linkMetadata bool) (node.Node, int) {
 		}
 		return n, 0
 	}
-	if m.deletedAncestor(cleaned) {
+	if m.deletedAncestorLocked(cleaned) {
+		m.mu.Unlock()
 		// The directory that would contain this path is known to be gone. A
 		// cached listing under it must not resurrect the name.
 		return node.Node{}, -ENOENT
 	}
-	if n, ok := m.pendingNode(cleaned); ok {
+	ix := m.metadata
+	pending, ok := m.pendingNodeLocked(cleaned)
+	m.mu.Unlock()
+	if ok {
+		n := pending
 		if n.Kind == node.KindSymlink && !linkMetadata {
 			return node.Node{}, -ELOOP
 		}
@@ -520,7 +524,7 @@ func (m *FS) lookupEntry(p string, linkMetadata bool) (node.Node, int) {
 		}
 		return n, 0
 	}
-	if ix := m.replica(); ix != nil {
+	if ix != nil {
 		n, found := ix.Lookup("tree", strings.TrimPrefix(cleaned, "/"))
 		if found {
 			n.Path = cleaned
@@ -582,6 +586,10 @@ func (m *FS) lookupEntry(p string, linkMetadata bool) (node.Node, int) {
 func (m *FS) pendingNode(cleaned string) (node.Node, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.pendingNodeLocked(cleaned)
+}
+
+func (m *FS) pendingNodeLocked(cleaned string) (node.Node, bool) {
 	kind, ok := m.pendingPaths[cleaned]
 	if !ok {
 		return node.Node{}, false

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"testing"
 	"time"
 
@@ -88,4 +89,79 @@ func TestReconciliationRefreshesWatchesDuringMetadataScan(t *testing.T) {
 		}
 	}
 	t.Fatal("combined scan did not register the new directory")
+}
+
+func TestReconciliationDoesNotBlockOrUndoLiveUpdates(t *testing.T) {
+	root := t.TempDir()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	file := filepath.Join(root, "a")
+	must(os.WriteFile(file, []byte("old"), 0600))
+	must(os.Mkdir(filepath.Join(root, "z"), 0700))
+	sh, err := NewShares([]string{"S=" + root}, nil)
+	must(err)
+	got := make(chan []node.Node, 16)
+	w, err := newWatch(sh, func(nodes []node.Node) error { got <- nodes; return nil })
+	must(err)
+	defer w.Close()
+	w.known, err = w.snapshot()
+	must(err)
+	w.known["S/gone"] = node.Node{Path: "S/gone", Kind: node.KindFile}
+	paused, resume := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(resume) })
+	defer unblock()
+	// Walking into z flushes the preceding file's metadata into the scan.
+	steps := 0
+	w.sh.progress = func() {
+		steps++
+		if steps == 3 {
+			close(paused)
+			<-resume
+		}
+	}
+	if runtime.GOOS != "windows" {
+		w.fsw.Errors = make(chan error, 1)
+	}
+	w.fsw.Errors <- fsnotify.ErrEventOverflow
+	w.start()
+	select {
+	case <-paused:
+	case <-time.After(3 * time.Second):
+		t.Fatal("scan did not reach z")
+	}
+	must(os.WriteFile(file, []byte("new data"), 0600))
+	timeout := time.After(4 * time.Second)
+	updated := false
+	for {
+		select {
+		case batch := <-got:
+			finished := false
+			for _, n := range batch {
+				if n.Path == "S/a" {
+					if updated && n.Size != 8 {
+						t.Fatalf("scan rolled back live change: %+v", n)
+					}
+					if n.Size == 8 {
+						updated = true
+						unblock()
+					}
+				}
+				if n.Path == "S/gone" && n.Kind == node.KindDeleted {
+					if !updated {
+						t.Fatal("missing live change")
+					}
+					finished = true
+				}
+			}
+			if finished {
+				return
+			}
+		case <-timeout:
+			t.Fatalf("watcher blocked, live event received=%v", updated)
+		}
+	}
 }

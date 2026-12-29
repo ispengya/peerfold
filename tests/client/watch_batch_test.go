@@ -124,3 +124,102 @@ func BenchmarkRememberFileDeletes(b *testing.B) {
 		w.remember(files)
 	}
 }
+
+func BenchmarkReconcileRemovedDirs(b *testing.B) {
+	root := b.TempDir()
+	sh, err := NewShares([]string{"S=" + root}, nil)
+	if err != nil {
+		b.Fatal(err)
+	}
+	w, err := newWatch(sh, func([]node.Node) error { return nil })
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer w.Close()
+	var nodes []node.Node
+	for i := range 128 {
+		dir := fmt.Sprintf("S/sub%d", i)
+		nodes = append(nodes, node.Node{Path: dir, Kind: node.KindDir})
+		for j := range 50 {
+			nodes = append(nodes, node.Node{Path: fmt.Sprintf("%s/file%d", dir, j)})
+		}
+	}
+	for b.Loop() {
+		w.remember(nodes)
+		if err := w.reconcile(); err != nil {
+			b.Fatal(err)
+		}
+		if len(w.known) != 1 {
+			b.Fatal(len(w.known))
+		}
+	}
+}
+
+func TestReconcileRetryPreservesPublishedPrefix(t *testing.T) {
+	sh, err := NewShares([]string{"S=" + t.TempDir()}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	failure := fmt.Errorf("test publication failed")
+	w, err := newWatch(sh, func(nodes []node.Node) error {
+		calls++
+		if calls == 2 {
+			return failure
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	for i := range maxEventBatch + 1 {
+		p := fmt.Sprintf("S/%06d", i)
+		w.known[p] = node.Node{Path: p}
+	}
+	if err := w.reconcile(); err != failure {
+		t.Fatal(err)
+	}
+	if len(w.known) != 1 || w.known[fmt.Sprintf("S/%06d", maxEventBatch)].Path == "" {
+		t.Fatal("published prefix or failed tail lost", len(w.known))
+	}
+	if err := w.reconcile(); err != nil || calls != 3 || len(w.known) != 1 || w.known["S"].Kind != node.KindDir {
+		t.Fatal(err, calls, w.known)
+	}
+}
+
+func TestRememberDirectoryDeleteBatchWithRecreation(t *testing.T) {
+	w := &watch{}
+	w.remember([]node.Node{{Path: "S/a", Kind: node.KindDir}, {Path: "S/a/x/y"}, {Path: "S/abc"}, {Path: "S/b", Kind: node.KindDir}, {Path: "S/b/old"}, {Path: "S/B/keep"}})
+	w.remember([]node.Node{{Path: "S/a", Kind: node.KindDeleted}, {Path: "S/b", Kind: node.KindDeleted}, {Path: "S/b", Kind: node.KindDir}, {Path: "S/b/new"}, {Path: "S/a/after"}})
+	if len(w.known) != 5 {
+		t.Fatal(w.known)
+	}
+	for _, p := range []string{"S/abc", "S/B/keep", "S/b", "S/b/new", "S/a/after"} {
+		if _, ok := w.known[p]; !ok {
+			t.Fatal(p, w.known)
+		}
+	}
+}
+
+func BenchmarkRememberDirectoryDeletes(b *testing.B) {
+	for _, count := range []int{1, 128} {
+		b.Run(fmt.Sprint(count), func(b *testing.B) {
+			w := &watch{}
+			var all, deleted []node.Node
+			for i := range 128 {
+				p := fmt.Sprintf("S/sub%d", i)
+				all = append(all, node.Node{Path: p, Kind: node.KindDir})
+				deleted = append(deleted, node.Node{Path: p, Kind: node.KindDeleted})
+				for j := range 50 {
+					all = append(all, node.Node{Path: fmt.Sprintf("%s/file%d", p, j)})
+				}
+			}
+			w.remember(all)
+			for b.Loop() {
+				w.remember(deleted[:count])
+				w.remember(all[:51*count])
+			}
+		})
+	}
+}
