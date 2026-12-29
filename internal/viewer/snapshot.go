@@ -2,12 +2,17 @@ package viewer
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/ispengya/peerfold/internal/node"
 	"github.com/ispengya/peerfold/internal/proto"
 )
+
+// ErrInitializing is returned after draining an empty snapshot whose only
+// suppliers are still uploading. Callers can retry on the same connection.
+var ErrInitializing = errors.New("viewer: waiting for the initial shared tree")
 
 // Snapshot copies the complete metadata tree. Watch must be started first so
 // updates received during streaming remain queued for the snapshot consumer.
@@ -66,6 +71,9 @@ func (v *Viewer) SnapshotBatches(consume func(count int, batch []node.Node)) (ui
 				return err
 			}
 			if done {
+				if boundary.Initializing && received == 0 {
+					return ErrInitializing
+				}
 				if boundary.Count != 0 && received != boundary.Count {
 					return fmt.Errorf("viewer: snapshot has %d entries, expected %d", received, boundary.Count)
 				}

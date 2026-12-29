@@ -387,6 +387,36 @@ func (c *Conn) SendBody(id uint64, body []byte) error {
 	return c.SendData(id, nil)
 }
 
+// SendReply serializes the complete owner response, including its closing
+// envelope. Other replies and tree uploads must never split this stream.
+func (c *Conn) SendReply(head Envelope, data []byte) error {
+	payload, err := json.Marshal(head)
+	if err != nil {
+		return err
+	}
+	c.wmu.Lock()
+	defer c.wmu.Unlock()
+	if c.werr != nil {
+		return c.werr
+	}
+	if err := WriteFrame(c.rw, FrameControl, payload); err != nil {
+		c.werr = err
+		return err
+	}
+	for len(data) > 0 {
+		n := min(len(data), MaxChunk)
+		if err := c.sendDataLocked(head.ID, data[:n]); err != nil {
+			return err
+		}
+		data = data[n:]
+	}
+	if err := c.sendDataLocked(head.ID, nil); err != nil {
+		return err
+	}
+	c.werr = WriteFrame(c.rw, FrameControl, payload)
+	return c.werr
+}
+
 // RecvBody reads a response stream identified by id until the peer ends it, and
 // returns the concatenation.
 //

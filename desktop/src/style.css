@@ -773,6 +773,8 @@ input::placeholder {
   margin-bottom: 12px;
 }
 .modal p {
+  max-height: 45vh;
+  overflow-y: auto;
   font-size: 12px;
   line-height: 1.9;
   white-space: pre-wrap;
@@ -1013,6 +1015,8 @@ input::placeholder {
   color: #758479;
   font-size: 11px;
 }
+
+.folder-state.exclude-warning { color: #97571b; }
 
 .overview-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
 .overview-grid .panel { padding: 22px; }

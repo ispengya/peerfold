@@ -39,7 +39,7 @@ var ErrClientOffline = errors.New("server: client is not connected")
 // failure rather than a configuration the server simply resolves.
 type Registry struct {
 	mu        sync.Mutex
-	live      map[string]bool
+	live      map[string]bool // present while connected, true once the initial tree is public
 	aggregate string
 }
 
@@ -53,6 +53,10 @@ type Registry struct {
 // When aggregate is requested but another name already holds the role, the
 // result is (false, nil): the caller is connected as a plain supplier.
 func (r *Registry) Register(name string, aggregate bool) (bool, error) {
+	return r.register(name, aggregate, true)
+}
+
+func (r *Registry) register(name string, aggregate, ready bool) (bool, error) {
 	if name == "" {
 		return false, ErrEmptyName
 	}
@@ -67,7 +71,7 @@ func (r *Registry) Register(name string, aggregate bool) (bool, error) {
 	if r.live == nil {
 		r.live = make(map[string]bool)
 	}
-	r.live[name] = true
+	r.live[name] = ready
 	if aggregate && r.aggregate == "" {
 		r.aggregate = name
 		return true, nil
@@ -96,6 +100,37 @@ func (r *Registry) Live() []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// visible excludes owners still sending their initial batches.
+func (r *Registry) visible() (names []string, pending bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for name, ready := range r.live {
+		if ready {
+			names = append(names, name)
+		} else {
+			pending = true
+		}
+	}
+	sort.Strings(names)
+	return
+}
+
+func (r *Registry) ready(name string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.live[name]
+}
+
+func (r *Registry) publish(name string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if ready, ok := r.live[name]; ok && !ready {
+		r.live[name] = true
+		return true
+	}
+	return false
 }
 
 // AggregateOwner returns the name holding the aggregate role.

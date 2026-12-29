@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/ispengya/peerfold/internal/logging"
 	"github.com/ispengya/peerfold/internal/proto"
 )
 
@@ -23,9 +24,8 @@ import (
 // socket. The loop must finish before it returns: the moment it does, it resumes
 // reading control frames, and a second reader would take the first content frame
 // as a control frame and have both sides resynchronising on the other's
-// leftovers. That is also why the content is collected rather than streamed
-// through a channel: a channel would let the loop return while content was still
-// outstanding.
+// leftovers. The loop forwards chunks through a bounded channel and drains
+// the stream itself if the requester abandons the response.
 type Router struct {
 	onMutation func(string, proto.Envelope, proto.Envelope)
 	mu         sync.Mutex
@@ -58,6 +58,7 @@ type forwarded struct {
 	// streaming marks a request whose answer carries content rather than being a
 	// plain reply.
 	streaming bool
+	abandoned chan struct{}
 	// content carries the collected content of an answer that has it, once the
 	// control frame has been sent on ch.
 	content chan answerContent
@@ -203,6 +204,7 @@ func (r *Router) complete(name string, env proto.Envelope, onEvent func(proto.En
 		// still on the wire, so it is read off before control frames can be read
 		// again.
 		r.mu.Unlock()
+		logging.Infof("server: draining late reply owner=%s id=%d kind=%s", name, env.ID, env.Kind)
 		_ = pumpStream(link.conn, env.ID, nil, handle)
 		_, _ = link.conn.RecvEvent(handle)
 		return true
@@ -231,7 +233,12 @@ func (r *Router) complete(name string, env proto.Envelope, onEvent func(proto.En
 			if len(chunk) == 0 {
 				continue
 			}
-			f.content <- answerContent{body: chunk}
+			// The deadline can win just after complete claimed the waiter.
+			// Always consume the wire even if the viewer no longer reads the channel.
+			select {
+			case f.content <- answerContent{body: chunk}:
+			case <-f.abandoned:
+			}
 		}
 		// The owner's closing frame is consumed here whatever happened to the
 		// content: frames are one sequence, so a part left unread becomes the
@@ -247,7 +254,10 @@ func (r *Router) complete(name string, env proto.Envelope, onEvent func(proto.En
 			streamErr = fmt.Errorf("%s", tail.Err)
 		}
 		if streamErr != nil && env.Err == "" {
-			f.content <- answerContent{err: streamErr}
+			select {
+			case f.content <- answerContent{err: streamErr}:
+			case <-f.abandoned:
+			}
 		}
 		close(f.content)
 		return true
@@ -400,6 +410,7 @@ func (r *Router) Send(ctx context.Context, client string, env proto.Envelope) (p
 		// the owner — so the answer's own stream is empty and read off in
 		// complete instead.
 		f.streaming = true
+		f.abandoned = make(chan struct{})
 		// A read asks for at most one protocol frame's worth in practice, but
 		// the buffer means the owner's serve loop does not stop between chunks
 		// just because the requester's writer is a moment slow.
@@ -427,6 +438,9 @@ func (r *Router) Send(ctx context.Context, client string, env proto.Envelope) (p
 		}
 		return got.env, content, nil
 	case <-ctx.Done():
+		if f.abandoned != nil {
+			close(f.abandoned)
+		}
 		r.settle(client, link, id, proto.Envelope{ID: env.ID, Kind: env.Kind, Err: ctx.Err().Error()}, ctx.Err())
 		return proto.Envelope{}, nil, fmt.Errorf("server: %q did not answer: %w", client, ctx.Err())
 	}

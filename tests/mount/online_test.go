@@ -1,8 +1,12 @@
 package mount
 
 import (
+	"context"
 	"errors"
 	"net"
+	"os"
+	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -38,6 +42,71 @@ func startFederation(t *testing.T) (*server.Server, string, *Mount) {
 		_ = v.Close()
 	})
 	return s, s.Addr().String(), m
+}
+
+func TestMountWaitsForCompleteInitialUpload(t *testing.T) {
+	s, addr, existing := startFederation(t)
+	if err := existing.SyncMetadata(); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "last"), []byte("ready"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	sh, err := client.NewShares([]string{"S=" + root}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := make(chan struct{})
+	paused := make(chan struct{})
+	c, err := client.Dial(client.Options{Server: addr, Name: "owner", Shares: sh, Batch: 1, OnBatch: func(n int) {
+		if n == 1 {
+			close(paused)
+			<-release
+		}
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	upload := make(chan error, 1)
+	go func() { upload <- c.UploadTree() }()
+	resume := sync.OnceFunc(func() { close(release) })
+	defer resume()
+	select {
+	case <-paused:
+	case <-time.After(3 * time.Second):
+		t.Fatal("upload never paused")
+	}
+	waitFor(t, 3*time.Second, func() bool { return s.Index().Len() == 1 }, "batch missing")
+	if nodes, err := s.Query().List("", ""); err != nil || len(nodes) != 0 {
+		t.Fatalf("partial root %v %v", nodes, err)
+	}
+	v, err := viewer.Dial(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Close()
+	m := New(NewViewerCaller(v), DefaultOptions())
+	defer m.Close()
+	if err := m.SyncMetadata(); !errors.Is(err, viewer.ErrInitializing) {
+		t.Fatalf("partial snapshot accepted: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := syncInitialMetadata(ctx, m); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	resume()
+	if err := <-upload; err != nil {
+		t.Fatal(err)
+	}
+	if err := syncInitialMetadata(t.Context(), m); err != nil {
+		t.Fatal(err)
+	}
+	for _, view := range []*Mount{existing, m} {
+		waitFor(t, 3*time.Second, func() bool { return view.Getattr("/owner/S/last", &Stat{}, 0) == 0 }, "tree never published")
+	}
 }
 
 // joinClient connects a supplier with one empty share and waits for the join

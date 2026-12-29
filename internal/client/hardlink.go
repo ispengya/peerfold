@@ -6,14 +6,84 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sync"
+	"time"
 
 	"github.com/ispengya/peerfold/internal/errtoken"
+	"github.com/ispengya/peerfold/internal/logging"
 	"github.com/ispengya/peerfold/internal/proto"
 )
 
+// Hints contain candidate names only. An outside link can appear without
+// any watch event, so an earlier authorization must never be reused.
+type aliasKey struct {
+	share    string
+	dev, ino uint64
+}
+type aliasHints struct {
+	mu    sync.Mutex
+	names map[aliasKey][]string
+	size  int
+}
+
+func (h *aliasHints) put(key aliasKey, names []string) {
+	if h == nil || key.ino == 0 || len(names) < 2 || len(names) > 64 {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.names == nil || h.size+len(names) > 4096 {
+		h.names = make(map[aliasKey][]string)
+		h.size = 0
+	}
+	h.size += len(names) - len(h.names[key])
+	h.names[key] = names
+}
+
+func (h *aliasHints) get(key aliasKey) []string {
+	if h == nil {
+		return nil
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.names[key]
+}
+
+// Check every component, including actual spelling. After a rename, a stale
+// parent can be a symlink to another alias or resolve with different casing
+// on a case-insensitive filesystem. Neither may count as a second name.
+func (f *FS) verifyAliases(root *os.Root, share string, info os.FileInfo, names []string) bool {
+	seen := make(map[string]bool, len(names))
+	for _, name := range names {
+		if !filepath.IsLocal(name) || name == "." || filepath.Clean(name) != name || seen[name] {
+			return false
+		}
+		seen[name] = true
+		if f.shares.Excluded(filepath.Join(f.shares.roots[share], name)) || f.shares.Excluded(filepath.Join(f.realRoot(share), name)) {
+			return false
+		}
+		for path := name; path != "."; path = filepath.Dir(path) {
+			st, err := root.Lstat(path)
+			if err != nil {
+				return false
+			}
+			if path == name {
+				if !st.Mode().IsRegular() || !os.SameFile(info, st) {
+					return false
+				}
+			} else if !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
+				return false
+			}
+			if exact, err := hasExactEntry(root, path); err != nil || !exact {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // checkSharedLinks permits linked contents only when every inode alias is an
-// ordinary, non-excluded entry in this share. It intentionally avoids an alias
-// cache: local processes can add an outside link without producing a share event.
+// ordinary, non-excluded entry in this share.
 func (f *FS) checkSharedLinks(share string, file *os.File, info os.FileInfo) error {
 	count, err := linkCount(file, info)
 	if err != nil {
@@ -30,6 +100,18 @@ func (f *FS) checkSharedLinks(share string, file *os.File, info os.FileInfo) err
 		return err
 	}
 	defer root.Close()
+	st, err := readFileInfo(file, info)
+	if err != nil {
+		return err
+	}
+	n := nodeFromInfo("", st)
+	key := aliasKey{share, n.Dev, n.Ino}
+	hints := f.shares.aliases.get(key)
+	if uint64(len(hints)) == count && f.verifyAliases(root, share, info, hints) {
+		return confirmLinks(file, count)
+	}
+	started := time.Now()
+	var names []string
 	found := uint64(0)
 	visited := 0
 	err = fs.WalkDir(root.FS(), ".", func(path string, entry fs.DirEntry, walkErr error) error {
@@ -57,12 +139,29 @@ func (f *FS) checkSharedLinks(share string, file *os.File, info os.FileInfo) err
 		}
 		if candidate.Mode().IsRegular() && os.SameFile(info, candidate) {
 			found++
+			if count <= 64 {
+				names = append(names, filepath.FromSlash(path))
+			}
 		}
 		return nil
 	})
 	if err != nil {
 		return err
 	}
+	if elapsed := time.Since(started); elapsed > 100*time.Millisecond {
+		logging.Infof("client: hardlink scan share=%s links=%d visited=%d took=%s", share, count, visited, elapsed)
+	}
+	if found != count || (len(names) > 0 && !f.verifyAliases(root, share, info, names)) {
+		return errtoken.With(errtoken.Permission, fmt.Errorf("hard-linked file has aliases outside this share or its exclusions"))
+	}
+	if err := confirmLinks(file, count); err != nil {
+		return err
+	}
+	f.shares.aliases.put(key, names)
+	return nil
+}
+
+func confirmLinks(file *os.File, count uint64) error {
 	after, err := file.Stat()
 	if err != nil {
 		return err
@@ -71,7 +170,7 @@ func (f *FS) checkSharedLinks(share string, file *os.File, info os.FileInfo) err
 	if err != nil {
 		return err
 	}
-	if current != count || found != count {
+	if current != count {
 		return errtoken.With(errtoken.Permission, fmt.Errorf("hard-linked file has aliases outside this share or its exclusions"))
 	}
 	return nil

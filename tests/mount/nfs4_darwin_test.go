@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -26,10 +27,15 @@ func mountNFS(t *testing.T, addr, point string) func() {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return mountWithCaller(t, point, NewPooledViewerCaller(v, 4))
+}
+
+func mountWithCaller(t *testing.T, point string, caller Caller) func() {
+	t.Helper()
 	ready := make(chan struct{})
 	done := make(chan error, 1)
 	ctx, cancel := context.WithCancel(context.Background())
-	r := Runner{Mount: point, Caller: NewPooledViewerCaller(v, 4), Opts: DefaultOptions(), OnReady: func() { close(ready) }}
+	r := Runner{Mount: point, Caller: caller, Opts: DefaultOptions(), OnReady: func() { close(ready) }}
 	go func() { done <- r.Run(ctx) }()
 	select {
 	case err := <-done:
@@ -50,6 +56,79 @@ func mountNFS(t *testing.T, addr, point string) func() {
 		case <-time.After(20 * time.Second):
 			t.Error("unmount timeout")
 		}
+	}
+}
+
+type delayedReadCaller struct {
+	*viewerCaller
+	started, resume chan struct{}
+	once            sync.Once
+}
+
+func (c *delayedReadCaller) ReadStamped(path string, off int64, n int) ([]byte, string, error) {
+	if filepath.Base(path) == "slow" {
+		c.once.Do(func() { close(c.started) })
+		<-c.resume
+	}
+	return c.viewerCaller.ReadStamped(path, off, n)
+}
+
+func TestDarwinNFS4IndependentReads(t *testing.T) {
+	requireNFS(t)
+	root, point := t.TempDir(), filepath.Join(t.TempDir(), "mount")
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, p := range []string{"a/slow", "b/fast"} {
+		must(os.Mkdir(filepath.Join(root, filepath.Dir(p)), 0700))
+		must(os.WriteFile(filepath.Join(root, p), []byte(p), 0600))
+	}
+	s := server.New("127.0.0.1:0")
+	must(s.Err())
+	go s.Serve()
+	defer s.Close()
+	addr := s.Addr().String()
+	sh, err := client.NewShares([]string{"S=" + root}, nil)
+	must(err)
+	owner, err := client.Dial(client.Options{Server: addr, Name: "owner", Shares: sh})
+	must(err)
+	defer owner.Close()
+	must(owner.UploadTree())
+	v, err := viewer.DialMount(addr, "reads", point)
+	must(err)
+	c := &delayedReadCaller{viewerCaller: NewPooledViewerCaller(v, 4).(*viewerCaller), started: make(chan struct{}), resume: make(chan struct{})}
+	stop := mountWithCaller(t, point, c)
+	defer stop()
+	resume := sync.OnceFunc(func() { close(c.resume) })
+	defer resume()
+	read := func(p string) <-chan bool {
+		done := make(chan bool, 1)
+		go func() {
+			b, err := os.ReadFile(filepath.Join(point, "owner/S", p))
+			done <- err == nil && string(b) == p
+		}()
+		return done
+	}
+	slow := read("a/slow")
+	select {
+	case <-c.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("slow request never arrived")
+	}
+	select {
+	case ok := <-read("b/fast"):
+		if !ok {
+			t.Fatal("independent read failed")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("independent read blocked behind slow read")
+	}
+	resume()
+	if !<-slow {
+		t.Fatal("slow request failed")
 	}
 }
 

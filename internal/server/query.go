@@ -25,8 +25,8 @@ func (q *Query) Clients() []string { return q.s.reg.Live() }
 // named after itself, so a caller walks down through the client namespace and
 // then into that client's share-relative paths.
 //
-// A client that is live but has indexed nothing yet is still listed — the top
-// level describes who is connected, not who has finished uploading.
+// New suppliers that declared shares become visible at TreeDone. Legacy
+// connections and suppliers with no shares are visible immediately.
 //
 // An unknown client is ErrNoSuchClient, and it is reported for the top level
 // too: an empty listing there would be indistinguishable from a server with no
@@ -35,7 +35,9 @@ func (q *Query) List(client, path string) ([]node.Node, error) {
 	if client == "" {
 		return q.topLevel(path)
 	}
-	if !q.live(client) {
+	q.s.metadataMu.Lock()
+	defer q.s.metadataMu.Unlock()
+	if !q.s.reg.ready(client) {
 		return nil, ErrNoSuchClient
 	}
 	return q.s.ix.Children(client, path)
@@ -51,20 +53,10 @@ func (q *Query) topLevel(path string) ([]node.Node, error) {
 		// for a client-relative path without naming the client.
 		return nil, ErrNoSuchClient
 	}
-	names := q.s.reg.Live()
+	names, _ := q.s.reg.visible()
 	out := make([]node.Node, 0, len(names))
 	for _, name := range names {
 		out = append(out, node.Node{Path: name, Kind: node.KindDir})
 	}
 	return out, nil
-}
-
-// live reports whether name is connected.
-func (q *Query) live(name string) bool {
-	for _, n := range q.s.reg.Live() {
-		if n == name {
-			return true
-		}
-	}
-	return false
 }

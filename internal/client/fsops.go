@@ -9,8 +9,10 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/ispengya/peerfold/internal/errtoken"
+	"github.com/ispengya/peerfold/internal/logging"
 	"github.com/ispengya/peerfold/internal/node"
 )
 
@@ -309,7 +311,25 @@ func (f *FS) ReadAt(share, rel string, off int64, n int) ([]byte, os.FileInfo, e
 var errReadChanged = errors.New("client: file changed during read")
 
 func (f *FS) readRange(share, rel string, off int64, n int) ([]byte, os.FileInfo, error) {
+	started := time.Now()
+	var resolved, opened, authorized, read time.Time
+	var links uint32
+	defer func() {
+		if elapsed := time.Since(started); elapsed > 100*time.Millisecond {
+			duration := func(start, end time.Time) time.Duration {
+				if start.IsZero() {
+					return 0
+				}
+				if end.IsZero() {
+					end = time.Now()
+				}
+				return end.Sub(start)
+			}
+			logging.Infof("client: slow range %s/%s nlink=%d resolve=%s open_stat=%s authorize=%s disk=%s recheck=%s total=%s", share, rel, links, duration(started, resolved), duration(resolved, opened), duration(opened, authorized), duration(authorized, read), duration(read, time.Now()), elapsed)
+		}
+	}()
 	root, name, err := f.rootedPath(share, rel, true)
+	resolved = time.Now()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -340,6 +360,8 @@ func (f *FS) readRange(share, rel string, off int64, n int) ([]byte, os.FileInfo
 	if !info.Mode().IsRegular() {
 		return nil, nil, fmt.Errorf("client: refusing non-regular file %q", rel)
 	}
+	opened = time.Now()
+	links = metadataLinks(info)
 	if err := f.checkSharedLinks(share, fh, info); err != nil {
 		return nil, nil, tokenForOSError(err)
 	}
@@ -368,7 +390,9 @@ func (f *FS) readRange(share, rel string, off int64, n int) ([]byte, os.FileInfo
 		want = int64(n)
 	}
 	buf := make([]byte, want)
+	authorized = time.Now()
 	got, err := fh.ReadAt(buf, off)
+	read = time.Now()
 	if err != nil && !errors.Is(err, io.EOF) {
 		return nil, nil, err
 	}

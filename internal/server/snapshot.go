@@ -39,14 +39,14 @@ func (s *Server) replySnapshot(c *proto.Conn, req proto.Envelope) error {
 	started := time.Now()
 	s.metadataMu.Lock()
 	seq := s.metadataSeq
-	trees := s.ix.Snapshot()
-	owners := s.reg.Live()
+	owners, pending := s.reg.visible()
+	trees := s.ix.SnapshotOwners(owners)
 	s.metadataMu.Unlock()
 	count := len(owners)
 	for _, owner := range owners {
 		count += len(trees[owner])
 	}
-	header, _ := json.Marshal(proto.SnapshotBody{Seq: seq, Count: count})
+	header, _ := json.Marshal(proto.SnapshotBody{Seq: seq, Count: count, Initializing: pending && count == 0})
 	if err := c.Send(proto.Envelope{ID: req.ID, Kind: proto.KindSnapshotOK, Body: header}); err != nil {
 		return err
 	}

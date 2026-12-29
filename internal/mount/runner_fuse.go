@@ -36,7 +36,7 @@ func (r *Runner) runPlatform(ctx context.Context) error {
 	host, m := newHost(r.Caller, r.Opts, func() {
 		close(ready)
 	}, r.Mount)
-	if err := m.SyncMetadata(); err != nil {
+	if err := syncInitialMetadata(ctx, m); err != nil {
 		return err
 	}
 	readyCtx, stopReady := context.WithCancel(ctx)

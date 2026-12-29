@@ -9,9 +9,9 @@ import (
 	"github.com/ispengya/peerfold/internal/node"
 )
 
-// snapshot and known are owned by the watch goroutine after start. During
-// initial upload StartSync seeds known before starting that goroutine.
-func (w *watch) snapshot() (map[string]node.Node, error) {
+// A background scan receives a size hint, never a reference to the live map.
+func (w *watch) snapshot() (map[string]node.Node, error) { return w.scan(len(w.known)) }
+func (w *watch) scan(previous int) (map[string]node.Node, error) {
 	var out map[string]node.Node
 	sh := w.sh
 	sh.onDirectory = w.add
@@ -21,7 +21,7 @@ func (w *watch) snapshot() (map[string]node.Node, error) {
 			// so a small checkout cannot retain a million-entry reservation.
 			hint := len(nodes)
 			if hint == maxEventBatch {
-				hint = max(hint, min(len(w.known), 64<<10))
+				hint = max(hint, min(previous, 64<<10))
 			}
 			out = make(map[string]node.Node, hint)
 		}
@@ -121,6 +121,10 @@ func (w *watch) reconcile() (result error) {
 	if err != nil {
 		return err
 	}
+	return w.publishSnapshot(next)
+}
+
+func (w *watch) publishSnapshot(next map[string]node.Node) (result error) {
 	var deleted, updated []string
 	for p, old := range w.known {
 		if w.sh.context != nil && w.sh.context.Err() != nil {

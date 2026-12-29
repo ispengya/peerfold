@@ -78,7 +78,7 @@ func (r *Runner) runPlatform(ctx context.Context) (result error) {
 	fs := &nfsFS{m: m, versions: make(map[string]nfsVersion)}
 	handles := newNFSHandles(fs, 65536)
 	m.SetHooks(Hooks{OwnerMove: handles.move, InvalidatePath: fs.changed, GiveUp: func() { log.Print("mount: NFSv4 session ended, detaching volume") }})
-	if err := m.SyncMetadata(); err != nil {
+	if err := syncInitialMetadata(ctx, m); err != nil {
 		return err
 	}
 	m.StartWatch()
@@ -93,12 +93,17 @@ func (r *Runner) runPlatform(ctx context.Context) (result error) {
 		return err
 	}
 	handler := localNFSHandler{handles, uint32(os.Geteuid())}
-	srv := &nfs.Server{Handler: handler, EnabledNFSVersions: []uint32{4}}
+	// macOS multiplexes the entire mount on one socket. A slow READ must
+	// leave room for independent requests, including path lookups.
+	srv := &nfs.Server{Handler: handler, ConcurrentHandlers: 4, EnabledNFSVersions: []uint32{4}}
 	served := make(chan struct{})
 	var serveErr error
 	go func() { defer close(served); serveErr = srv.Serve(listener) }()
 	defer func() { _ = srv.Close(); <-served }()
-	opts := "nodev,nosuid,nobrowse,owners,sync,rsize=1048576,wsize=1048576,vers=4.0,proto=ticotsord,port=" + socket + ",sec=sys,nocallback,noac,nonegnamecache,soft,locks,retrycnt=0,timeo=50,retrans=2"
+	// Keep regular file attributes uncached across atomic replacements. A
+	// short directory TTL avoids revalidating every ancestor on each lstat.
+	// noatime suppresses implicit SETATTR on read, preserving explicit utimes.
+	opts := "nodev,nosuid,nobrowse,noatime,owners,sync,rsize=1048576,wsize=1048576,vers=4.0,proto=ticotsord,port=" + socket + ",sec=sys,nocallback,acregmin=0,acregmax=0,acdirmin=1,acdirmax=1,nonegnamecache,soft,locks,retrycnt=0,timeo=50,retrans=2"
 	start, cancel := context.WithTimeout(ctx, 25*time.Second)
 	out, err := exec.CommandContext(start, "/sbin/mount_nfs", "-o", opts, ":/", r.Mount).CombinedOutput()
 	cancel()

@@ -582,3 +582,47 @@ type duplex struct{ w io.Writer }
 func (d duplex) Write(p []byte) (int, error) { return d.w.Write(p) }
 func (d duplex) Read([]byte) (int, error)    { return 0, io.EOF }
 func (d duplex) Close() error                { return nil }
+
+func TestConcurrentOwnerRepliesStayContiguous(t *testing.T) {
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	deadline(t, a, b)
+	sender, receiver := proto.NewConn(a), proto.NewConn(b)
+	replies := make(map[uint64][]byte)
+	var done []<-chan error
+	for id := uint64(1); id <= 8; id++ {
+		head := proto.Envelope{ID: id, Kind: proto.KindWriteOK}
+		var body []byte
+		if id%2 == 0 {
+			head.Kind = proto.KindReadOK
+			body = bytes.Repeat([]byte{byte(id)}, proto.MaxChunk+37)
+		}
+		replies[id] = body
+		done = append(done, sendAsync(func() error { return sender.SendReply(head, body) }))
+	}
+	for range done {
+		head, err := receiver.Recv()
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, ok := replies[head.ID]
+		if !ok {
+			t.Fatalf("unexpected id %d", head.ID)
+		}
+		delete(replies, head.ID)
+		body, err := receiver.RecvBody(head.ID)
+		if err != nil || !bytes.Equal(body, want) {
+			t.Fatalf("bad body id=%d err=%v", head.ID, err)
+		}
+		tail, err := receiver.Recv()
+		if err != nil || head.Kind != tail.Kind || head.ID != tail.ID {
+			t.Fatalf("out-of-order tail: %v %v", tail, err)
+		}
+	}
+	for _, sent := range done {
+		if err := <-sent; err != nil {
+			t.Fatal(err)
+		}
+	}
+}

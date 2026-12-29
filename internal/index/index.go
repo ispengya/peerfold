@@ -335,8 +335,25 @@ func validPath(p string) bool {
 func (ix *Index) Snapshot() map[string][]node.Node {
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()
+	return ix.snapshotLocked(nil)
+}
+
+// SnapshotOwners skips partial uploads without copying their nodes.
+func (ix *Index) SnapshotOwners(owners []string) map[string][]node.Node {
+	ix.mu.RLock()
+	defer ix.mu.RUnlock()
+	selected := make(map[string]bool, len(owners))
+	for _, owner := range owners {
+		selected[owner] = true
+	}
+	return ix.snapshotLocked(selected)
+}
+func (ix *Index) snapshotLocked(selected map[string]bool) map[string][]node.Node {
 	out := make(map[string][]node.Node, len(ix.clients))
 	for owner, entries := range ix.clients {
+		if selected != nil && !selected[owner] {
+			continue
+		}
 		nodes := make([]node.Node, 0, len(entries))
 		for path, n := range entries {
 			nodes = append(nodes, n.node(path))

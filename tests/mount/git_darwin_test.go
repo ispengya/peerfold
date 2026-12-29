@@ -130,6 +130,9 @@ func TestDarwinNFS4GitStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("mount flags=%#x ignore_ownership=%t", fs.Flags, fs.Flags&unix.MNT_IGNORE_OWNERSHIP != 0)
+	if fs.Flags&unix.MNT_NOATIME == 0 {
+		t.Fatal("automatic atime updates enabled")
+	}
 	if fs.Flags&unix.MNT_IGNORE_OWNERSHIP != 0 {
 		t.Fatal("ownership disabled")
 	}
@@ -285,4 +288,5 @@ func TestDarwinNFS4GitStatus(t *testing.T) {
 	if out := git(root, "status", "--porcelain=v1"); !strings.Contains(out, "M  d000/f001.txt") {
 		t.Fatalf("shared index not updated: %q", out)
 	}
+	git(root, "fsck", "--full", "--no-progress")
 }

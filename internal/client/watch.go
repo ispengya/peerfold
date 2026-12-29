@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
@@ -255,11 +256,14 @@ type watch struct {
 	context context.Context
 	cancel  context.CancelFunc
 	known   map[string]node.Node
-	exited  chan struct{}
-	started bool
-	sh      Shares
-	emit    func([]node.Node) error
-	fsw     *watchSource
+	// replay contains successfully published events newer than the live scan.
+	replay    []node.Node
+	retryScan atomic.Bool
+	exited    chan struct{}
+	started   bool
+	sh        Shares
+	emit      func([]node.Node) error
+	fsw       *watchSource
 
 	mu     sync.Mutex
 	closed bool
@@ -341,6 +345,7 @@ func (w *watch) add(dir string) {
 	}
 	if err := w.fsw.Add(dir); err != nil {
 		if !os.IsNotExist(err) {
+			w.retryScan.Store(true)
 			logging.Errorf("watch registration: cannot watch directory=%q: %v", dir, err)
 		}
 		// A directory can vanish between the walk and the Add. That is a race
@@ -411,7 +416,40 @@ func (w *watch) addAndEmitTree(dir string) {
 // run is the watcher's only reader of the fsnotify channels.
 func (w *watch) run() {
 	defer close(w.exited)
-	ticker := time.NewTicker(time.Minute)
+	// Periodic repair covers silent losses. Only a failed watch or publication
+	// warrants a short retry. Keep ingesting kernel events during disk walks.
+	ticker := time.NewTicker(15 * time.Minute)
+	retry := time.NewTicker(time.Minute)
+	defer retry.Stop()
+	type scanResult struct {
+		nodes map[string]node.Node
+		err   error
+	}
+	var scanning chan scanResult
+	var started time.Time
+	var again bool
+	startScan := func() {
+		if scanning != nil {
+			again = true
+			return
+		}
+		w.flush()
+		w.retryScan.Store(false)
+		w.replay = make([]node.Node, 0)
+		started = time.Now()
+		result := make(chan scanResult, 1)
+		scanning = result
+		hint := len(w.known)
+		go func() {
+			nodes, err := w.scan(hint)
+			result <- scanResult{nodes, err}
+		}()
+	}
+	defer func() {
+		if scanning != nil {
+			<-scanning
+		}
+	}()
 	defer ticker.Stop()
 	for {
 		select {
@@ -427,17 +465,40 @@ func (w *watch) run() {
 			// open, so a quiet watcher parks on the fsnotify channels alone.
 			w.flush()
 		case <-ticker.C:
-			if err := w.reconcile(); err != nil && !errors.Is(err, context.Canceled) {
-				logging.Errorf("client: reconcile: %v", err)
+			startScan()
+		case <-retry.C:
+			if w.retryScan.Load() {
+				startScan()
+			}
+		case result := <-scanning:
+			scanning = nil
+			if errors.Is(result.err, context.Canceled) {
+				return
+			}
+			w.flush()
+			// A deletion or rename during the scan must also remove stale children
+			// from the private snapshot. Replay in the original publication order.
+			replay := w.replay
+			w.replay = nil
+			if result.err == nil && replay != nil {
+				shadow := watch{known: result.nodes}
+				shadow.remember(replay)
+				result.err = w.publishSnapshot(shadow.known)
+			}
+			if result.err != nil {
+				w.retryScan.Store(true)
+			}
+			logging.Infof("tree reconciliation: end elapsed=%s replayed=%d error=%v", time.Since(started), len(replay), result.err)
+			if again {
+				again = false
+				startScan()
 			}
 		case watchErr, ok := <-w.fsw.Errors:
 			if !ok {
 				return
 			}
 			logging.Errorf("client: watcher: %v", watchErr)
-			if err := w.reconcile(); err != nil && !errors.Is(err, context.Canceled) {
-				logging.Errorf("client: recover watcher: %v", err)
-			}
+			startScan()
 		}
 	}
 }
@@ -642,7 +703,17 @@ func (w *watch) flush() {
 	if len(nodes) > 0 {
 		if err := w.emit(nodes); err != nil {
 			logging.Errorf("client: publish changes: %v", err)
+			w.retryScan.Store(true)
+			w.replay = nil
 		} else {
+			if w.replay != nil {
+				if len(w.replay)+len(nodes) > 65536 {
+					w.replay = nil
+					w.retryScan.Store(true)
+				} else {
+					w.replay = append(w.replay, nodes...)
+				}
+			}
 			w.remember(nodes)
 		}
 	}

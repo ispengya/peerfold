@@ -3,14 +3,55 @@ package main
 import (
 	"bytes"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/ispengya/peerfold/internal/client"
 	"github.com/ispengya/peerfold/internal/config"
 	"github.com/ispengya/peerfold/internal/node"
 )
+
+func TestGitExclusionWarningOnNestedRepo(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip(err)
+	}
+	root := filepath.Join(guideHome(t), "work")
+	dir := filepath.Join(root, "repo")
+	if err := os.MkdirAll(filepath.Join(dir, "static/dist"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "static/dist/a b"), []byte("asset"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"init", "-q"}, {"add", "-f", "static/dist/a b"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+	}
+	index := filepath.Join(dir, ".git/index")
+	before, err := os.ReadFile(index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := desktopRequest{Action: "check_excludes", Shares: map[string]string{"project": root}, ShareExcludes: map[string][]string{"project": {"**/dist"}}}
+	reply, err := desktopOperation(req)
+	if err != nil || len(reply.Warnings) != 1 || !strings.Contains(reply.Warnings[0], "repo/static/dist/a b") {
+		t.Fatalf("%v %v", reply.Warnings, err)
+	}
+	req.ShareExcludes["project"] = []string{"**/node_modules", "repo/frontend/dist"}
+	if reply, err := desktopOperation(req); err != nil || len(reply.Warnings) != 0 {
+		t.Fatalf("%v %v", reply.Warnings, err)
+	}
+	after, err := os.ReadFile(index)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatal("index changed", err)
+	}
+}
 
 func TestDesktopExcludesPersistAndControlSharedTree(t *testing.T) {
 	home := guideHome(t)

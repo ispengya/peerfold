@@ -3,13 +3,13 @@ package client
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/ispengya/peerfold/internal/errtoken"
 	"io"
 	"net"
 	"os"
 	"strings"
 	"time"
 
+	"github.com/ispengya/peerfold/internal/errtoken"
 	"github.com/ispengya/peerfold/internal/logging"
 	"github.com/ispengya/peerfold/internal/node"
 	"github.com/ispengya/peerfold/internal/proto"
@@ -35,11 +35,12 @@ type fileService struct {
 // a zero-byte one. The tail frame is what unblocks the server's forwarding loop,
 // which has to have finished reading the stream before it can resume reading
 // control frames off this connection.
-func (c *fileService) satisfyRead(env proto.Envelope) error {
+func (c *fileService) satisfyRead(env proto.Envelope, queued time.Duration) error {
 	started := time.Now()
 	var attributes json.RawMessage
 	var req proto.ReadBody
-	reason, data, ok := error(nil), []byte(nil), false
+	var reason error
+	var data []byte
 	var revision string
 	if c.shuttingDown() {
 		// The request was read after Shutdown began, so it is refused rather than
@@ -83,17 +84,16 @@ func (c *fileService) satisfyRead(env proto.Envelope) error {
 		if err != nil {
 			logging.Errorf("client: read %s failed: %v", req.Path, err)
 			reason = err
-		} else {
-			ok = true
+			data = nil
 		}
 	}
 
 	// One line for a slow or failed read, none for the ordinary ones. A build
 	// walks thousands of units; logging each of them is a synchronous write
 	// that costs more than the read it describes.
-	if took := time.Since(started); took > 100*time.Millisecond || reason != nil {
-		logging.Infof("client: read %s off=%d n=%d bytes=%d took=%s err=%v",
-			req.Path, req.Off, req.N, len(data), took, reason)
+	if took := time.Since(started); took+queued > 100*time.Millisecond || reason != nil {
+		logging.Infof("client: read %s off=%d n=%d bytes=%d took=%s err=%v id=%d queued=%s metadata=%t revision=%t",
+			req.Path, req.Off, req.N, len(data), took, reason, env.ID, queued, req.MetadataOnly, req.VersionOnly)
 	}
 
 	head := proto.Envelope{ID: env.ID, Kind: proto.KindReadOK, Revision: revision, Body: attributes}
@@ -102,35 +102,7 @@ func (c *fileService) satisfyRead(env proto.Envelope) error {
 		// can learn why the read failed.
 		head.Err = reason.Error()
 	}
-	if err := c.pc.Send(head); err != nil {
-		return err
-	}
-
-	// The stream is owed in every case, including the failure: a caller waiting
-	// for content cannot be told to stop waiting by silence. A zero-byte file is
-	// an empty stream, and it is told apart from a failed read by the head frame,
-	// which is where every failure is reported. Marking it inside the stream
-	// would not work: a zero-length frame is the stream's own end marker, so a
-	// marker frame would be read as the end and the frames after it would be
-	// parsed as the next answer.
-	switch {
-	case !ok:
-		if err := c.pc.SendData(env.ID, nil); err != nil {
-			return err
-		}
-	case len(data) == 0:
-		if err := c.pc.SendData(env.ID, nil); err != nil {
-			return err
-		}
-	default:
-		if err := c.pc.SendBody(env.ID, data); err != nil {
-			return err
-		}
-	}
-
-	// The tail frame closes the answer. It repeats the outcome so the server's
-	// loop can report it once the content has been forwarded.
-	return c.pc.Send(head)
+	return c.pc.SendReply(head, data)
 }
 
 // satisfyWrite answers a write request with the same three parts a read uses: a
@@ -201,13 +173,7 @@ func (c *fileService) satisfyWrite(env proto.Envelope) error {
 	if reason != nil {
 		head.Err = reason.Error()
 	}
-	if err := c.pc.Send(head); err != nil {
-		return err
-	}
-	if err := c.pc.SendData(env.ID, nil); err != nil {
-		return err
-	}
-	return c.pc.Send(head)
+	return c.pc.SendReply(head, nil)
 }
 
 // drainContent reads the request's content stream to its end and discards it.

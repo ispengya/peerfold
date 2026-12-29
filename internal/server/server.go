@@ -24,12 +24,9 @@ import (
 // subject to it: an idle supplier is a legitimate state, not a stalled one.
 const helloTimeout = 30 * time.Second
 
-// readTimeout bounds a read forwarded to a client.
-//
-// It is shorter than a listing's budget because a read is what a user typed and
-// is waiting on: an owner that has not answered in two seconds is either gone or
-// wedged, and either way a failure serves the user better than a wait.
-const readTimeout = 2 * time.Second
+// readTimeout covers the owner response header. Allow slow storage and
+// link authorization to complete within the viewer's 30 second call budget.
+const readTimeout = 10 * time.Second
 
 // drainTimeout bounds the cleanup read of a put's content on a path where the
 // write was refused.
@@ -434,7 +431,10 @@ func (s *Server) handleConn(conn net.Conn) {
 		return
 	}
 
-	aggregate, err := s.reg.Register(hb.Name, hb.Aggregate)
+	// Suppliers declaring shares opt into atomic publication. Legacy peers
+	// may never send TreeDone, so retain their immediate join semantics.
+	immediate := len(hb.Shares) == 0
+	aggregate, err := s.reg.register(hb.Name, hb.Aggregate, immediate)
 	if err != nil {
 		_ = c.Send(proto.Envelope{ID: env.ID, Kind: proto.KindHello, Err: err.Error()})
 		return
@@ -464,8 +464,11 @@ func (s *Server) handleConn(conn net.Conn) {
 			// soon as Unregister returns and must retain its own router link.
 			s.router.detach(hb.Name)
 			s.ix.RemoveClient(hb.Name)
+			visible := s.reg.ready(hb.Name)
 			s.reg.Unregister(hb.Name)
-			s.publishMetadataLocked(marshalOwnerGone(hb.Name))
+			if visible {
+				s.publishMetadataLocked(marshalOwnerGone(hb.Name))
+			}
 			s.metadataMu.Unlock()
 		})
 	}
@@ -490,16 +493,9 @@ func (s *Server) handleConn(conn net.Conn) {
 	// everything else".
 	s.router.attach(hb.Name, c)
 	logging.Infof("server: client %q connected (compression=%v)", hb.Name, compress)
-	// A mount that is already up has no way to learn about a new client by
-	// asking: nothing it is listing has changed, so it would keep the listing it
-	// already has. The join is a tree change like any other, and broadcasting it
-	// is what makes a client that comes online after the mount appear in it.
-	//
-	// It is sent after the router is attached so a mount that reacts by opening
-	// a path can actually have the request forwarded. The tree itself is still
-	// uploading at this point; anything under the name is served from whatever
-	// has been indexed so far, which is the same state an ordinary List sees.
-	s.broadcastOwnerJoined(hb.Name)
+	if immediate {
+		s.broadcastOwnerJoined(hb.Name)
+	}
 	// cleanup is handed to the loop so a graceful goodbye can withdraw the tree
 	// *before* acknowledging it: a client that restarts immediately must not race
 	// a name that is still registered.
@@ -614,18 +610,11 @@ func (s *Server) serveLoop(name string, c *proto.Conn, onBye func()) {
 				}
 				continue
 			}
-			if err := c.Send(proto.Envelope{ID: env.ID, Kind: env.Kind}); err != nil {
-				return
-			}
-			// The tree is now complete, and the join event that announced the
-			// client went out while batches were still arriving. Sending it again
-			// here is the "the directory you may have listed is full now" signal:
-			// a mount that cached the half-uploaded tree drops it and lists again.
-			//
-			// Nothing is sent for a viewer: name is empty, and a viewer owns no
-			// tree for this to describe.
 			if name != "" {
 				s.broadcastOwnerReady(name)
+			}
+			if err := c.Send(proto.Envelope{ID: env.ID, Kind: env.Kind}); err != nil {
+				return
 			}
 			continue
 		}
@@ -828,6 +817,9 @@ func (s *Server) applyNodes(name string, nodes []node.Node) {
 
 func (s *Server) applyNodesLocked(name string, nodes []node.Node) {
 	s.ix.Apply(name, nodes)
+	if s.reg != nil && !s.reg.ready(name) {
+		return
+	}
 	wire := toNodeJSON(nodes)
 	for i := range wire {
 		wire[i].Path = ownerPath(name, wire[i].Path)
@@ -922,19 +914,15 @@ func (s *Server) broadcastOwnerJoined(name string) {
 	s.publishMetadataLocked(marshalOwnerPresent(name))
 }
 
-// broadcastOwnerReady repeats the join after the tree upload has finished.
-//
-// The join goes out when the client registers, which is before its batches have
-// been indexed: that is deliberate, because "connected" is the fact the top
-// level reports. But a mount that listed the name in that window has a cached
-// directory that is empty or partial. Repeating the same node now invalidates
-// it, so the next listing shows the whole tree.
+// Publish the staged index at one revision. Mounts already online need a
+// snapshot because none of the initial batches were broadcast.
 func (s *Server) broadcastOwnerReady(name string) {
-	if name == "" {
-		return
-	}
 	s.metadataMu.Lock()
 	defer s.metadataMu.Unlock()
+	if s.reg.publish(name) {
+		s.publishEventLocked(proto.EventBody{Resync: true})
+		return
+	}
 	s.publishMetadataLocked(marshalOwnerPresent(name))
 }
 

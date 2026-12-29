@@ -192,7 +192,7 @@ func Dial(opt Options) (*Client, error) {
 	}
 	body, err := json.Marshal(proto.HelloBody{
 		Capabilities: proto.Capabilities(),
-		Name:         opt.Name, Role: role, Aggregate: opt.Aggregate,
+		Name:         opt.Name, Role: role, Aggregate: opt.Aggregate, Shares: opt.Shares.Names(),
 		Compress: true, Token: opt.Token,
 	})
 	if err != nil {
@@ -293,12 +293,15 @@ func (c *Client) onBatchCount(n int) {
 
 // readLoop is the connection's only reader.
 //
-// It dispatches everything the server sends: batch acknowledgements, replies to
-// requests this client made, and read requests, which it answers inline so the
-// content stream is consumed before the loop looks for the next frame.
+// Only writes carry an incoming payload and must be consumed inline. Reads
+// run independently with bounded admission. Join them before closing roots.
 func (c *Client) readLoop() {
 	defer close(c.loopEnded)
 	defer c.files.fs.Close()
+	var reads sync.WaitGroup
+	defer reads.Wait()
+	defer c.Close()
+	slots := make(chan struct{}, 4)
 	for {
 		// Park with a deadline. Something outstanding uses the request timeout;
 		// nothing outstanding uses the idle backstop, so a request that arrives
@@ -325,14 +328,20 @@ func (c *Client) readLoop() {
 		}
 
 		if env.Kind == proto.KindRead && env.ID != 0 {
-			c.beginServe()
-			err := c.files.satisfyRead(env)
-			c.endServe()
-			if err != nil {
-				debugf("client serving a read: %v", err)
-				c.endLoop(err)
+			received := time.Now()
+			select {
+			case slots <- struct{}{}:
+			case <-c.done:
 				return
 			}
+			c.beginServe()
+			reads.Go(func() {
+				defer func() { <-slots; c.endServe() }()
+				if err := c.files.satisfyRead(env, time.Since(received)); err != nil {
+					c.endLoop(err)
+					_ = c.Close()
+				}
+			})
 			continue
 		}
 		if isWriteRequest(env.Kind) && env.ID != 0 {
