@@ -71,6 +71,10 @@ func (m *FS) ExtraTime(path, which string, value proto.FileTime, fh uint64) int 
 func (m *FS) applyTimes(path string, atime, mtime proto.FileTime, fh uint64, extra string) int {
 	m.mu.Lock()
 	if h := m.files[fh]; h != nil {
+		if h.detached {
+			m.mu.Unlock()
+			return -EIO
+		}
 		path = h.path
 	}
 	m.mu.Unlock()
@@ -136,6 +140,10 @@ func (m *FS) applyTimes(path string, atime, mtime proto.FileTime, fh uint64, ext
 func (m *FS) Chmod(path string, mode uint32, fh uint64) int {
 	m.mu.Lock()
 	if h := m.files[fh]; h != nil {
+		if h.detached {
+			m.mu.Unlock()
+			return -EIO
+		}
 		path = h.path
 	}
 	m.mu.Unlock()

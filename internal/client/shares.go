@@ -271,10 +271,7 @@ func Scan(sh Shares, batch int, emit func([]node.Node) error) error {
 		if err != nil {
 			return err
 		}
-		rootInfo, err := handle.Stat(".")
-		if err == nil {
-			rootInfo, err = enrichLinkInfo(handle, ".", rootInfo)
-		}
+		rootInfo, err := metadataInfo(handle, ".")
 		_ = handle.Close()
 		if err != nil {
 			return fmt.Errorf("client: share %q: %w", name, err)

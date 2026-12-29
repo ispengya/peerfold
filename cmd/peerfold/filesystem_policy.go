@@ -54,9 +54,10 @@ func saveClientConfig(path string, cfg config.Config) error {
 	})
 }
 
+// The interactive mount command starts this volume immediately after saving.
 func saveMountConfig(path string, cfg config.Config) error {
 	return pathguard.WithLock(func() error {
-		canonical, err := mount.ValidateMountPoint(cfg.MountPoint)
+		canonical, err := mount.MountPointForStart(cfg.MountPoint)
 		if err != nil {
 			return err
 		}

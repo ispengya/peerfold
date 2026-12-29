@@ -63,10 +63,7 @@ func (sh Shares) walkOrdered(name, start string, directoriesOnly bool, workers i
 			return
 		}
 		path := filepath.FromSlash(j.rel)
-		j.info, j.err = root.Lstat(path)
-		if j.err == nil {
-			j.info, j.err = enrichLinkInfo(root, path, j.info)
-		}
+		j.info, j.err = metadataInfo(root, path)
 	}
 	deliver := func(j job) error {
 		if sh.context != nil && sh.context.Err() != nil {
@@ -166,7 +163,7 @@ func (sh Shares) lookup(path string, removed bool) (os.FileInfo, error) {
 		return nil, err
 	}
 	defer root.Close()
-	info, err := root.Lstat(rel)
+	info, err := metadataInfo(root, rel)
 	if err != nil {
 		return nil, err
 	}
@@ -177,7 +174,7 @@ func (sh Shares) lookup(path string, removed bool) (os.FileInfo, error) {
 	if !exact {
 		return nil, os.ErrNotExist
 	}
-	return enrichLinkInfo(root, rel, info)
+	return info, nil
 }
 
 func (sh Shares) relative(path string) (string, string, error) {

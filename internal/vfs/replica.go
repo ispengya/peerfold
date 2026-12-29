@@ -55,6 +55,7 @@ func (m *FS) ensureMetadata() error {
 		m.mu.Unlock()
 		return fmt.Errorf("metadata snapshot revision %d predates received events", seq)
 	}
+	clear(m.metadataFlights)
 	m.metadata = ix
 	m.metadataNumbered = true
 	m.lastSeq = seq
@@ -151,6 +152,14 @@ func (m *FS) replica() *index.Index {
 // replicaApplyLocked also serves acknowledged local operations. Caller holds
 // FS.mu; index methods never acquire FS.mu in the other direction.
 func (m *FS) replicaApplyLocked(nodes ...node.Node) {
+	if len(m.metadataFlights) > 0 {
+		for _, n := range nodes {
+			m.supersedeMetadataLocked(n.Path, n.Kind != node.KindDir)
+			if len(m.metadataFlights) == 0 {
+				break
+			}
+		}
+	}
 	if m.metadata == nil {
 		return
 	}
@@ -167,40 +176,13 @@ func (m *FS) SyncMetadata() error { return m.ensureMetadata() }
 
 // refreshMetadataAfterMutation bridges the watcher delay after an owner ack.
 func (m *FS) refreshMetadataAfterMutation(path string) {
-	m.metadataSync.Lock()
-	defer m.metadataSync.Unlock()
-	c, ok := m.call().(interface {
-		Metadata(string) (node.Node, error)
-	})
-	if !ok {
-		return
-	}
-	n, err := c.Metadata(path)
-	if err != nil {
-		return
-	}
-	n.Path = path
-	m.mu.Lock()
-	m.events[path] = n
-	m.localCommits[path] = n
-	m.replicaApplyLocked(n)
-	for _, h := range m.files {
-		if h.path == path {
-			h.refreshClean(n)
-		}
-	}
-	m.cache.invalidate(path)
-	delete(m.pendingPaths, path)
-	delete(m.pendingUploaded, path)
-	delete(m.pendingContent, path)
-	m.mu.Unlock()
-	m.directories.applyListingEvents([]node.Node{n}, nil)
+	m.refreshMetadata(path, true)
 }
 
 // refreshClean updates the readable extent without advancing the conditional
 // write revision. A writer must still detect concurrent owner modifications.
 func (h *openFile) refreshClean(n node.Node) {
-	if h.kind != node.KindFile || !h.isClean() || n.Kind != node.KindFile {
+	if h.detached || h.kind != node.KindFile || !h.isClean() || n.Kind != node.KindFile {
 		return
 	}
 	h.size, h.contentSize = n.Size, n.Size
@@ -221,6 +203,8 @@ func (m *FS) removeMetadataLocked(p string) {
 }
 
 func (m *FS) renameMetadataLocked(oldPath, newPath string, source node.Node) {
+	m.supersedeMetadataLocked(oldPath, true)
+	m.supersedeMetadataLocked(newPath, true)
 	oldKey := strings.TrimPrefix(oldPath, "/")
 	newKey := strings.TrimPrefix(newPath, "/")
 	if ix := m.metadata; ix != nil {

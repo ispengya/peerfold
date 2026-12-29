@@ -26,6 +26,9 @@ type ConnPool struct {
 	primary *Viewer
 	size    int
 
+	// With two or more connections reserve one for data and writes.
+	metadataSlots chan struct{}
+
 	// tokens bounds the calls in flight, and idle holds the connections that
 	// are ready to take one. tokens is acquired before idle so the number of
 	// connections the pool will ever open is the same as the number of calls it
@@ -47,11 +50,12 @@ func NewConnPool(primary *Viewer, size int) *ConnPool {
 		size = 1
 	}
 	return &ConnPool{
-		primary: primary,
-		size:    size,
-		tokens:  make(chan struct{}, size),
-		idle:    make(chan *Viewer, size),
-		done:    make(chan struct{}),
+		primary:       primary,
+		size:          size,
+		metadataSlots: make(chan struct{}, max(1, size-1)),
+		tokens:        make(chan struct{}, size),
+		idle:          make(chan *Viewer, size),
+		done:          make(chan struct{}),
 	}
 }
 

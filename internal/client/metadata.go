@@ -24,17 +24,15 @@ func (f *FS) metadata(path string) (node.Node, error) {
 		root, err = f.shares.openRoot(share)
 		name = "."
 	} else {
-		root, name, err = f.parentRoot(share, rel)
+		root, name, err = f.rootedPath(share, rel, false)
 	}
 	if err != nil {
 		return node.Node{}, err
 	}
-	defer root.Close()
-	info, err := root.Lstat(name)
-	if err != nil {
-		return node.Node{}, err
+	if rel == "" {
+		defer root.Close()
 	}
-	info, err = enrichLinkInfo(root, name, info)
+	info, err := metadataInfo(root, name)
 	if err != nil {
 		return node.Node{}, err
 	}

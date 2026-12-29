@@ -165,5 +165,5 @@ func (m *FS) prefetchStillValid(fh uint64, path string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	h, ok := m.files[fh]
-	return ok && h.path == path && h.kind == node.KindFile && h.isClean()
+	return ok && !h.detached && h.path == path && h.kind == node.KindFile && h.isClean()
 }

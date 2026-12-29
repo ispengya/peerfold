@@ -28,6 +28,10 @@ const helloTimeout = 30 * time.Second
 // link authorization to complete within the viewer's 30 second call budget.
 const readTimeout = 10 * time.Second
 
+// Attribute probes carry no content and perform no hard-link enumeration.
+// A slow filter must not consume the full range-read budget on every OPEN.
+const metadataTimeout = 2 * time.Second
+
 // drainTimeout bounds the cleanup read of a put's content on a path where the
 // write was refused.
 //
@@ -1021,7 +1025,11 @@ func (s *Server) replyRead(c *proto.Conn, env proto.Envelope) error {
 		// The owner is asked over its connection, and this handler runs on the
 		// server's connection to the requester — not on the owner's serve loop —
 		// so the owner's loop is free to answer.
-		ctx, cancel := context.WithTimeout(context.Background(), readTimeout)
+		timeout := readTimeout
+		if b.MetadataOnly {
+			timeout = metadataTimeout
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
 		var err error
 		reply, stream, err = s.router.Send(ctx, b.Client, proto.Envelope{Kind: proto.KindRead, Body: env.Body})

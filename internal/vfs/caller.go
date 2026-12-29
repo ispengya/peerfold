@@ -95,6 +95,8 @@ func (e errStr) Error() string { return string(e) }
 type FS struct {
 	metrics          ioMetrics
 	metadataSync     sync.Mutex
+	metadataFlights  map[string]*metadataFlight // guarded by mu
+	openProbes       chan struct{}
 	metadata         *index.Index
 	metadataNumbered bool
 	disconnects      chan struct{}
@@ -254,6 +256,8 @@ func New(caller Backend, opts Options) *FS {
 		cache:           newChunkCache(opts.BufferLimit, opts.BufferTotal),
 		directories:     newDirectoryCache(opts.ListingTimeout),
 		inflight:        map[chunkKey]*chunkFlight{},
+		metadataFlights: make(map[string]*metadataFlight),
+		openProbes:      make(chan struct{}, max(2, readConcurrency(opts))),
 		prefetchTokens:  make(chan struct{}, prefetch),
 		events:          map[string]node.Node{},
 		localCommits:    map[string]node.Node{},

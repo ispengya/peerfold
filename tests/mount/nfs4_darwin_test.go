@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/ispengya/peerfold/internal/client"
+	"github.com/ispengya/peerfold/internal/node"
 	"github.com/ispengya/peerfold/internal/server"
 	"github.com/ispengya/peerfold/internal/viewer"
 )
@@ -60,20 +61,34 @@ func mountWithCaller(t *testing.T, point string, caller Caller) func() {
 }
 
 type delayedReadCaller struct {
+	blockMetadata bool
 	*viewerCaller
 	started, resume chan struct{}
 	once            sync.Once
 }
 
 func (c *delayedReadCaller) ReadStamped(path string, off int64, n int) ([]byte, string, error) {
-	if filepath.Base(path) == "slow" {
+	if !c.blockMetadata && filepath.Base(path) == "slow" {
 		c.once.Do(func() { close(c.started) })
 		<-c.resume
 	}
 	return c.viewerCaller.ReadStamped(path, off, n)
 }
 
+func (c *delayedReadCaller) Metadata(path string) (node.Node, error) {
+	if c.blockMetadata && filepath.Base(path) == "slow" {
+		c.once.Do(func() { close(c.started) })
+		<-c.resume
+	}
+	return c.viewerCaller.Metadata(path)
+}
+
 func TestDarwinNFS4IndependentReads(t *testing.T) {
+	t.Run("read", func(t *testing.T) { checkIndependentRead(t, false) })
+	t.Run("open", func(t *testing.T) { checkIndependentRead(t, true) })
+}
+
+func checkIndependentRead(t *testing.T, blockMetadata bool) {
 	requireNFS(t)
 	root, point := t.TempDir(), filepath.Join(t.TempDir(), "mount")
 	must := func(err error) {
@@ -99,7 +114,7 @@ func TestDarwinNFS4IndependentReads(t *testing.T) {
 	must(owner.UploadTree())
 	v, err := viewer.DialMount(addr, "reads", point)
 	must(err)
-	c := &delayedReadCaller{viewerCaller: NewPooledViewerCaller(v, 4).(*viewerCaller), started: make(chan struct{}), resume: make(chan struct{})}
+	c := &delayedReadCaller{blockMetadata: blockMetadata, viewerCaller: NewPooledViewerCaller(v, 4).(*viewerCaller), started: make(chan struct{}), resume: make(chan struct{})}
 	stop := mountWithCaller(t, point, c)
 	defer stop()
 	resume := sync.OnceFunc(func() { close(c.resume) })
@@ -125,6 +140,13 @@ func TestDarwinNFS4IndependentReads(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("independent read blocked behind slow read")
+	}
+	if blockMetadata {
+		if <-slow {
+			t.Fatal("timed out OPEN reported success")
+		}
+		resume()
+		return
 	}
 	resume()
 	if !<-slow {

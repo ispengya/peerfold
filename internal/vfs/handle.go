@@ -17,6 +17,9 @@ import (
 // Writes accumulate in memory or a local staging file. The wire still carries
 // whole files; publication snapshots remain immutable while new writes arrive.
 type openFile struct {
+	detached         bool  // a removed ancestor severed this read-only handle
+	readEnd          int64 // next offset in an unfinished sequential read
+	readStamp        string
 	truncateOwner    uint64 // unique held writer associated with an NFS SETATTR
 	committedIno     uint64 // owner replacement acknowledged for this handle
 	directoryEntries []node.Node
@@ -254,6 +257,11 @@ func (m *FS) flushWithDurability(fh uint64, durable bool) int {
 	m.mu.Lock()
 	h, ok := m.files[fh]
 	if !ok {
+		m.mu.Unlock()
+		return 0
+	}
+	// An orphaned reader must never publish a pending creation at the reused name.
+	if h.detached && h.readOnly && h.isClean() {
 		m.mu.Unlock()
 		return 0
 	}

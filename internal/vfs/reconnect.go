@@ -130,6 +130,7 @@ func (m *FS) adopt(c Backend) {
 
 	m.mu.Lock()
 	old := m.caller
+	clear(m.metadataFlights)
 	m.caller = c
 	m.metadata = nil
 	m.metadataNumbered = false

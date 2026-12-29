@@ -302,6 +302,10 @@ func (c *Client) readLoop() {
 	defer reads.Wait()
 	defer c.Close()
 	slots := make(chan struct{}, 4)
+	// A filter can keep a filesystem call blocked even after the server
+	// abandons it. Never let those calls stop the sole reader from receiving
+	// content requests, writes or acknowledgements. Bound actual disk work.
+	metadataSlots := make(chan struct{}, 4)
 	for {
 		// Park with a deadline. Something outstanding uses the request timeout;
 		// nothing outstanding uses the idle backstop, so a request that arrives
@@ -329,15 +333,31 @@ func (c *Client) readLoop() {
 
 		if env.Kind == proto.KindRead && env.ID != 0 {
 			received := time.Now()
-			select {
-			case slots <- struct{}{}:
-			case <-c.done:
-				return
+			var req proto.ReadBody
+			decodeErr := json.Unmarshal(env.Body, &req)
+			lane := slots
+			if decodeErr == nil && req.MetadataOnly {
+				lane = metadataSlots
+				select {
+				case lane <- struct{}{}:
+				default:
+					if err := c.pc.SendReply(proto.Envelope{ID: env.ID, Kind: proto.KindReadOK, Err: "owner metadata requests busy"}, nil); err != nil {
+						c.endLoop(err)
+						return
+					}
+					continue
+				}
+			} else {
+				select {
+				case lane <- struct{}{}:
+				case <-c.done:
+					return
+				}
 			}
 			c.beginServe()
 			reads.Go(func() {
-				defer func() { <-slots; c.endServe() }()
-				if err := c.files.satisfyRead(env, time.Since(received)); err != nil {
+				defer func() { <-lane; c.endServe() }()
+				if err := c.files.satisfyRead(env, req, decodeErr, time.Since(received)); err != nil {
 					c.endLoop(err)
 					_ = c.Close()
 				}

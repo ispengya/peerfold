@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/ispengya/peerfold/internal/node"
 	"github.com/ispengya/peerfold/internal/proto"
@@ -219,6 +220,14 @@ func (v *Viewer) Chmod(path string, mode uint32) error {
 }
 
 func (p *ConnPool) Metadata(path string) (node.Node, error) {
+	select {
+	case p.metadataSlots <- struct{}{}:
+		defer func() { <-p.metadataSlots }()
+	case <-p.done:
+		return node.Node{}, ErrPoolClosed
+	case <-time.After(500 * time.Millisecond):
+		return node.Node{}, fmt.Errorf("viewer: metadata requests busy")
+	}
 	v, err := p.acquire()
 	if err != nil {
 		return node.Node{}, err
