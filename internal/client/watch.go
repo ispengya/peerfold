@@ -490,7 +490,7 @@ func (w *watch) handle(ev fsnotify.Event) {
 	// By the time a queued delete is handled a new entry may occupy the
 	// name (atomic save, or a rebuild). Publish the current occupant.
 	removed := ev.Has(fsnotify.Remove) || ev.Has(fsnotify.Rename)
-	info, err := w.sh.lookup(ev.Name)
+	info, err := w.sh.lookup(ev.Name, removed)
 	if err != nil {
 		// The event names something that is already gone, so it is a removal
 		// that arrived through a create. Treat it as one.
@@ -623,7 +623,7 @@ func (w *watch) flush() {
 		if n.Kind != node.KindFile {
 			continue
 		}
-		if info, err := w.sh.lookup(path); err == nil {
+		if info, err := w.sh.lookup(path, false); err == nil {
 			w.pending[rel] = nodeFromInfo(rel, info)
 		} else if os.IsNotExist(err) {
 			w.pending[rel] = node.Node{Path: rel, Kind: node.KindDeleted}

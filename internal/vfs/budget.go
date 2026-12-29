@@ -108,6 +108,8 @@ type chunkCache struct {
 	// invalidation; a chunk stored under an older generation is never read.
 	gen     map[string]uint64
 	nextGen uint64
+	// stamps holds at most one owner range stamp per live path generation.
+	stamps map[string]string
 
 	// mu guards everything above.
 	//
@@ -135,6 +137,7 @@ func newChunkCache(perOpen, global int) *chunkCache {
 		byPath:  map[string]map[blockKey]struct{}{},
 		fhPath:  map[uint64]string{},
 		gen:     map[string]uint64{},
+		stamps:  map[string]string{},
 		refs:    map[string]int{},
 	}
 }
@@ -205,8 +208,10 @@ func (c *chunkCache) pruneGenerationLocked(path string) {
 		return
 	}
 	delete(c.gen, path)
+	delete(c.stamps, path)
 }
 func (c *chunkCache) bumpLocked(path string) {
+	delete(c.stamps, path)
 	c.nextGen++
 	c.gen[path] = c.nextGen
 }
@@ -335,16 +340,34 @@ func (c *chunkCache) put(fh uint64, block int64, data []byte) {
 // invalidation is discarded: its bytes describe the file as it was, and the
 // next read must go back to the owner.
 func (c *chunkCache) putUnitAt(fh uint64, gen uint64, unit int, chunk int64, data []byte) {
-	if unit <= 0 || unit%cacheBlock != 0 {
+	key, ok := c.key(fh, unit, chunk)
+	if ok && key.gen == gen {
+		c.putStampedUnit(key, data, "")
+	}
+}
+
+// A flight may outlive its initiating handle while other readers still
+// depend on the data. Validate the captured path generation, not that handle.
+func (c *chunkCache) putStampedUnit(key chunkKey, data []byte, stamp string) {
+	if key.unit <= 0 || key.unit%cacheBlock != 0 {
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	path, ok := c.fhPath[fh]
-	if !ok || gen == 0 || c.gen[path] != gen {
+	path, gen := key.path, key.gen
+	if gen == 0 || c.gen[path] != gen {
 		return
 	}
-	first := chunk * int64(unit) / int64(cacheBlock)
+	// Detect a replacement even before the watcher runs. Bumping the
+	// generation forces *all* in-flight readers to retry the whole range,
+	// including when the conflicting response is an empty EOF.
+	if previous, seen := c.stamps[path]; seen && previous != stamp {
+		c.bumpLocked(path)
+		c.dropPathLocked(path)
+		return
+	}
+	c.stamps[path] = stamp
+	first := key.chunk * int64(key.unit) / int64(cacheBlock)
 	for off := 0; off < len(data); off += cacheBlock {
 		end := off + cacheBlock
 		if end > len(data) {
@@ -498,6 +521,7 @@ func (c *chunkCache) clear() {
 	c.index = map[blockKey]*list.Element{}
 	c.byPath = map[string]map[blockKey]struct{}{}
 	clear(c.gen)
+	clear(c.stamps)
 	for _, p := range c.fhPath {
 		if _, ok := c.gen[p]; !ok {
 			c.bumpLocked(p)

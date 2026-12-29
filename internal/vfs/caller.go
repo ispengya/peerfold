@@ -235,6 +235,7 @@ type FS struct {
 	// worth hearing about, because the alternative is a kernel serving attributes
 	// the mount knows to be wrong. See invalidateAll.
 	invalidatePath func(string) bool
+	onMove         func(string, string)
 }
 
 // New builds the operation core over a caller, which is the layer that actually

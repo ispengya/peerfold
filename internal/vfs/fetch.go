@@ -39,7 +39,8 @@ func (m *FS) fetchChunk(fh uint64, path string, chunkIdx int64, unit int) ([]byt
 	if !cacheable {
 		// A handle with no cache binding should not happen in production, but a
 		// direct fetch is still the honest answer rather than a wrong cache key.
-		return m.readUnit(path, chunkIdx, unit)
+		data, _, err := m.readUnit(path, chunkIdx, unit)
+		return data, err
 	}
 
 	// A rename can rebind fh after the caller captured path. Do not put
@@ -57,9 +58,9 @@ func (m *FS) fetchChunk(fh uint64, path string, chunkIdx int64, unit int) ([]byt
 	m.inflight[key] = f
 	m.inflightMu.Unlock()
 
-	data, err := m.readUnit(path, chunkIdx, unit)
+	data, stamp, err := m.readUnit(path, chunkIdx, unit)
 	if err == nil {
-		m.cache.putUnitAt(fh, key.gen, unit, chunkIdx, data)
+		m.cache.putStampedUnit(key, data, stamp)
 	}
 	// A partial answer is not cacheable as whole blocks, but it is still
 	// returned: throwing away bytes the owner already sent would make a flaky
@@ -74,12 +75,12 @@ func (m *FS) fetchChunk(fh uint64, path string, chunkIdx int64, unit int) ([]byt
 
 // readUnit performs one wire read, bounded to one unit, and trims an owner that
 // returns more than asked for.
-func (m *FS) readUnit(path string, chunkIdx int64, unit int) ([]byte, error) {
-	data, err := m.readRemote(path, chunkIdx*int64(unit), unit)
+func (m *FS) readUnit(path string, chunkIdx int64, unit int) ([]byte, string, error) {
+	data, stamp, err := m.readStamped(path, chunkIdx*int64(unit), unit)
 	if len(data) > unit {
 		data = data[:unit]
 	}
-	return data, err
+	return data, stamp, err
 }
 
 // noteChunkAccess records this handle's latest read unit and reports whether it

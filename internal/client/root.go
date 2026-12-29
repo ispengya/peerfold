@@ -87,7 +87,7 @@ func (sh Shares) walkEntries(name, start string, directoriesOnly bool, visit fs.
 
 // lookup performs metadata access through the selected share, including events
 // that race with a directory being replaced by an escaping symbolic link.
-func (sh Shares) lookup(path string) (os.FileInfo, error) {
+func (sh Shares) lookup(path string, removed bool) (os.FileInfo, error) {
 	name, rel, err := sh.relative(path)
 	if err != nil {
 		return nil, err
@@ -100,6 +100,13 @@ func (sh Shares) lookup(path string) (os.FileInfo, error) {
 	info, err := root.Lstat(rel)
 	if err != nil {
 		return nil, err
+	}
+	exact, err := watchSpelling(root, rel, info, removed)
+	if err != nil {
+		return nil, err
+	}
+	if !exact {
+		return nil, os.ErrNotExist
 	}
 	return enrichLinkInfo(root, rel, info)
 }

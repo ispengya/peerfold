@@ -56,10 +56,10 @@ func enrichLinkInfo(root *os.Root, name string, info os.FileInfo) (os.FileInfo, 
 	if !os.SameFile(info, pinned) {
 		return nil, fmt.Errorf("file identity changed during metadata read")
 	}
-	n, err := linkCount(f, pinned)
-	if err != nil {
-		return nil, err
-	}
+	return readFileInfo(f, pinned)
+}
+
+func readFileInfo(f *os.File, pinned os.FileInfo) (os.FileInfo, error) {
 	var identity windows.ByHandleFileInformation
 	if err := windows.GetFileInformationByHandle(windows.Handle(f.Fd()), &identity); err != nil {
 		return nil, err
@@ -72,5 +72,5 @@ func enrichLinkInfo(root *os.Root, name string, info os.FileInfo) (os.FileInfo, 
 	if err := windows.GetFileInformationByHandleEx(windows.Handle(f.Fd()), windows.FileBasicInfo, (*byte)(unsafe.Pointer(&basic)), uint32(unsafe.Sizeof(basic))); err != nil {
 		return nil, err
 	}
-	return linkedFileInfo{FileInfo: pinned, links: uint32(n), ino: uint64(identity.FileIndexHigh)<<32 | uint64(identity.FileIndexLow), dev: uint64(identity.VolumeSerialNumber), ctime: (basic.ChangeTime - 116444736000000000) * 100}, nil
+	return linkedFileInfo{FileInfo: pinned, links: identity.NumberOfLinks, ino: uint64(identity.FileIndexHigh)<<32 | uint64(identity.FileIndexLow), dev: uint64(identity.VolumeSerialNumber), ctime: (basic.ChangeTime - 116444736000000000) * 100}, nil
 }

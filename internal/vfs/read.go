@@ -175,6 +175,21 @@ func (m *FS) Read(path string, buf []byte, off int64, fh uint64) int {
 		// The kernel does issue these. An empty success, not an error.
 		return 0
 	}
+	// Path reads have no persistent handle. Give each request its own
+	// cache binding so invalidations also protect a multi-block path read.
+	cacheFH := fh
+	if fh == 0 || fh == noHandle {
+		cleaned, err := Clean(path)
+		if err != nil {
+			return -EINVAL
+		}
+		m.mu.Lock()
+		m.nextFh++
+		cacheFH = m.nextFh
+		m.mu.Unlock()
+		m.cache.bind(cacheFH, cleaned)
+		defer m.cache.unbind(cacheFH)
+	}
 	// Reads through an existing descriptor can bypass Getattr entirely. A
 	// missed event still requires repairing its size before deciding EOF.
 	for attempt := 0; attempt < 3; attempt++ {
@@ -184,14 +199,18 @@ func (m *FS) Read(path string, buf []byte, off int64, fh uint64) int {
 		if err := m.ensureMetadata(); err != nil {
 			return errnoFor(err)
 		}
-		generation := m.cache.generation(fh)
-		n := m.readOnce(path, buf, off, fh)
-		if generation == 0 || n < 0 {
+		generation := m.cache.generation(cacheFH)
+		t, code := m.readTargetRange(path, fh, off, len(buf))
+		if code != 0 {
+			return code
+		}
+		n := m.readOnce(t, buf, off, cacheFH)
+		if generation == 0 {
 			return n
 		}
 		// A range may combine cached blocks and parallel RPCs. Never return
 		// their concatenation if an invalidation separated the samples.
-		current := m.cache.generation(fh)
+		current := m.cache.generation(cacheFH)
 		if current == generation {
 			return n
 		}
@@ -202,15 +221,7 @@ func (m *FS) Read(path string, buf []byte, off int64, fh uint64) int {
 	return -EIO
 }
 
-func (m *FS) readOnce(path string, buf []byte, off int64, fh uint64) int {
-	// The handle is consulted under the lock, and everything needed is copied
-	// out there. The lock is released before any wire call: a read can take tens
-	// of seconds, and holding the mount's lock for that would block every other
-	// operation, including the ones that would notice a dead connection.
-	t, code := m.readTargetRange(path, fh, off, len(buf))
-	if code != 0 {
-		return code
-	}
+func (m *FS) readOnce(t readSnapshot, buf []byte, off int64, fh uint64) int {
 	if t.linked && t.content == nil {
 		// Mutable inode aliases require current owner authorization and cannot
 		// trust path-keyed cached data after another alias changes locally.

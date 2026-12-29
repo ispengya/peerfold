@@ -78,6 +78,13 @@ func (c *viewerCaller) Read(path string, off int64, n int) ([]byte, error) {
 	return c.v.Read(toIndexPath(path), off, n)
 }
 
+func (c *viewerCaller) ReadStamped(path string, off int64, n int) ([]byte, string, error) {
+	if c.pool != nil {
+		return c.pool.ReadStamped(toIndexPath(path), off, n)
+	}
+	return c.v.ReadStamped(toIndexPath(path), off, n)
+}
+
 func (c *viewerCaller) Put(path string, r io.Reader, durable bool) error {
 	if c.pool != nil {
 		return c.pool.Put(toIndexPath(path), r, durable)

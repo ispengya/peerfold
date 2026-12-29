@@ -240,26 +240,59 @@ func (b *changingReadBackend) Read(p string, off int64, n int) ([]byte, error) {
 }
 
 func TestReadCannotCombineChunksAcrossInvalidation(t *testing.T) {
-	f := &changingReadBackend{fakeCaller: newFakeCaller()}
-	opts := DefaultOptions()
-	opts.ReadConcurrency = 1
-	m := New(f, opts)
+	for _, mode := range []string{"open", "path", "noHandle"} {
+		t.Run(mode, func(t *testing.T) {
+			f := &changingReadBackend{fakeCaller: newFakeCaller()}
+			opts := DefaultOptions()
+			opts.ReadConcurrency = 1
+			m := New(f, opts)
+			const p = "/owner/S/file"
+			size := 2 * m.readChunk()
+			f.addFile(p, size)
+			f.data[p] = bytes.Repeat([]byte("a"), size)
+			var fh uint64
+			switch mode {
+			case "noHandle":
+				fh = noHandle
+			case "open":
+				var c int
+				fh, c = m.Open(p, OReadOnly)
+				if c != 0 {
+					t.Fatal(c)
+				}
+				defer m.Release(p, fh)
+			}
+			next := bytes.Repeat([]byte("b"), size)
+			f.afterFirst = func() {
+				f.data[p] = next
+				m.applyEvent(Batch{Nodes: []node.Node{{Path: p, Size: int64(size), Mtime: 2}}})
+			}
+			buf := make([]byte, size)
+			if n := m.Read(p, buf, 0, fh); n != size || !bytes.Equal(buf, next) {
+				t.Fatalf("mixed versions: n=%d first=%c last=%c", n, buf[0], buf[size-1])
+			}
+		})
+	}
+}
+
+type unstableReadBackend struct{ *fakeCaller }
+
+func (b *unstableReadBackend) ReadStamped(p string, off int64, n int) ([]byte, string, error) {
+	data, err := b.Read(p, off, n)
+	if off == 0 {
+		return data, "first", err
+	}
+	return data, "second", err
+}
+
+func TestReadNeverReturnsUnstableRange(t *testing.T) {
+	f := &unstableReadBackend{newFakeCaller()}
+	m := New(f, DefaultOptions())
 	const p = "/owner/S/file"
 	size := 2 * m.readChunk()
 	f.addFile(p, size)
 	f.data[p] = bytes.Repeat([]byte("a"), size)
-	fh, c := m.Open(p, OReadOnly)
-	if c != 0 {
-		t.Fatal(c)
-	}
-	defer m.Release(p, fh)
-	next := bytes.Repeat([]byte("b"), size)
-	f.afterFirst = func() {
-		f.data[p] = next
-		m.applyEvent(Batch{Nodes: []node.Node{{Path: p, Size: int64(size), Mtime: 2}}})
-	}
-	buf := make([]byte, size)
-	if n := m.Read(p, buf, 0, fh); n != size || !bytes.Equal(buf, next) {
-		t.Fatalf("mixed versions: n=%d first=%c last=%c", n, buf[0], buf[size-1])
+	if n := m.Read(p, make([]byte, size), 0, noHandle); n != -EIO {
+		t.Fatalf("unstable read returned %d", n)
 	}
 }

@@ -135,6 +135,9 @@ func (fs *nfsFS) OpenFile(p string, flags int, mode os.FileMode) (billy.File, er
 	if code != 0 {
 		return nil, nfsError(code)
 	}
+	if flags == os.O_WRONLY {
+		fs.m.SetattrTruncate(fh)
+	}
 	f := &nfsFile{m: fs.m, p: p, fh: fh}
 	if flags&os.O_TRUNC != 0 {
 		if err := f.Truncate(0); err != nil {

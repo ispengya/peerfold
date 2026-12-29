@@ -64,3 +64,25 @@ func (m *FS) RevalidateOpen(path string) int {
 	}
 	return 0
 }
+
+// SetattrTruncate associates go-nfs's temporary O_WRONLY descriptor with
+// the held NFS open. Without a unique writer, preserve all preconditions.
+func (m *FS) SetattrTruncate(fh uint64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	h := m.files[fh]
+	if h == nil {
+		return
+	}
+	var writer uint64
+	for id, other := range m.files {
+		if id == fh || other.path != h.path || other.readOnly {
+			continue
+		}
+		if writer != 0 || !other.isClean() || !other.revisionKnown || other.revision != h.revision {
+			return
+		}
+		writer = id
+	}
+	h.truncateOwner = writer
+}

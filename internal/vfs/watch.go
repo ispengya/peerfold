@@ -328,9 +328,16 @@ func (m *FS) applyEvent(b Batch) bool {
 		m.events[n.Path] = n
 		accepted = append(accepted, n)
 	}
+	moves := m.ownerMovesLocked(accepted, removedSubtrees)
 	m.replicaApplyLocked(accepted...)
-	hook := m.invalidatePath
+	m.followOwnerMovesLocked(moves)
+	hook, onMove := m.invalidatePath, m.onMove
 	m.mu.Unlock()
+	if onMove != nil {
+		for p, n := range moves {
+			onMove(p, n.Path)
+		}
+	}
 
 	if invalidPaths > 0 {
 		log.Printf("mount: dropped %d event(s) naming a path outside the tree", invalidPaths)

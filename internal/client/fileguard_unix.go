@@ -37,3 +37,5 @@ func metadataLinks(info os.FileInfo) uint32 {
 }
 
 func enrichLinkInfo(_ *os.Root, _ string, info os.FileInfo) (os.FileInfo, error) { return info, nil }
+
+func readFileInfo(_ *os.File, info os.FileInfo) (os.FileInfo, error) { return info, nil }

@@ -71,7 +71,14 @@ func (c *fileService) satisfyRead(env proto.Envelope) error {
 		} else if req.VersionOnly {
 			revision, err = c.fs.Revision(shareOf(req.Path), restOf(req.Path))
 		} else {
-			data, _, err = c.fs.ReadAt(shareOf(req.Path), restOf(req.Path), req.Off, req.N)
+			var info os.FileInfo
+			data, info, err = c.fs.ReadAt(shareOf(req.Path), restOf(req.Path), req.Off, req.N)
+			if err == nil {
+				// A range stamp identifies the descriptor sampled by this read. It
+				// cannot stand in for the content revision used by conditional writes.
+				n := nodeFromInfo("", info)
+				revision = fmt.Sprintf("stat:%x:%x:%x:%x:%x", n.Dev, n.Ino, n.Size, n.Mtime, n.Ctime)
+			}
 		}
 		if err != nil {
 			logging.Errorf("client: read %s failed: %v", req.Path, err)

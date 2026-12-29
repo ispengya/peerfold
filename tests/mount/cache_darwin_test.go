@@ -200,6 +200,53 @@ func TestDarwinNFS4Cache(t *testing.T) {
 			return found
 		})
 	})
+	t.Run("case-only-rename", func(t *testing.T) {
+		write(t, "Mixed.txt", "body")
+		eventually(t, "initial name", func() bool { _, err := os.Stat(filepath.Join(remote, "Mixed.txt")); return err == nil })
+		must(t, os.Rename(filepath.Join(root, "Mixed.txt"), filepath.Join(root, "MIXED.txt")))
+		eventually(t, "exact spelling", func() bool {
+			entries, err := os.ReadDir(remote)
+			if err != nil {
+				return false
+			}
+			var found bool
+			for _, entry := range entries {
+				switch entry.Name() {
+				case "Mixed.txt":
+					return false
+				case "MIXED.txt":
+					found = true
+				}
+			}
+			return found
+		})
+	})
+	t.Run("open-across-owner-rename", func(t *testing.T) {
+		src, dst := "files/f00004", "files/renamed.txt"
+		fd, err := os.Open(filepath.Join(remote, src))
+		must(t, err)
+		defer fd.Close()
+		must(t, os.Rename(filepath.Join(root, src), filepath.Join(root, dst)))
+		write(t, dst, "after-move")
+		eventually(t, "new name", func() bool {
+			b, err := os.ReadFile(filepath.Join(remote, dst))
+			return err == nil && string(b) == "after-move"
+		})
+		buf := make([]byte, 10)
+		n, err := fd.ReadAt(buf, 0)
+		if err != nil || string(buf[:n]) != "after-move" {
+			t.Fatalf("read after rename: %q %v", buf[:n], err)
+		}
+		write(t, src, "different")
+		eventually(t, "old name reused", func() bool {
+			b, err := os.ReadFile(filepath.Join(remote, src))
+			return err == nil && string(b) == "different"
+		})
+		n, err = fd.ReadAt(buf, 0)
+		if err != nil || string(buf[:n]) != "after-move" {
+			t.Fatalf("read after reuse: %q %v", buf[:n], err)
+		}
+	})
 	t.Run("chtimes", func(t *testing.T) {
 		p := filepath.Join(remote, "files/f00003")
 		_, err := os.Stat(p)

@@ -20,10 +20,21 @@ func (m *FS) IOStats() IOStats {
 	return IOStats{MetadataSnapshots: m.metrics.snapshots.Load(), DirectoryRPCs: m.metrics.lists.Load(), ContentRPCs: m.metrics.reads.Load(), ContentBytes: m.metrics.bytes.Load()}
 }
 func (m *FS) readRemote(path string, off int64, n int) ([]byte, error) {
-	m.metrics.reads.Add(1)
-	body, err := m.call().Read(path, off, n)
-	m.metrics.bytes.Add(uint64(len(body)))
+	body, _, err := m.readStamped(path, off, n)
 	return body, err
+}
+func (m *FS) readStamped(path string, off int64, n int) (body []byte, stamp string, err error) {
+	m.metrics.reads.Add(1)
+	c := m.call()
+	if reader, ok := c.(interface {
+		ReadStamped(string, int64, int) ([]byte, string, error)
+	}); ok {
+		body, stamp, err = reader.ReadStamped(path, off, n)
+	} else {
+		body, err = c.Read(path, off, n)
+	}
+	m.metrics.bytes.Add(uint64(len(body)))
+	return body, stamp, err
 }
 func (m *FS) listRemote(path string) ([]node.Node, error) {
 	m.metrics.lists.Add(1)

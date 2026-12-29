@@ -13,7 +13,7 @@ import (
 	"time"
 
 	nfs "github.com/willscott/go-nfs"
-	"github.com/willscott/go-nfs/helpers"
+
 	"golang.org/x/sys/unix"
 )
 
@@ -76,7 +76,8 @@ func (r *Runner) runPlatform(ctx context.Context) (result error) {
 	m := New(r.Caller, r.Opts)
 	defer func() { m.StopWatch(); m.FlushAll(); _ = m.Close(); log.Printf("mount: NFSv4 IO %+v", m.IOStats()) }()
 	fs := &nfsFS{m: m, versions: make(map[string]nfsVersion)}
-	m.SetHooks(Hooks{InvalidatePath: fs.changed, GiveUp: func() { log.Print("mount: NFSv4 session ended, detaching volume") }})
+	handles := newNFSHandles(fs, 65536)
+	m.SetHooks(Hooks{OwnerMove: handles.move, InvalidatePath: fs.changed, GiveUp: func() { log.Print("mount: NFSv4 session ended, detaching volume") }})
 	if err := m.SyncMetadata(); err != nil {
 		return err
 	}
@@ -91,7 +92,7 @@ func (r *Runner) runPlatform(ctx context.Context) (result error) {
 	if err != nil {
 		return err
 	}
-	handler := localNFSHandler{helpers.NewCachingHandler(helpers.NewNullAuthHandler(fs), 65536), uint32(os.Geteuid())}
+	handler := localNFSHandler{handles, uint32(os.Geteuid())}
 	srv := &nfs.Server{Handler: handler, EnabledNFSVersions: []uint32{4}}
 	served := make(chan struct{})
 	var serveErr error

@@ -1174,7 +1174,7 @@ func (m *FS) Rename(oldPath, newPath string) int {
 		if h.path == oldClean {
 			sourceSize = h.size
 		}
-		if h.revisionKnown && sourceRevision != nil && (h.path == oldClean || h.path == newClean) {
+		if !h.readOnly && h.revisionKnown && sourceRevision != nil && (h.path == oldClean || h.path == newClean) {
 			if (h.path == oldClean && hasSource && openSource != h.revision) ||
 				(h.path == newClean && hasTarget && openTarget != h.revision) {
 				m.mu.Unlock()
@@ -1274,11 +1274,9 @@ func (m *FS) Rename(oldPath, newPath string) int {
 			h.size = sourceSize
 			h.contentSize = sourceSize
 			h.loaded = sourceSize == 0
-			h.revision, h.revisionKnown = "", false
-			if sourceRevision != nil && !h.readOnly {
-				h.revision, h.revisionKnown = *sourceRevision, true
-			}
-			h.needsSync = true
+			// Replacing the target changes readable bytes. A writer opened
+			// on the old target still owes its original write precondition.
+			h.needsSync = sourceRevision == nil
 			h.version++
 			h.dirtyVersion = h.version
 			h.dirty = false

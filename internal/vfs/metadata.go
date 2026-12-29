@@ -143,6 +143,14 @@ func (m *FS) Getattr(path string, st *Stat, fh uint64) int {
 			log.Printf("mount: getattr %s took=%s", path, d)
 		}
 	}()
+	// A driver may keep passing the name captured at open after a rename.
+	if fh != 0 && fh != noHandle {
+		m.mu.Lock()
+		if h := m.files[fh]; h != nil && h.kind == node.KindFile {
+			path = h.path
+		}
+		m.mu.Unlock()
+	}
 	// Report the link itself, consistently with Readdir. Rejecting its metadata
 	// makes FSKit fail the entire parent enumeration when it revalidates entries.
 	n, code := m.lookupEntry(path, true)

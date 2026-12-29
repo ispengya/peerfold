@@ -297,6 +297,18 @@ func resolveParent(dir string) (string, error) {
 // same nothing, and the caller asks for a range, not for a diagnosis. n < 0
 // means "to the end of the file".
 func (f *FS) ReadAt(share, rel string, off int64, n int) ([]byte, os.FileInfo, error) {
+	for range 3 {
+		data, info, err := f.readRange(share, rel, off, n)
+		if !errors.Is(err, errReadChanged) {
+			return data, info, err
+		}
+	}
+	return nil, nil, errReadChanged
+}
+
+var errReadChanged = errors.New("client: file changed during read")
+
+func (f *FS) readRange(share, rel string, off int64, n int) ([]byte, os.FileInfo, error) {
 	root, name, err := f.rootedPath(share, rel, true)
 	if err != nil {
 		return nil, nil, err
@@ -332,6 +344,12 @@ func (f *FS) ReadAt(share, rel string, off int64, n int) ([]byte, os.FileInfo, e
 		return nil, nil, tokenForOSError(err)
 	}
 
+	// Read identity from the same descriptor as the bytes, including on
+	// Windows where FileInfo alone has no volume, file ID or change time.
+	before, err := readFileInfo(fh, info)
+	if err != nil {
+		return nil, nil, err
+	}
 	size := info.Size()
 	if off >= size {
 		// Nothing left to read. This is not a failure: a zero-byte file has
@@ -340,7 +358,7 @@ func (f *FS) ReadAt(share, rel string, off int64, n int) ([]byte, os.FileInfo, e
 		// comes back, so a caller can learn the size from a read that returned
 		// no bytes. It is returned as an empty, non-nil slice so the caller can
 		// tell "read succeeded, nothing there" from "no data at all".
-		return []byte{}, info, nil
+		return []byte{}, before, nil
 	}
 
 	// Clamp the request to what exists: a short read at the end is a normal
@@ -364,7 +382,14 @@ func (f *FS) ReadAt(share, rel string, off int64, n int) ([]byte, os.FileInfo, e
 	if err := f.checkSharedLinks(share, fh, after); err != nil {
 		return nil, nil, err
 	}
-	return buf[:got], info, nil
+	end, err := readFileInfo(fh, after)
+	if err != nil {
+		return nil, nil, err
+	}
+	if nodeFromInfo("", before) != nodeFromInfo("", end) || int64(got) != want {
+		return nil, nil, errReadChanged
+	}
+	return buf[:got], before, nil
 }
 
 // Stat returns a path's metadata without reading it, so a caller can tell a

@@ -330,3 +330,25 @@ func TestAShortBlockEndsTheAssembledUnit(t *testing.T) {
 		t.Fatalf("getAt(two-block unit) = %q, %v, want the short block, true", got, ok)
 	}
 }
+
+func TestReadStampSurvivesFlightLeaderClose(t *testing.T) {
+	c := newChunkCache(1<<20, 4<<20)
+	c.bind(1, "/file")
+	c.bind(2, "/file")
+	first, _ := c.key(2, cacheBlock, 0)
+	second, _ := c.key(1, cacheBlock, 1)
+	c.putStampedUnit(first, []byte("old"), "v1")
+	c.unbind(1)
+	c.putStampedUnit(second, nil, "v2") // empty EOF from the new file
+	if c.generation(2) == first.gen || c.total() != 0 {
+		t.Fatal("stale block survived a replacement during a shared flight")
+	}
+	c.putStampedUnit(first, []byte("late"), "v1")
+	if c.total() != 0 {
+		t.Fatal("late response refilled superseded generation")
+	}
+	c.unbind(2)
+	if len(c.stamps) != 0 || len(c.gen) != 0 {
+		t.Fatal("retained a dead path")
+	}
+}

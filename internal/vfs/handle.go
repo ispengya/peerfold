@@ -17,6 +17,7 @@ import (
 // Writes accumulate in memory or a local staging file. The wire still carries
 // whole files; publication snapshots remain immutable while new writes arrive.
 type openFile struct {
+	truncateOwner    uint64 // unique held writer associated with an NFS SETATTR
 	committedIno     uint64 // owner replacement acknowledged for this handle
 	directoryEntries []node.Node
 	directoryLoaded  bool
@@ -381,12 +382,22 @@ func (m *FS) flushWithDurability(fh uint64, durable bool) int {
 		h2.revision, h2.revisionKnown = revision, true
 		h2.markFlushed(version)
 		h2.needsSync = !durable
+		_, versioned := c.(VersionedBackend)
 		for otherFH, other := range m.files {
 			if otherFH == fh || other.path != path {
 				continue
 			}
 			if !other.isClean() {
 				other.conflict = true
+				continue
+			}
+			ownTruncate := h.truncateOwner == otherFH && other.revision == expected
+			staleWriter := other.revisionKnown && other.revision != revision && !ownTruncate
+			if versioned && (other.readOnly || staleWriter) {
+				// A clean writer is still based on the version it opened. A
+				// sibling's save may refresh reads, never its write precondition.
+				other.refreshClean(node.Node{Kind: node.KindFile, Size: snapshot.size, Nlink: committed.Nlink})
+				other.needsSync = false
 			} else {
 				discardSpool(other.spool)
 				other.spool = nil

@@ -1,0 +1,103 @@
+package vfs
+
+import (
+	"strings"
+
+	"github.com/ispengya/peerfold/internal/node"
+)
+
+// The owner emits an unlink and an upsert for a rename. Only match unique,
+// single-link files inside one share on one volume. No matching across a
+// snapshot reset, a withdrawn owner or an unrelated later reuse of an inode.
+type moveKey struct {
+	owner, share string
+	dev, ino     uint64
+}
+
+func moveIdentity(n node.Node) (moveKey, bool) {
+	if n.Kind != node.KindFile || n.Ino == 0 || n.Nlink != 1 {
+		return moveKey{}, false
+	}
+	name := strings.TrimPrefix(n.Path, "/")
+	owner, rest, ok := strings.Cut(name, "/")
+	if !ok || owner == "" {
+		return moveKey{}, false
+	}
+	share, _, ok := strings.Cut(rest, "/")
+	if !ok || share == "" {
+		return moveKey{}, false
+	}
+	return moveKey{owner, share, n.Dev, n.Ino}, true
+}
+
+// Called with FS.mu before applying the accepted batch to the replica. The
+// watcher can deliver the destination first. Only the final state counts.
+func (m *FS) ownerMovesLocked(batch []node.Node, removed []string) map[string]node.Node {
+	if m.metadata == nil || len(removed) == 0 || (len(m.files) == 0 && m.onMove == nil) {
+		return nil
+	}
+	var old map[moveKey]string
+	for _, p := range removed {
+		if strings.Count(p, "/") < 3 {
+			continue
+		}
+		prev, ok := m.metadata.Lookup("tree", strings.TrimPrefix(p, "/"))
+		if !ok {
+			continue
+		}
+		if k, valid := moveIdentity(prev); valid {
+			if old == nil {
+				old = make(map[moveKey]string)
+			}
+			if _, dup := old[k]; dup {
+				old[k] = ""
+			} else {
+				old[k] = p
+			}
+		}
+	}
+	if len(old) == 0 {
+		return nil
+	}
+	moves := make(map[string]node.Node)
+	for _, n := range batch {
+		k, ok := moveIdentity(n)
+		if !ok {
+			continue
+		}
+		p := old[k]
+		if p == "" || p == n.Path {
+			continue
+		}
+		if _, exists := moves[p]; exists {
+			delete(moves, p)
+			old[k] = ""
+			continue
+		}
+		moves[p] = n
+	}
+	return moves
+}
+
+func (m *FS) followOwnerMovesLocked(moves map[string]node.Node) {
+	for p, n := range moves {
+		current, ok := m.metadata.Lookup("tree", strings.TrimPrefix(n.Path, "/"))
+		if !ok || current.Ino != n.Ino || current.Dev != n.Dev || current.Kind != node.KindFile || current.Nlink != 1 {
+			delete(moves, p)
+			continue
+		}
+		if _, exists := m.metadata.Lookup("tree", strings.TrimPrefix(p, "/")); exists {
+			delete(moves, p)
+		}
+	}
+	if len(moves) == 0 {
+		return
+	}
+	for _, h := range m.files {
+		if n, ok := moves[h.path]; ok && h.kind == node.KindFile && h.isClean() && h.readOnly && !h.linked {
+			h.path = n.Path
+			h.refreshClean(n)
+			m.cache.bind(h.fh, h.path)
+		}
+	}
+}

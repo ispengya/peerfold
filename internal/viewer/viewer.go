@@ -507,22 +507,24 @@ func (v *Viewer) list(path string) ([]node.Node, error) {
 // holds names and sizes, so a file that has been deleted since the upload is
 // reported by the owner rather than served from a stale copy.
 func (v *Viewer) Read(path string, off int64, n int) ([]byte, error) {
+	data, _, err := v.ReadStamped(path, off, n)
+	return data, err
+}
+
+// ReadStamped also returns the owner descriptor's opaque range stamp.
+// Older owners omit it, leaving watch-based invalidation in effect.
+func (v *Viewer) ReadStamped(path string, off int64, n int) ([]byte, string, error) {
 	var out []byte
-	// Taken before the request goes out: see List.
+	var stamp string
 	err := v.stream(func() error {
 		var err error
-		out, err = v.read(path, off, n)
+		out, err = v.readRequest(path, off, n, false, &stamp)
 		return err
 	})
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return out, nil
-}
-
-// read is Read with the connection already in hand.
-func (v *Viewer) read(path string, off int64, n int) ([]byte, error) {
-	return v.readRequest(path, off, n, false, nil)
+	return out, stamp, nil
 }
 
 func (v *Viewer) readRequest(path string, off int64, n int, versionOnly bool, revision *string) ([]byte, error) {

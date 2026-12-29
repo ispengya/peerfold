@@ -60,13 +60,18 @@ func (p *ConnPool) Size() int { return p.size }
 
 // Read runs one ranged read on a pooled connection.
 func (p *ConnPool) Read(path string, off int64, n int) ([]byte, error) {
+	out, _, err := p.ReadStamped(path, off, n)
+	return out, err
+}
+
+func (p *ConnPool) ReadStamped(path string, off int64, n int) ([]byte, string, error) {
 	v, err := p.acquire()
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	out, err := v.Read(path, off, n)
+	out, stamp, err := v.ReadStamped(path, off, n)
 	p.release(v, err)
-	return out, err
+	return out, stamp, err
 }
 
 // Put runs one whole-file write on a pooled connection.
