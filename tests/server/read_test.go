@@ -16,11 +16,9 @@ import (
 // sequence, so a part left unsent does not stay put -- it becomes the next
 // answer, and the failure then appears somewhere else entirely.
 
-// serveReads keeps answering read requests on an owner connection until it is
-// closed. Each answer is read_ok, the kind that exists so an answer cannot be
-// mistaken for a request: neither carries a body, so classification by the
-// presence of one cannot work.
-func serveReads(t *testing.T, conn *proto.Conn, content []byte, fail string) {
+// waitForReadOwner confirms the supplier's routing link is attached before a
+// viewer tries to read from it.
+func waitForReadOwner(t *testing.T, conn *proto.Conn) {
 	t.Helper()
 	// The hello reply can arrive before the supplier's routing link is
 	// attached. An acknowledged batch proves its serve loop is ready.
@@ -30,6 +28,15 @@ func serveReads(t *testing.T, conn *proto.Conn, content []byte, fail string) {
 	if env, err := conn.Recv(); err != nil || env.Err != "" {
 		t.Fatalf("supplier readiness: %+v, %v", env, err)
 	}
+}
+
+// serveReads keeps answering read requests on an owner connection until it is
+// closed. Each answer is read_ok, the kind that exists so an answer cannot be
+// mistaken for a request: neither carries a body, so classification by the
+// presence of one cannot work.
+func serveReads(t *testing.T, conn *proto.Conn, content []byte, fail string) {
+	t.Helper()
+	waitForReadOwner(t, conn)
 	go func() {
 		for {
 			env, err := conn.Recv()
@@ -242,6 +249,7 @@ func TestServerReadOfAnEmptyFileThenAFullOne(t *testing.T) {
 
 	// One owner, two reads, one of which has content. The owner decides by path.
 	conn := proto.NewConn(owner)
+	waitForReadOwner(t, conn)
 	go func() {
 		for {
 			env, err := conn.Recv()
@@ -339,6 +347,7 @@ func TestServerReadOwnerLeavingMidAnswerIsNotSilent(t *testing.T) {
 	owner, _ := hello(t, addr, "win", "client", false)
 
 	conn := proto.NewConn(owner)
+	waitForReadOwner(t, conn)
 	go func() {
 		env, err := conn.Recv()
 		if err != nil || env.Kind != proto.KindRead {
@@ -385,6 +394,7 @@ func TestReadHeadIsForwardedBeforeTheContent(t *testing.T) {
 	owner, _ := hello(t, addr, "win", "client", false)
 	defer owner.Close()
 	oc := proto.NewConn(owner)
+	waitForReadOwner(t, oc)
 
 	release := make(chan struct{})
 	go func() {
