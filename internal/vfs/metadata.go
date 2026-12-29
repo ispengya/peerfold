@@ -149,6 +149,10 @@ func (m *FS) Getattr(path string, st *Stat, fh uint64) int {
 	if fh != 0 && fh != noHandle {
 		m.mu.Lock()
 		if h := m.files[fh]; h != nil && h.kind == node.KindFile {
+			if h.detached {
+				m.mu.Unlock()
+				return -EIO
+			}
 			path = h.path
 		}
 		m.mu.Unlock()
@@ -171,8 +175,14 @@ func (m *FS) Getattr(path string, st *Stat, fh uint64) int {
 	}
 
 	m.mu.Lock()
-	if h, ok := m.handle(fh); ok && h.dirty && h.path == n.Path {
-		n.Size = h.size
+	if h, ok := m.handle(fh); ok && h.kind == node.KindFile {
+		if h.detached || h.path != path {
+			m.mu.Unlock()
+			return -EIO
+		}
+		if h.dirty && h.path == n.Path {
+			n.Size = h.size
+		}
 	}
 	m.noteInodeLocked(fh, n.Path)
 	m.mu.Unlock()

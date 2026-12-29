@@ -221,13 +221,20 @@ func (c *chunkCache) bumpLocked(path string) {
 // when the handle is not bound. A fill remembers this value and stores its
 // bytes with putUnitAt, so a change during the fill cannot be overwritten.
 func (c *chunkCache) generation(fh uint64) uint64 {
+	gen, _ := c.readVersion(fh)
+	return gen
+}
+
+// Sample the stamp and generation together. A watch invalidation between
+// these two observations must never attach a new stamp to old bytes.
+func (c *chunkCache) readVersion(fh uint64) (uint64, string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	path, ok := c.fhPath[fh]
 	if !ok {
-		return 0
+		return 0, ""
 	}
-	return c.gen[path]
+	return c.gen[path], c.stamps[path]
 }
 
 // key returns the cache key a handle's chunk would use right now. It is how a

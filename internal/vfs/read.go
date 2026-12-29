@@ -210,8 +210,11 @@ func (m *FS) Read(path string, buf []byte, off int64, fh uint64) int {
 		}
 		// A range may combine cached blocks and parallel RPCs. Never return
 		// their concatenation if an invalidation separated the samples.
-		current := m.cache.generation(cacheFH)
+		current, stamp := m.cache.readVersion(cacheFH)
 		if current == generation {
+			if n > 0 && fh == cacheFH && !t.linked && t.content == nil {
+				return m.finishRead(fh, off, n, t.size, stamp)
+			}
 			return n
 		}
 		if current == 0 {
@@ -219,6 +222,27 @@ func (m *FS) Read(path string, buf []byte, off int64, fh uint64) int {
 		}
 	}
 	return -EIO
+}
+
+// A contiguous read on one descriptor cannot be restarted by the VFS once
+// the first bytes reached the application. Refuse a different owner stamp,
+// including on retry. A seek, a restart at zero or a completed file ends
+// the sequence. Duplicate watch notifications can change generations alone.
+func (m *FS) finishRead(fh uint64, off int64, n int, size int64, stamp string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	h := m.files[fh]
+	if h == nil || !h.readOnly {
+		return n
+	}
+	if h.detached || (off > 0 && off == h.readEnd && h.readStamp != "" && h.readStamp != stamp) {
+		return -EIO
+	}
+	h.readEnd, h.readStamp = 0, ""
+	if end := off + int64(n); end < size && stamp != "" {
+		h.readEnd, h.readStamp = end, stamp
+	}
+	return n
 }
 
 func (m *FS) readOnce(t readSnapshot, buf []byte, off int64, fh uint64) int {
@@ -428,6 +452,10 @@ func (m *FS) readTarget(path string, fh uint64) (readSnapshot, int) {
 func (m *FS) readTargetRange(path string, fh uint64, off int64, length int) (readSnapshot, int) {
 	m.mu.Lock()
 	if h, ok := m.files[fh]; ok {
+		if h.detached {
+			m.mu.Unlock()
+			return readSnapshot{}, -EIO
+		}
 		t := readSnapshot{path: h.path, kind: h.kind, size: h.size, linked: h.linked}
 		if !h.isClean() {
 			if h.storageErr != nil {

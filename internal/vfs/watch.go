@@ -223,6 +223,9 @@ func (m *FS) applyEvent(b Batch) bool {
 		m.directories.clearListings()
 		gap = true
 	}
+	if gap {
+		clear(m.metadataFlights)
+	}
 	if gap && m.metadataNumbered {
 		// A snapshot supersedes acknowledged names. An unuploaded create
 		// still belongs to its local writer.
@@ -294,12 +297,17 @@ func (m *FS) applyEvent(b Batch) bool {
 		// The path and its parent both changed as far as listings are
 		// concerned: membership, attributes, or (for a directory) children.
 		removeTree := n.Kind == node.KindDeleted
-		if !removeTree && n.Kind != node.KindDir {
+		if !removeTree && (n.Kind != node.KindDir || n.Ino != 0) {
 			previous, ok := m.events[n.Path]
 			if !ok && m.metadata != nil {
 				previous, ok = m.metadata.Lookup("tree", strings.TrimPrefix(n.Path, "/"))
 			}
-			removeTree = ok && previous.Kind == node.KindDir
+			removeTree = ok && previous.Kind == node.KindDir && (n.Kind != node.KindDir ||
+				(previous.Ino != 0 && (previous.Ino != n.Ino || previous.Dev != n.Dev)))
+			if removeTree && n.Kind == node.KindDir {
+				// A single upsert can replace an ancestor without a tombstone.
+				accepted = append(accepted, node.Node{Path: n.Path, Kind: node.KindDeleted})
+			}
 		}
 		if removeTree {
 			// A tombstone on a directory covers its whole subtree. Descendant
@@ -314,16 +322,6 @@ func (m *FS) applyEvent(b Batch) bool {
 		delete(m.pendingPaths, n.Path)
 		delete(m.pendingContent, n.Path)
 		delete(m.pendingUploaded, n.Path)
-		if n.Kind == node.KindFile {
-			for _, h := range m.files {
-				if h.path == n.Path {
-					h.refreshClean(n)
-					if n.Nlink > 1 {
-						h.linked = true
-					}
-				}
-			}
-		}
 		m.addNotifyLocked(notify, n.Path)
 		if n.Kind == node.KindDeleted {
 			// The tombstone is kept rather than the entry being deleted: see the
@@ -340,9 +338,26 @@ func (m *FS) applyEvent(b Batch) bool {
 		m.events[n.Path] = n
 		accepted = append(accepted, n)
 	}
+	parents := m.parentMovesLocked(accepted, removedSubtrees)
 	moves := m.ownerMovesLocked(accepted, removedSubtrees)
 	m.replicaApplyLocked(accepted...)
 	m.followOwnerMovesLocked(moves)
+	m.followParentMovesLocked(parents)
+	// Resolve moves first. A new occupant must never change the old
+	// descriptor's size or link state before its identity is resolved.
+	for _, n := range changed {
+		if n.Kind != node.KindFile {
+			continue
+		}
+		for _, h := range m.files {
+			if h.path == n.Path && !h.detached {
+				h.refreshClean(n)
+				if n.Nlink > 1 {
+					h.linked = true
+				}
+			}
+		}
+	}
 	hook, onMove := m.invalidatePath, m.onMove
 	m.mu.Unlock()
 	if onMove != nil {
@@ -514,6 +529,7 @@ func (m *FS) setDisconnected(v bool) {
 	defer m.mu.Unlock()
 	m.isDisconnected = v
 	if v {
+		clear(m.metadataFlights)
 		select {
 		case m.disconnects <- struct{}{}:
 		default:

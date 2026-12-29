@@ -403,7 +403,9 @@ func TestE2ERealMount(t *testing.T) {
 			t.Fatalf("fsync: %v", err)
 		}
 		owner := filepath.Join(shareRoot, "synced.txt")
-		waitForFileContent(t, owner, "durable")
+		if data, err := os.ReadFile(owner); err != nil || string(data) != "durable" {
+			t.Fatalf("first read after Sync: %q (%v)", data, err)
+		}
 		if err := f.Close(); err != nil {
 			t.Fatalf("close: %v", err)
 		}
@@ -516,6 +518,13 @@ func TestE2ERealMount(t *testing.T) {
 
 	t.Run("git-owner-lock-and-metadata", func(t *testing.T) {
 		testWindowsGit(t, filepath.Join(shareRoot, "repo"), mountedFile(t, mountPoint, "repo"))
+	})
+
+	t.Run("owner-parent-rename-and-reuse", func(t *testing.T) {
+		testWindowsParentRename(t, shareRoot, mountedDir(t, mountPoint, ""))
+	})
+	t.Run("owner-replacement-between-reads", func(t *testing.T) {
+		testWindowsSequentialReads(t, shareRoot, mountedDir(t, mountPoint, ""))
 	})
 
 	t.Run("directory-listing-matches-the-owner", func(t *testing.T) {

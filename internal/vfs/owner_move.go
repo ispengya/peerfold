@@ -100,10 +100,84 @@ func (m *FS) followOwnerMovesLocked(moves map[string]node.Node) {
 		return
 	}
 	for _, h := range m.files {
-		if n, ok := moves[h.path]; ok && h.kind == node.KindFile && h.isClean() && h.readOnly && !h.linked {
+		if n, ok := moves[h.path]; ok && h.kind == node.KindFile && h.isClean() && h.readOnly && !h.linked && !h.detached {
 			h.path = n.Path
-			h.refreshClean(n)
 			m.cache.bind(h.fh, h.path)
 		}
+	}
+}
+
+// An ancestor rename may be published as just one directory tombstone and
+// a subtree of upserts. Match only open readers, without walking the tree or
+// moving a path-based NFS handle that might already name a new occupant.
+// Resolve against the old replica first, then verify the final destination.
+func (m *FS) parentMovesLocked(batch []node.Node, removed []string) map[*openFile]node.Node {
+	if m.metadata == nil || len(m.files) == 0 || len(removed) == 0 {
+		return nil
+	}
+	var displaced map[*openFile]moveKey
+	for _, parent := range removed {
+		if strings.Count(parent, "/") < 3 {
+			continue
+		}
+		dir, ok := m.metadata.Lookup("tree", strings.TrimPrefix(parent, "/"))
+		if !ok || dir.Kind != node.KindDir {
+			continue
+		}
+		for _, h := range m.files {
+			if h.detached || !h.readOnly || h.kind != node.KindFile || !h.isClean() || !strings.HasPrefix(h.path, parent+"/") {
+				continue
+			}
+			src, ok := m.metadata.Lookup("tree", strings.TrimPrefix(h.path, "/"))
+			if !ok {
+				continue
+			}
+			if displaced == nil {
+				displaced = make(map[*openFile]moveKey)
+			}
+			// A zero key cannot match a target. Ambiguous readers must also be
+			// fenced off from a new occupant, even if it is a single-link file.
+			displaced[h], _ = moveIdentity(src)
+		}
+	}
+	if len(displaced) == 0 {
+		return nil
+	}
+	targets := make(map[moveKey]node.Node)
+	for _, n := range batch {
+		k, ok := moveIdentity(n)
+		if !ok {
+			continue
+		}
+		if prev, seen := targets[k]; seen && prev.Path != n.Path {
+			targets[k] = node.Node{}
+			continue
+		}
+		targets[k] = n
+	}
+	moves := make(map[*openFile]node.Node, len(displaced))
+	for h, k := range displaced {
+		target := targets[k]
+		if target.Path == h.path {
+			target = node.Node{}
+		}
+		moves[h] = target
+	}
+	return moves
+}
+
+func (m *FS) followParentMovesLocked(moves map[*openFile]node.Node) {
+	for h, dst := range moves {
+		if dst.Path != "" {
+			current, ok := m.metadata.Lookup("tree", strings.TrimPrefix(dst.Path, "/"))
+			current.Path = dst.Path
+			if ok && current == dst && !m.deletedAncestorLocked(dst.Path) {
+				h.path = dst.Path
+				m.cache.bind(h.fh, h.path)
+				continue
+			}
+		}
+		// Unknown or ambiguous destination. Never read the replacement by name.
+		h.detached = true
 	}
 }

@@ -37,6 +37,7 @@ func (m *FS) InvalidateAll() { m.invalidateAll() }
 func (m *FS) Close() error {
 	m.StopWatch()
 	m.mu.Lock()
+	clear(m.metadataFlights)
 	for fh, h := range m.files {
 		if h.isClean() {
 			m.closeHandle(fh)

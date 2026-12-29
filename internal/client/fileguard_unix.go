@@ -40,6 +40,6 @@ func metadataLinks(info os.FileInfo) uint32 {
 	return uint32(stat.Nlink)
 }
 
-func enrichLinkInfo(_ *os.Root, _ string, info os.FileInfo) (os.FileInfo, error) { return info, nil }
+func metadataInfo(root *os.Root, name string) (os.FileInfo, error) { return root.Lstat(name) }
 
 func readFileInfo(_ *os.File, info os.FileInfo) (os.FileInfo, error) { return info, nil }

@@ -35,10 +35,9 @@ type fileService struct {
 // a zero-byte one. The tail frame is what unblocks the server's forwarding loop,
 // which has to have finished reading the stream before it can resume reading
 // control frames off this connection.
-func (c *fileService) satisfyRead(env proto.Envelope, queued time.Duration) error {
+func (c *fileService) satisfyRead(env proto.Envelope, req proto.ReadBody, decodeErr error, queued time.Duration) error {
 	started := time.Now()
 	var attributes json.RawMessage
-	var req proto.ReadBody
 	var reason error
 	var data []byte
 	var revision string
@@ -47,8 +46,8 @@ func (c *fileService) satisfyRead(env proto.Envelope, queued time.Duration) erro
 		// started. The answer keeps the three-part shape every read answer has,
 		// or the server's frame sequence would no longer line up.
 		reason = errShuttingDown
-	} else if err := json.Unmarshal(env.Body, &req); err != nil {
-		reason = fmt.Errorf("bad read request: %v", err)
+	} else if decodeErr != nil {
+		reason = fmt.Errorf("bad read request: %v", decodeErr)
 	} else if req.Client != c.name {
 		// The request names a client this one is not. That is a server-side
 		// routing mistake, and answering it would read the wrong machine's disk.

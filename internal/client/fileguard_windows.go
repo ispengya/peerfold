@@ -42,23 +42,21 @@ func metadataLinks(info os.FileInfo) uint32 {
 	}
 	return 0
 }
-func enrichLinkInfo(root *os.Root, name string, info os.FileInfo) (os.FileInfo, error) {
-	if !info.Mode().IsRegular() && !info.IsDir() {
-		return info, nil
-	}
-	f, err := root.OpenFile(name, readOpenFlags(), 0)
+
+// Use the same root-relative no-follow open as os.Root.Lstat on Windows.
+// Stat, file ID, change time and link count all come from this one object.
+// A separate Lstat followed by an open doubles filter work and races rename.
+func metadataInfo(root *os.Root, name string) (os.FileInfo, error) {
+	f, err := root.OpenFile(name, os.O_RDONLY|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	pinned, err := f.Stat()
-	if err != nil {
-		return nil, err
+	info, err := f.Stat()
+	if err != nil || (!info.Mode().IsRegular() && !info.IsDir()) {
+		return info, err
 	}
-	if !os.SameFile(info, pinned) {
-		return nil, fmt.Errorf("file identity changed during metadata read")
-	}
-	return readFileInfo(f, pinned)
+	return readFileInfo(f, info)
 }
 
 func readFileInfo(f *os.File, pinned os.FileInfo) (os.FileInfo, error) {
