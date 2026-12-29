@@ -38,8 +38,6 @@ func (c *Client) uploadTree(observe func([]node.Node)) error {
 func (c *Client) uploadTreeShares(sh Shares, observe func([]node.Node)) error {
 	started := time.Now()
 	batch := c.batchSize()
-	pending := make([]json.RawMessage, 0, min(batch, DefaultBatch))
-	pendingBytes := len("{\"nodes\":[]}")
 	sent := 0
 
 	// ackBase is the acknowledgement count when the upload started. The window
@@ -47,12 +45,6 @@ func (c *Client) uploadTreeShares(sh Shares, observe func([]node.Node)) error {
 	// client's lifetime total, which may already include earlier traffic.
 	ackBase := c.ackCount()
 	batchesSent := 0
-
-	encode := func() ([]byte, error) {
-		return json.Marshal(struct {
-			Nodes []json.RawMessage `json:"nodes"`
-		}{pending})
-	}
 
 	sendBatch := func(b []byte) error {
 		// Use one observation for both the window and the wait. A second
@@ -69,65 +61,50 @@ func (c *Client) uploadTreeShares(sh Shares, observe func([]node.Node)) error {
 		return nil
 	}
 
-	flush := func() error {
-		if len(pending) == 0 {
-			return nil
-		}
-		b, err := encode()
+	// Marshal ordinary batches in one pass. Only retry oversized batches,
+	// including names that grew during JSON escaping, in their original order.
+	var publish func([]proto.NodeJSON) error
+	publish = func(nodes []proto.NodeJSON) error {
+		body, err := json.Marshal(proto.TreeBatchBody{Nodes: nodes})
 		if err != nil {
 			return fmt.Errorf("client: encode tree batch: %w", err)
 		}
-		if err := sendBatch(b); err != nil {
+		if len(body) > maxBatchBody && len(nodes) > 1 {
+			mid := len(nodes) / 2
+			if err := publish(nodes[:mid]); err != nil {
+				return err
+			}
+			return publish(nodes[mid:])
+		}
+		if err := sendBatch(body); err != nil {
 			return err
 		}
-		sent += len(pending)
-		pending = pending[:0]
-		pendingBytes = len("{\"nodes\":[]}")
+		sent += len(nodes)
 		c.onBatchCount(sent)
 		return nil
 	}
 
-	// Encode each node once. Bound by bytes before appending it to the batch.
-	add := func(n node.Node) error {
-		encoded, err := json.Marshal(toNodeJSON([]node.Node{n})[0])
-		if err != nil {
-			return err
-		}
-		extra := len(encoded)
-		if len(pending) > 0 {
-			extra++
-		}
-		if len(pending) > 0 && (len(pending) >= batch || pendingBytes+extra > maxBatchBody) {
-			if err := flush(); err != nil {
-				return err
-			}
-			extra = len(encoded)
-		}
-		pending = append(pending, encoded)
-		pendingBytes += extra
-		return nil
-	}
-
 	logging.Infof("initial tree: scan begin shares=%d batch_size=%d", len(c.shares.names), batch)
-	if err := Scan(sh, batch, func(nodes []node.Node) error {
+	if err := Scan(sh, min(batch, 4096), func(nodes []node.Node) error {
 		if observe != nil {
 			observe(nodes)
 		}
-		for _, n := range nodes {
-			if err := add(n); err != nil {
-				return err
+		// Bound the scratch used by the encoder even with very long paths.
+		start, pathBytes := 0, 0
+		for i, n := range nodes {
+			if i > start && pathBytes+len(n.Path) > maxBatchBody {
+				if err := publish(toNodeJSON(nodes[start:i])); err != nil {
+					return err
+				}
+				start, pathBytes = i, 0
 			}
+			pathBytes += len(n.Path)
 		}
-		return nil
+		return publish(toNodeJSON(nodes[start:]))
 	}); err != nil {
 		logging.Errorf("initial tree: scan or publication failed after %s entries=%d: %v", time.Since(started), sent, err)
 		return err
 	}
-	if err := flush(); err != nil {
-		logging.Errorf("initial tree: final batch failed: %v", err)
-		return err
-	}
-
 	shares, err := json.Marshal(proto.TreeDoneBody{Shares: c.shares.Names()})
 	if err != nil {
 		return fmt.Errorf("client: encode tree done: %w", err)

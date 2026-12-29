@@ -137,7 +137,7 @@ func (m *FS) startPrefetch(fh uint64, path string, from int64, unit int, size in
 			if !m.prefetchStillValid(fh, path) {
 				break
 			}
-			if _, ok := m.cache.getAt(fh, unit, idx); ok {
+			if _, ok := m.cache.cachedUnit(fh, unit, idx, false); ok {
 				continue
 			}
 			wg.Add(1)
@@ -148,7 +148,7 @@ func (m *FS) startPrefetch(fh uint64, path string, from int64, unit int, size in
 				if !m.prefetchStillValid(fh, path) {
 					return
 				}
-				if _, ok := m.cache.getAt(fh, unit, idx); ok {
+				if _, ok := m.cache.cachedUnit(fh, unit, idx, false); ok {
 					return
 				}
 				_, _ = m.fetchChunk(fh, path, idx, unit)

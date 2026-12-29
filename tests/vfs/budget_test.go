@@ -352,3 +352,64 @@ func TestReadStampSurvivesFlightLeaderClose(t *testing.T) {
 		t.Fatal("retained a dead path")
 	}
 }
+
+func TestIdleTrimPreservesLiveGenerationAndHotCache(t *testing.T) {
+	c := newChunkCache(32<<20, 64<<20)
+	for id, p := range []string{"/live", "/closed"} {
+		fh := uint64(id + 1)
+		c.bind(fh, p)
+		for i := range 40 {
+			c.put(fh, int64(i), make([]byte, cacheBlock))
+		}
+	}
+	gen := c.generation(1)
+	c.unbind(2)
+	c.trimIdle()
+	if c.total() != 20<<20 {
+		t.Fatal("trimmed active cache")
+	}
+	if _, ok := c.get(1, 0); !ok {
+		t.Fatal("live cache miss")
+	}
+	c.trimIdle()
+	if c.total() != 20<<20 {
+		t.Fatal("ignored recent activity")
+	}
+	c.trimIdle()
+	if c.total() != 10<<20 || c.generation(1) != gen || len(c.byPath["/closed"]) != 0 {
+		t.Fatal("wrong eviction", c.total())
+	}
+	c.unbind(1)
+	c.trimIdle()
+	if c.total() != 8<<20 {
+		t.Fatal("warm size", c.total())
+	}
+}
+
+func TestPrefetchProbeMatchesCachedReadWithoutAssembly(t *testing.T) {
+	c := newChunkCache(4<<20, 8<<20)
+	c.bind(1, "/read")
+	const unit = 4 * cacheBlock
+	check := func(want int) {
+		t.Helper()
+		data, hit := c.cachedUnit(1, unit, 0, false)
+		if data != nil || hit != (want > 0) {
+			t.Fatalf("probe returned %d bytes, hit=%t", len(data), hit)
+		}
+		got, ok := c.getAt(1, unit, 0)
+		if len(got) != want || ok != hit {
+			t.Fatalf("read returned %d bytes, hit=%t", len(got), ok)
+		}
+	}
+	check(0)
+	c.put(1, 0, make([]byte, cacheBlock))
+	check(0)
+	c.put(1, 1, []byte("tail"))
+	check(cacheBlock + 4)
+	c.invalidate("/read")
+	check(0)
+	c.putUnitAt(1, c.generation(1), unit, 0, make([]byte, unit))
+	check(unit)
+	c.unbind(1)
+	check(0)
+}

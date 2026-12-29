@@ -43,6 +43,7 @@ func (m *FS) Close() error {
 		}
 	}
 	m.mu.Unlock()
+	m.cache.clear()
 	if c, ok := m.call().(io.Closer); ok {
 		return c.Close()
 	}

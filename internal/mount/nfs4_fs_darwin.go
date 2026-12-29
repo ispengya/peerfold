@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-git/go-billy/v5"
 	"github.com/ispengya/peerfold/internal/proto"
+	nfsfile "github.com/willscott/go-nfs/file"
 )
 
 type nfsFS struct {
@@ -63,7 +64,9 @@ func (i nfsInfo) ModTime() time.Time    { return time.Unix(0, i.st.Mtime) }
 func (i nfsInfo) ChangeTime() time.Time { return time.Unix(0, i.st.Ctime) }
 func (i nfsInfo) ChangeID() uint64      { return i.version }
 func (i nfsInfo) Sys() any {
-	return &syscall.Stat_t{Ino: i.st.DriverIno, Uid: i.st.Uid, Gid: i.st.Gid, Nlink: uint16(i.st.Nlink)}
+	// go-nfs accepts its own attributes directly. Its syscall.Stat_t
+	// fallback calls Sys twice and converts the result back to FileInfo.
+	return &nfsfile.FileInfo{Fileid: i.st.DriverIno, UID: i.st.Uid, GID: i.st.Gid, Nlink: uint32(uint16(i.st.Nlink))}
 }
 func (fs *nfsFS) info(p string, st Stat) nfsInfo {
 	fs.mu.Lock()
@@ -87,7 +90,27 @@ func (fs *nfsFS) info(p string, st Stat) nfsInfo {
 	}
 	return nfsInfo{path.Base(p), st, max(fs.epoch, v.id)}
 }
-func (fs *nfsFS) Join(elem ...string) string     { return path.Join("/", path.Join(elem...)) }
+func (fs *nfsFS) Join(elem ...string) string {
+	if len(elem) == 0 {
+		return "/"
+	}
+	// Handles contain individual names. Keep the original normalization
+	// for callers supplying paths, empty names or relative components.
+	size := len(elem)
+	for _, name := range elem {
+		if name == "" || name == "." || name == ".." || strings.Contains(name, "/") {
+			return path.Join("/", path.Join(elem...))
+		}
+		size += len(name)
+	}
+	var p strings.Builder
+	p.Grow(size)
+	for _, name := range elem {
+		p.WriteByte('/')
+		p.WriteString(name)
+	}
+	return p.String()
+}
 func (fs *nfsFS) Root() string                   { return "/" }
 func (fs *nfsFS) Capabilities() billy.Capability { return billy.ReadCapability | billy.WriteCapability }
 func (fs *nfsFS) Lstat(p string) (os.FileInfo, error) {

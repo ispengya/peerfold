@@ -83,7 +83,8 @@ type chunkKey struct {
 // a bound per file, and it means an idle file loses its chunks to an active
 // one, which is the behaviour a cache should have.
 type chunkCache struct {
-	used int
+	used    int
+	touched bool // block access since the previous maintenance tick
 	// refs makes closing one of thousands of files independent of open count.
 	refs    map[string]int
 	perOpen int
@@ -268,9 +269,30 @@ func (c *chunkCache) getBlockLocked(k blockKey) ([]byte, bool) {
 		return nil, false
 	}
 	if el, ok := c.index[k]; ok {
+		c.touched = true
 		c.order.MoveToBack(el)
 	}
 	return data, true
+}
+
+// trimIdle runs on the watch loop. Keep small working sets warm. After a
+// whole quiet interval reclaim closed files, without invalidating live reads
+// or touching staged writes. No per-read clock or additional goroutine.
+func (c *chunkCache) trimIdle() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.touched {
+		c.touched = false
+		return
+	}
+	const warm = 8 << 20
+	for el := c.order.Front(); el != nil && c.used > warm; {
+		next := el.Next()
+		if c.refs[el.Value.(blockKey).path] == 0 {
+			c.removeElement(el)
+		}
+		el = next
+	}
 }
 
 // getAt assembles one read unit from the fixed-size blocks.
@@ -283,6 +305,12 @@ func (c *chunkCache) getBlockLocked(k blockKey) ([]byte, bool) {
 // A short block is the file's last one, so the unit ends there: the assembled
 // result is returned as a hit even though it is shorter than a unit.
 func (c *chunkCache) getAt(fh uint64, unit int, chunk int64) ([]byte, bool) {
+	return c.cachedUnit(fh, unit, chunk, true)
+}
+
+// Prefetch only needs a presence test. Avoid assembling (and immediately
+// discarding) up to a MiB of already cached data on each probe.
+func (c *chunkCache) cachedUnit(fh uint64, unit int, chunk int64, assemble bool) ([]byte, bool) {
 	if unit <= 0 || unit%cacheBlock != 0 {
 		return nil, false
 	}
@@ -305,6 +333,9 @@ func (c *chunkCache) getAt(fh uint64, unit int, chunk int64) ([]byte, bool) {
 		if len(data) < cacheBlock {
 			break
 		}
+	}
+	if !assemble {
+		return nil, true
 	}
 	if size <= cacheBlock {
 		return c.getBlockLocked(blockKey{path: path, gen: gen, block: first})
@@ -398,6 +429,7 @@ func (c *chunkCache) putLocked(k blockKey, data []byte) {
 	if _, ok := c.items[k]; ok {
 		return
 	}
+	c.touched = true
 	c.items[k] = data
 	c.used += len(data)
 	c.index[k] = c.order.PushBack(k)

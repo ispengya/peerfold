@@ -12,10 +12,19 @@ import (
 // snapshot and known are owned by the watch goroutine after start. During
 // initial upload StartSync seeds known before starting that goroutine.
 func (w *watch) snapshot() (map[string]node.Node, error) {
-	out := make(map[string]node.Node)
+	var out map[string]node.Node
 	sh := w.sh
 	sh.onDirectory = w.add
 	err := Scan(sh, maxEventBatch, func(nodes []node.Node) error {
+		if out == nil {
+			// A partial first batch is already the whole tree. Cap the hint
+			// so a small checkout cannot retain a million-entry reservation.
+			hint := len(nodes)
+			if hint == maxEventBatch {
+				hint = max(hint, min(len(w.known), 64<<10))
+			}
+			out = make(map[string]node.Node, hint)
+		}
 		for _, n := range nodes {
 			out[n.Path] = n
 		}
@@ -28,21 +37,64 @@ func (w *watch) remember(nodes []node.Node) {
 	if w.known == nil {
 		w.known = make(map[string]node.Node)
 	}
-	for _, n := range nodes {
-		if n.Kind == node.KindDeleted {
-			// Ordinary files have no descendants. Avoid walking the entire
-			// share once per unlink during a clean or checkout.
-			if old, ok := w.known[n.Path]; !ok || old.Kind != node.KindDir {
-				delete(w.known, n.Path)
-				continue
-			}
-			for p := range w.known {
-				if p == n.Path || strings.HasPrefix(p, n.Path+"/") {
-					delete(w.known, p)
-				}
-			}
-		} else {
+	for len(nodes) > 0 {
+		n := nodes[0]
+		if n.Kind != node.KindDeleted {
 			w.known[n.Path] = n
+			nodes = nodes[1:]
+			continue
+		}
+		// Batch only consecutive deletes. The next upsert may recreate a
+		// deleted subtree and its children must survive.
+		i := 1
+		for i < len(nodes) && nodes[i].Kind == node.KindDeleted {
+			i++
+		}
+		w.forget(nodes[:i])
+		nodes = nodes[i:]
+	}
+}
+
+func (w *watch) forget(deleted []node.Node) {
+	var first string
+	var dirs map[string]struct{}
+	for _, n := range deleted {
+		if w.known[n.Path].Kind == node.KindDir {
+			if first == "" {
+				first = n.Path
+			} else {
+				if dirs == nil {
+					dirs = map[string]struct{}{first: {}}
+				}
+				dirs[n.Path] = struct{}{}
+			}
+		}
+		delete(w.known, n.Path)
+	}
+	if first == "" {
+		return
+	}
+	if dirs == nil {
+		prefix := first + "/"
+		for p := range w.known {
+			if strings.HasPrefix(p, prefix) {
+				delete(w.known, p)
+			}
+		}
+		return
+	}
+	// Walk known once, irrespective of the number of removed directories.
+	for p := range w.known {
+		for parent := p; ; {
+			i := strings.LastIndexByte(parent, '/')
+			if i < 0 {
+				break
+			}
+			parent = parent[:i]
+			if _, ok := dirs[parent]; ok {
+				delete(w.known, p)
+				break
+			}
 		}
 	}
 }
@@ -59,6 +111,7 @@ func (w *watch) reconcile() (result error) {
 	clear(w.pending)
 	clear(w.created)
 	clear(w.replaced)
+	clear(w.order)
 	w.order = w.order[:0]
 	if w.timer != nil {
 		w.timer.Stop()
@@ -96,23 +149,38 @@ func (w *watch) reconcile() (result error) {
 	logging.Infof("tree reconciliation: publishing deleted=%d updated=%d", len(deleted), len(updated))
 	sort.Strings(deleted)
 	sort.Strings(updated)
-	nodes := make([]node.Node, 0, len(deleted)+len(updated))
-	for _, p := range deleted {
-		nodes = append(nodes, node.Node{Path: p, Kind: node.KindDeleted})
+	// On success next is exactly the published state. Replaying each
+	// directory deletion against known would scan the whole map per directory.
+	// A failed publication must still remember the successful prefix so a
+	// later scan can undo it even if the disk reverts before then.
+	total := len(deleted) + len(updated)
+	sent := 0
+	at := func(i int) node.Node {
+		if i < len(deleted) {
+			return node.Node{Path: deleted[i], Kind: node.KindDeleted}
+		}
+		return next[updated[i-len(deleted)]]
 	}
-	for _, p := range updated {
-		nodes = append(nodes, next[p])
-	}
-	for len(nodes) > 0 {
+	defer func() {
+		if result != nil {
+			for i := 0; i < sent; i++ {
+				w.remember([]node.Node{at(i)})
+			}
+		}
+	}()
+	for sent < total {
 		if w.sh.context != nil && w.sh.context.Err() != nil {
 			return w.sh.context.Err()
 		}
-		n := min(len(nodes), maxEventBatch)
-		if err := w.emit(nodes[:n]); err != nil {
+		batch := make([]node.Node, min(maxEventBatch, total-sent))
+		for i := range batch {
+			batch[i] = at(sent + i)
+		}
+		if err := w.emit(batch); err != nil {
 			return err
 		}
-		w.remember(nodes[:n])
-		nodes = nodes[n:]
+		sent += len(batch)
 	}
+	w.known = next
 	return nil
 }

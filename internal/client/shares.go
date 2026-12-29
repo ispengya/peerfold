@@ -295,24 +295,20 @@ func Scan(sh Shares, batch int, emit func([]node.Node) error) error {
 				logging.Infof("tree scan: progress share=%q visited=%d elapsed=%s path=%q", name, visited, time.Since(started), rel)
 				lastReport = time.Now()
 			}
-			path := filepath.Join(root, filepath.FromSlash(rel))
 			if walkErr != nil {
 				return walkErr
 			}
-			if path == root {
-				// Already emitted as the header, and dirEntry ordering means
-				// this is the first callback.
+			// walkEntries has already applied the absolute and glob exclusions.
+			if rel == "." {
 				return nil
 			}
-			if sh.Excluded(path) {
-				// A directory that is excluded must not be descended into; a
-				// file cannot be skipped, so just drop it.
+			// Staging may begin between enumeration and metadata lookup.
+			if strings.HasSuffix(rel, tempSuffix) && sh.Excluded(filepath.Join(root, filepath.FromSlash(rel))) {
 				if d.IsDir() {
 					return filepath.SkipDir
 				}
 				return nil
 			}
-
 			info, err := d.Info()
 			if err != nil {
 				return err

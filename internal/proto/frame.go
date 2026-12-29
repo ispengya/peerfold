@@ -53,6 +53,10 @@ func WriteFrame(w io.Writer, kind FrameKind, payload []byte) error {
 	frame[0] = byte(kind)
 	binary.BigEndian.PutUint32(frame[1:], uint32(len(payload)))
 	frame = append(frame, payload...)
+	return writeCompleteFrame(w, frame)
+}
+
+func writeCompleteFrame(w io.Writer, frame []byte) error {
 	n, err := w.Write(frame)
 	if err != nil {
 		return err

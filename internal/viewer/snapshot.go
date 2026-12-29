@@ -12,10 +12,23 @@ import (
 // Snapshot copies the complete metadata tree. Watch must be started first so
 // updates received during streaming remain queued for the snapshot consumer.
 func (v *Viewer) Snapshot() ([]node.Node, uint64, error) {
-	if err := v.require(proto.CapMetadataSnapshot); err != nil {
-		return nil, 0, err
-	}
 	var nodes []node.Node
+	seq, err := v.SnapshotBatches(func(count int, batch []node.Node) {
+		if nodes == nil && count > 0 {
+			nodes = make([]node.Node, 0, min(count, 1<<20))
+		}
+		nodes = append(nodes, batch...)
+	})
+	return nodes, seq, err
+}
+
+// SnapshotBatches delivers borrowed slices while draining the snapshot stream.
+// Count is a hint until the end marker validates it. Consumers must not publish
+// a partial tree or retain the slice after the callback returns.
+func (v *Viewer) SnapshotBatches(consume func(count int, batch []node.Node)) (uint64, error) {
+	if err := v.require(proto.CapMetadataSnapshot); err != nil {
+		return 0, err
+	}
 	var seq uint64
 	err := v.stream(func() error {
 		id, err := v.send(proto.KindSnapshot, nil)
@@ -40,9 +53,8 @@ func (v *Viewer) Snapshot() ([]node.Node, uint64, error) {
 		if boundary.Count < 0 {
 			return fmt.Errorf("viewer: negative snapshot count")
 		}
-		if boundary.Count > 0 {
-			nodes = make([]node.Node, 0, min(boundary.Count, 1<<20))
-		}
+		received := 0
+		var nodes []node.Node
 		var batch proto.TreeBatchBody
 		defer v.conn.SetReadDeadline(time.Time{})
 		for {
@@ -54,8 +66,8 @@ func (v *Viewer) Snapshot() ([]node.Node, uint64, error) {
 				return err
 			}
 			if done {
-				if boundary.Count != 0 && len(nodes) != boundary.Count {
-					return fmt.Errorf("viewer: snapshot has %d entries, expected %d", len(nodes), boundary.Count)
+				if boundary.Count != 0 && received != boundary.Count {
+					return fmt.Errorf("viewer: snapshot has %d entries, expected %d", received, boundary.Count)
 				}
 				return nil
 			}
@@ -65,8 +77,10 @@ func (v *Viewer) Snapshot() ([]node.Node, uint64, error) {
 			if err := json.Unmarshal(chunk, &batch); err != nil {
 				return err
 			}
-			nodes = appendWireNodes(nodes, batch.Nodes)
+			received += len(batch.Nodes)
+			nodes = appendWireNodes(nodes[:0], batch.Nodes)
+			consume(boundary.Count, nodes)
 		}
 	})
-	return nodes, seq, err
+	return seq, err
 }

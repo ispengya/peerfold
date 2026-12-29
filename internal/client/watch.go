@@ -65,7 +65,7 @@ func (c *Client) sendChanges(nodes []proto.NodeJSON) error {
 	return nil
 }
 
-// StartSync registers filesystem watches before uploading the initial tree.
+// StartSync registers watches before enumerating each directory.
 // A reconciliation repairs changes made during the upload before event delivery
 // starts. The returned watcher owns subsequent recovery and periodic checks.
 func (c *Client) StartSync() (io.Closer, error) {
@@ -120,7 +120,10 @@ func (c *Client) StartSyncContext(ctx context.Context, report func(SyncProgress)
 	if err != nil {
 		return nil, err
 	}
-	logging.Infof("client startup: directory watches registered; scanning and publishing initial tree")
+	// On non-recursive platforms Scan adds each directory before WalkDir
+	// enumerates it. The final reconciliation still covers the upload window.
+	sh.onDirectory = w.add
+	logging.Infof("client startup: scanning, registering directory watches and publishing initial tree")
 	phase("scanning")
 	if err = c.uploadTreeShares(sh, func(nodes []node.Node) { w.remember(nodes) }); err != nil {
 		w.Close()
@@ -212,7 +215,7 @@ func newWatch(sh Shares, emit func(events []node.Node) error) (*watch, error) {
 			continue
 		}
 		w.roots = append(w.roots, watchRoot{name: name, root: root})
-		if err := w.addTree(root); err != nil {
+		if err := w.subscribeRoot(root); err != nil {
 			w.Close()
 			return nil, err
 		}
@@ -287,7 +290,6 @@ type watch struct {
 	once  sync.Once
 }
 
-// Close stops the watcher and releases its handles. It is idempotent.
 func (w *watch) start() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -298,6 +300,7 @@ func (w *watch) start() {
 	go w.run()
 }
 
+// Close stops the watcher and releases its handles. It is idempotent.
 func (w *watch) Close() error {
 	w.once.Do(func() {
 		w.mu.Lock()
@@ -318,60 +321,17 @@ func (w *watch) Close() error {
 	return err
 }
 
-// addTree registers a directory and everything beneath it.
-//
-// Recursion is not optional. fsnotify watches one directory at a time and does
-// not descend, so a watcher that added only the share roots would see a new
-// subdirectory appear and then never see anything created inside it — the
-// events for its contents would simply never arrive, and the tree would be
-// silently wrong from then on.
-func (w *watch) addTree(dir string) error {
-	if runtime.GOOS == "windows" {
-		// Establish one recursive subscription before scanning the share.
-		if err := w.fsw.Add(dir); err != nil {
-			return err
-		}
-		w.handles++
+// Windows needs a recursive root subscription before the first scan.
+// Elsewhere Scan registers each directory before enumerating its children.
+func (w *watch) subscribeRoot(dir string) error {
+	if runtime.GOOS != "windows" {
 		return nil
 	}
-	started := time.Now()
-	visited, failed := 0, 0
-	lastReport := started
-	logging.Infof("watch registration: begin root=%q", dir)
-	walkErr := w.sh.walkPathEntries(dir, true, func(path string, d fs.DirEntry, err error) error {
-		visited++
-		if time.Since(lastReport) >= 5*time.Second {
-			logging.Infof("watch registration: progress visited=%d failures=%d elapsed=%s path=%q", visited, failed, time.Since(started), path)
-			lastReport = time.Now()
-		}
-		if err != nil {
-			failed++
-			if failed <= 3 {
-				logging.Errorf("watch registration: metadata failed path=%q: %v", path, err)
-			}
-			// A directory that cannot be read is skipped rather than failing
-			// the whole walk. A watcher that refused to start because one
-			// subtree was unreadable would lose every other subtree with it.
-			if d != nil && d.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !d.IsDir() {
-			return nil
-		}
-		if w.sh.Excluded(path) {
-			// An excluded subtree is not descended into: the exclusions exist
-			// so that something inside a share — a mount of the aggregated tree
-			// itself, most of all — is never reported, and walking into one
-			// would defeat that.
-			return filepath.SkipDir
-		}
-		w.add(path)
-		return nil
-	})
-	logging.Infof("watch registration: end root=%q visited=%d metadata_failures=%d elapsed=%s error=%v", dir, visited, failed, time.Since(started), walkErr)
-	return walkErr
+	if err := w.fsw.Add(dir); err != nil {
+		return err
+	}
+	w.handles++
+	return nil
 }
 
 // add registers one directory, ignoring a repeat.
@@ -626,6 +586,7 @@ func (w *watch) flush() {
 	}
 	w.timerC = nil
 	if len(w.pending) == 0 {
+		clear(w.order)
 		w.order = w.order[:0]
 		return
 	}
@@ -660,6 +621,7 @@ func (w *watch) flush() {
 		nodes[len(reverse)-1-i] = reverse[i]
 	}
 	clear(w.pending)
+	clear(w.order)
 	w.order = w.order[:0]
 	nodes = dropUnderDeleted(nodes)
 	// Repeated directory updates can follow their children. Always revive

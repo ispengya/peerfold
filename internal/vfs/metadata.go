@@ -174,13 +174,9 @@ func (m *FS) Getattr(path string, st *Stat, fh uint64) int {
 	if h, ok := m.handle(fh); ok && h.dirty && h.path == n.Path {
 		n.Size = h.size
 	}
+	m.noteInodeLocked(fh, n.Path)
 	m.mu.Unlock()
 	*st = statFor(n)
-	// The kernel now holds this path's attributes. Recording it is what gives a
-	// later reconnect something to invalidate: without it the kernel's cached
-	// mode and size for every path the user has looked at would survive the whole
-	// outage, and the mount's own answers would be the fresher of the two.
-	m.noteInode(fh, n.Path)
 	return 0
 }
 
@@ -282,8 +278,16 @@ func (m *FS) overlayLocalListing(dir string, children []node.Node) []node.Node {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	present := make(map[string]bool, len(children))
-	out := make([]node.Node, 0, len(children)+len(m.pendingPaths))
+	// listDir returns a private slice. Compact it in place. Only pending
+	// creations need a membership check, even in a very large directory.
+	if len(m.events) == 0 && len(m.pendingPaths) == 0 {
+		return children
+	}
+	var present map[string]bool
+	if len(m.pendingPaths) > 0 {
+		present = make(map[string]bool, len(m.pendingPaths))
+	}
+	out := children[:0]
 	for _, c := range children {
 		if ev, ok := m.events[c.Path]; ok {
 			if ev.Kind == node.KindDeleted {
@@ -292,7 +296,11 @@ func (m *FS) overlayLocalListing(dir string, children []node.Node) []node.Node {
 			c = ev
 		}
 		out = append(out, c)
-		present[c.Path] = true
+		if present != nil {
+			if _, pending := m.pendingPaths[c.Path]; pending {
+				present[c.Path] = true
+			}
+		}
 	}
 	for p, kind := range m.pendingPaths {
 		if present[p] {
@@ -311,7 +319,6 @@ func (m *FS) overlayLocalListing(dir string, children []node.Node) []node.Node {
 			n.Size = int64(len(body))
 		}
 		out = append(out, n)
-		present[p] = true
 	}
 	return out
 }

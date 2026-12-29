@@ -34,29 +34,43 @@ var flateWriters = sync.Pool{
 	},
 }
 
-// compressChunk returns src compressed, or false when compressing it does not
-// make the frame smaller.
-//
-// The false result is the whole non-text story. A JPEG, a zip, or an already
-// compressed video frame compresses to about its own size; sending it raw keeps
-// the bandwidth where it was. The only cost is one compression attempt, which
-// at these rates is far below the transfer itself.
-func compressChunk(src []byte) ([]byte, bool) {
-	var buf bytes.Buffer
-	buf.Grow(len(src)/2 + 64)
+// Reuse scratch space only after the synchronous write returns.
+var compressedBuffers = sync.Pool{New: func() any { return new(bytes.Buffer) }}
 
+func compressChunk(src []byte) *bytes.Buffer {
+	buf := compressedBuffers.Get().(*bytes.Buffer)
+	buf.Reset()
 	w := flateWriters.Get().(*flate.Writer)
-	w.Reset(&buf)
+	w.Reset(buf)
 	_, err := w.Write(src)
 	if err == nil {
 		err = w.Close()
 	}
+	w.Reset(io.Discard)
 	flateWriters.Put(w)
 	if err != nil || buf.Len() >= len(src) {
-		return nil, false
+		compressedBuffers.Put(buf)
+		return nil
 	}
-	return buf.Bytes(), true
+	return buf
 }
+
+// A flate reader owns a 32 KiB history window. Reuse it across independent
+// frames, never the returned content (it can outlive the connection).
+type inflater struct {
+	input   bytes.Reader
+	scratch bytes.Buffer
+	reader  io.ReadCloser
+}
+
+var inflaters = sync.Pool{New: func() any {
+	d := new(inflater)
+	// ReadFrom needs MinRead spare bytes to check for EOF. Reserve that
+	// space so exact power-of-two chunks do not double the buffer.
+	d.scratch.Grow((64 << 10) + bytes.MinRead)
+	d.reader = flate.NewReader(&d.input)
+	return d
+}}
 
 // decompressChunk inflates one compressed chunk, refusing to produce more than
 // max bytes.
@@ -66,15 +80,22 @@ func compressChunk(src []byte) ([]byte, bool) {
 // sender is never allowed to put more than MaxChunk of content in one frame, so
 // the same bound applies here.
 func decompressChunk(src []byte, max int) ([]byte, error) {
-	r := flate.NewReader(bytes.NewReader(src))
-	defer r.Close()
-
-	out, err := io.ReadAll(io.LimitReader(r, int64(max)+1))
-	if err != nil {
+	d := inflaters.Get().(*inflater)
+	d.input.Reset(src)
+	if err := d.reader.(flate.Resetter).Reset(&d.input, nil); err != nil {
 		return nil, err
 	}
-	if len(out) > max {
+	defer func() {
+		d.reader.Close()
+		d.input.Reset(nil)
+		inflaters.Put(d)
+	}()
+	d.scratch.Reset()
+	if _, err := d.scratch.ReadFrom(io.LimitReader(d.reader, int64(max)+1)); err != nil {
+		return nil, err
+	}
+	if d.scratch.Len() > max {
 		return nil, fmt.Errorf("proto: compressed chunk expands past %d bytes", max)
 	}
-	return out, nil
+	return bytes.Clone(d.scratch.Bytes()), nil
 }

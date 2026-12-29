@@ -3,6 +3,7 @@ package vfs
 import (
 	"log"
 	"strings"
+	"time"
 
 	"github.com/ispengya/peerfold/internal/node"
 )
@@ -96,10 +97,14 @@ func (m *FS) stopWatch() {
 func (m *FS) watchLoop(done chan struct{}, exited chan struct{}) {
 	defer close(exited)
 	ch := m.call().Watch()
+	maintenance := time.NewTicker(30 * time.Second)
+	defer maintenance.Stop()
 	for {
 		select {
 		case <-done:
 			return
+		case <-maintenance.C:
+			m.cache.trimIdle()
 		case b, ok := <-ch:
 			if !ok {
 				// The channel is closed, which is the transport saying there
