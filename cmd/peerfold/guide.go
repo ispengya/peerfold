@@ -472,7 +472,7 @@ func mountSlot(r role) error {
 			return err
 		}
 	}
-	if _, err := mount.ValidateMountPoint(point); err != nil {
+	if _, err := mount.MountPointForStart(point); err != nil {
 		return err
 	}
 	cfg, err := viewerDialConfig(r.cfg)

@@ -13,15 +13,11 @@ import (
 	"time"
 
 	nfs "github.com/willscott/go-nfs"
-
-	"golang.org/x/sys/unix"
 )
 
 func CheckDriver() error {
-	for _, cmd := range []string{"/sbin/mount_nfs", "/sbin/umount"} {
-		if _, err := exec.LookPath(cmd); err != nil {
-			return fmt.Errorf("macOS NFSv4: %w", err)
-		}
+	if _, err := exec.LookPath("/sbin/mount_nfs"); err != nil {
+		return fmt.Errorf("macOS NFSv4: %w", err)
 	}
 	return nil
 }
@@ -50,28 +46,6 @@ func (h localNFSHandler) AllowNFS4(flavor uint32, b []byte) bool {
 	return groups <= 16 && len(b) == i+12+int(groups)*4 && (uid == 0 || uid == h.uid)
 }
 
-// Avoid blocking on a dead NFS connection during teardown. Match the FSID
-// before detaching so an external unmount and remount cannot target a new disk.
-func nfsMountID(point string, socket string) (unix.Fsid, bool, error) {
-	n, err := unix.Getfsstat(nil, unix.MNT_NOWAIT)
-	if err != nil {
-		return unix.Fsid{}, false, err
-	}
-	entries := make([]unix.Statfs_t, n+8)
-	n, err = unix.Getfsstat(entries, unix.MNT_NOWAIT)
-	if err != nil {
-		return unix.Fsid{}, false, err
-	}
-	for _, st := range entries[:n] {
-		if unix.ByteSliceToString(st.Mntonname[:]) == point && unix.ByteSliceToString(st.Fstypename[:]) == "nfs" {
-			if socket != "" && unix.ByteSliceToString(st.Mntfromname[:]) != "<"+socket+">:/" {
-				return unix.Fsid{}, false, nil
-			}
-			return st.Fsid, true, nil
-		}
-	}
-	return unix.Fsid{}, false, nil
-}
 func (r *Runner) runPlatform(ctx context.Context) (result error) {
 	m := New(r.Caller, r.Opts)
 	defer func() { m.StopWatch(); m.FlushAll(); _ = m.Close(); log.Printf("mount: NFSv4 IO %+v", m.IOStats()) }()
@@ -115,17 +89,9 @@ func (r *Runner) runPlatform(ctx context.Context) (result error) {
 		return fmt.Errorf("mount_nfs: 未检测到预期挂载 %s", r.Mount)
 	}
 	defer func() {
-		if current, ok, e := nfsMountID(r.Mount, socket); e != nil {
-			result = errors.Join(result, e)
-			return
-		} else if !ok || current != id {
-			return
-		}
-		stop, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if out, err := exec.CommandContext(stop, "/sbin/umount", r.Mount).CombinedOutput(); err != nil {
-			result = errors.Join(result, fmt.Errorf("无法卸载 %s: %w %s", r.Mount, err, out))
-		}
+		// Keep serving until the kernel has detached the volume. A shell's
+		// working directory alone can make an ordinary unmount fail.
+		result = errors.Join(result, detachNFS(r.Mount, socket, id, m.FlushAll))
 	}()
 	if err != nil {
 		return fmt.Errorf("mount_nfs: %w %s", err, out)

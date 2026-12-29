@@ -39,10 +39,8 @@ func (e *Engine) Doctor(ctx context.Context, build bool) []string {
 	}
 	// Only a runtime diagnostic checks optional mount dependencies.
 	if !build && e.GOOS == "darwin" {
-		for _, tool := range []string{"/sbin/mount_nfs", "/sbin/umount"} {
-			if _, err := exec.LookPath(tool); err != nil {
-				issues = append(issues, "NFSv4 挂载缺少系统工具 "+tool+"。")
-			}
+		if _, err := exec.LookPath("/sbin/mount_nfs"); err != nil {
+			issues = append(issues, "NFSv4 挂载缺少系统工具 /sbin/mount_nfs。")
 		}
 	}
 	if !build && e.GOOS == "windows" && !winfspAvailable() {

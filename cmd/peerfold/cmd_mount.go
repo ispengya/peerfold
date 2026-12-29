@@ -182,7 +182,7 @@ func runMount(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "mount: resolve mount point %s: %v\n", mountPoint, err)
 		return 1
 	}
-	mountPoint, err = mount.ValidateMountPoint(abs)
+	mountPoint, err = mount.MountPointForStart(abs)
 	if err != nil {
 		fmt.Fprintf(stderr, "mount: %v\n", err)
 		return 1
