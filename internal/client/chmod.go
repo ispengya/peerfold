@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"runtime"
 
 	"github.com/ispengya/peerfold/internal/proto"
 )
@@ -22,7 +23,7 @@ func (f *FS) Chmod(share, rel string, mode uint32) error {
 	if !before.Mode().IsRegular() && !before.IsDir() {
 		return fmt.Errorf("chmod requires regular file or directory")
 	}
-	file, err := root.OpenFile(name, readOpenFlags(), 0)
+	file, err := openModeFile(root, name)
 	if err != nil {
 		return tokenForOSError(err)
 	}
@@ -33,6 +34,11 @@ func (f *FS) Chmod(share, rel string, mode uint32) error {
 	}
 	if !os.SameFile(before, pinned) {
 		return revisionConflict()
+	}
+	if runtime.GOOS == "windows" && pinned.Mode().IsRegular() {
+		if err := checkSingleLink(file, pinned); err != nil {
+			return err
+		}
 	}
 	return tokenForOSError(file.Chmod(os.FileMode(mode & 0777)))
 }

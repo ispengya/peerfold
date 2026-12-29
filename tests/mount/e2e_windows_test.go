@@ -3,7 +3,9 @@
 package mount
 
 import (
+	"archive/zip"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -12,10 +14,12 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/ispengya/peerfold/internal/client"
 	"github.com/ispengya/peerfold/internal/server"
 	"github.com/ispengya/peerfold/internal/viewer"
+	"golang.org/x/sys/windows"
 )
 
 // The real-mount test is the only one that proves this filesystem works.
@@ -140,6 +144,209 @@ func TestE2ERealMount(t *testing.T) {
 		// probe's read path returned the wrong thing entirely.
 		if string(body) != "hello through a real mount" {
 			t.Fatalf("read %q through the mount, want %q", body, "hello through a real mount")
+		}
+	})
+
+	t.Run("mounting-user-owns-files", func(t *testing.T) {
+		user, err := windows.GetCurrentProcessToken().GetTokenUser()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range []string{mountedFile(t, mountPoint, "hello.txt"), filepath.Dir(mountedFile(t, mountPoint, "hello.txt"))} {
+			sd, err := windows.GetNamedSecurityInfo(p, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+			if err != nil {
+				t.Fatal(err)
+			}
+			owner, _, err := sd.Owner()
+			if err != nil || !owner.Equals(user.User.Sid) {
+				t.Fatalf("wrong owner for %s: %v", p, err)
+			}
+		}
+	})
+
+	t.Run("create-dispositions", func(t *testing.T) {
+		name := mountedFile(t, mountPoint, "disposition")
+		for _, tc := range []struct {
+			flags int
+			want  error
+			size  int64
+		}{
+			{0, os.ErrNotExist, 0},
+			{os.O_TRUNC, os.ErrNotExist, 0},
+			{os.O_CREATE | os.O_EXCL, nil, 0},
+			{os.O_CREATE | os.O_EXCL, os.ErrExist, 1},
+			{os.O_CREATE, nil, 1},
+			{0, nil, 1},
+			{os.O_CREATE | os.O_TRUNC, nil, 0},
+			{os.O_TRUNC, nil, 0},
+		} {
+			f, err := os.OpenFile(name, os.O_RDWR|tc.flags, 0600)
+			if err != nil {
+				if tc.want == nil || !errors.Is(err, tc.want) {
+					t.Fatalf("flags %#x: %v", tc.flags, err)
+				}
+				continue
+			}
+			if tc.want != nil {
+				f.Close()
+				t.Fatalf("flags %#x: expected %v", tc.flags, tc.want)
+			}
+			st, err := f.Stat()
+			if err != nil || st.Size() != tc.size {
+				f.Close()
+				t.Fatalf("flags %#x: stat %v, %v", tc.flags, st, err)
+			}
+			if tc.size == 0 {
+				_, err = f.Write([]byte("x"))
+			}
+			if err == nil {
+				err = f.Sync()
+			}
+			if closeErr := f.Close(); err != nil || closeErr != nil {
+				t.Fatal(err, closeErr)
+			}
+			if b, err := os.ReadFile(filepath.Join(shareRoot, "disposition")); err != nil || string(b) != "x" {
+				t.Fatalf("owner content %q, %v", b, err)
+			}
+		}
+		if err := os.Remove(name); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("replace-file", func(t *testing.T) {
+		target, temp := mountedFile(t, mountPoint, "target"), mountedFile(t, mountPoint, "replacement")
+		for path, body := range map[string]string{target: "original", temp: "updated"} {
+			f, err := os.Create(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = f.WriteString(body)
+			if err == nil {
+				err = f.Sync()
+			}
+			if closeErr := f.Close(); err != nil || closeErr != nil {
+				t.Fatal(err, closeErr)
+			}
+		}
+		dst, err := windows.UTF16PtrFromString(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		src, err := windows.UTF16PtrFromString(temp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		proc := windows.NewLazySystemDLL("kernel32.dll").NewProc("ReplaceFileW")
+		if ok, _, err := proc.Call(uintptr(unsafe.Pointer(dst)), uintptr(unsafe.Pointer(src)), 0, 0, 0, 0); ok == 0 {
+			t.Fatal(err)
+		}
+		for _, path := range []string{target, filepath.Join(shareRoot, "target")} {
+			if b, err := os.ReadFile(path); err != nil || string(b) != "updated" {
+				t.Fatalf("replacement %q, %v", b, err)
+			}
+		}
+		if _, err := os.Stat(temp); !os.IsNotExist(err) {
+			t.Fatalf("temporary name still present: %v", err)
+		}
+		if err := os.Remove(target); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("close-and-immediately-reopen", func(t *testing.T) {
+		path := mountedFile(t, mountPoint, "archive")
+		for i := 1; i <= 5; i++ {
+			content := strings.Repeat("a", i*100)
+			f, err := os.Create(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			z := zip.NewWriter(f)
+			w, err := z.Create("entry")
+			if err == nil {
+				_, err = io.WriteString(w, content)
+			}
+			zerr, ferr := z.Close(), f.Close()
+			if err != nil || zerr != nil || ferr != nil {
+				t.Fatal(err, zerr, ferr)
+			}
+			// No stat, sync, polling or retry before opening the central directory.
+			r, err := zip.OpenReader(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(r.File) != 1 {
+				r.Close()
+				t.Fatal("missing entry")
+			}
+			src, err := r.File[0].Open()
+			if err != nil {
+				r.Close()
+				t.Fatal(err)
+			}
+			b, err := io.ReadAll(src)
+			src.Close()
+			r.Close()
+			if err != nil || string(b) != content {
+				t.Fatalf("iteration %d: wrong content %q (%v)", i, b, err)
+			}
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("read-only-roundtrip", func(t *testing.T) {
+		p := mountedFile(t, mountPoint, "readonly")
+		owner := filepath.Join(shareRoot, "readonly")
+		if err := os.WriteFile(p, []byte("original"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Chmod(owner, 0600)
+		waitForFileContent(t, owner, "original")
+		name, err := windows.UTF16PtrFromString(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := windows.SetFileAttributes(name, windows.FILE_ATTRIBUTE_HIDDEN); err == nil {
+			t.Fatal("unsupported attribute reported success")
+		}
+		for _, source := range []string{p, owner} {
+			for _, mode := range []os.FileMode{0444, 0666} {
+				if err := os.Chmod(source, mode); err != nil {
+					t.Fatal(err)
+				}
+				for _, other := range []string{p, owner} {
+					deadline := time.Now().Add(3 * time.Second)
+					for {
+						info, err := os.Stat(other)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if info.Mode()&0200 == mode&0200 {
+							break
+						}
+						if time.Now().After(deadline) {
+							t.Fatalf("%q got %v want %o", other, info.Mode(), mode)
+						}
+						time.Sleep(10 * time.Millisecond)
+					}
+					f, err := os.OpenFile(other, os.O_WRONLY, 0)
+					if err == nil {
+						f.Close()
+					}
+					if mode == 0444 && !os.IsPermission(err) {
+						t.Fatalf("read-only open: %v", err)
+					}
+					if mode == 0666 && err != nil {
+						t.Fatalf("reset: %v", err)
+					}
+				}
+			}
+		}
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
 		}
 	})
 
@@ -305,6 +512,10 @@ func TestE2ERealMount(t *testing.T) {
 				"the mount's Rename callback: %v", renameErr)
 		}
 		waitForFileContent(t, filepath.Join(shareRoot, "doc.txt"), "v2")
+	})
+
+	t.Run("git-owner-lock-and-metadata", func(t *testing.T) {
+		testWindowsGit(t, filepath.Join(shareRoot, "repo"), mountedFile(t, mountPoint, "repo"))
 	})
 
 	t.Run("directory-listing-matches-the-owner", func(t *testing.T) {

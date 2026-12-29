@@ -174,7 +174,7 @@ func newWatch(sh Shares, emit func(events []node.Node) error) (*watch, error) {
 	if emit == nil {
 		return nil, errors.New("client: watch needs something to emit to")
 	}
-	inner, err := fsnotify.NewWatcher()
+	inner, err := newWatchSource()
 	if err != nil {
 		return nil, fmt.Errorf("client: watch: %w", err)
 	}
@@ -256,7 +256,7 @@ type watch struct {
 	started bool
 	sh      Shares
 	emit    func([]node.Node) error
-	fsw     *fsnotify.Watcher
+	fsw     *watchSource
 
 	mu     sync.Mutex
 	closed bool
@@ -326,6 +326,14 @@ func (w *watch) Close() error {
 // events for its contents would simply never arrive, and the tree would be
 // silently wrong from then on.
 func (w *watch) addTree(dir string) error {
+	if runtime.GOOS == "windows" {
+		// Establish one recursive subscription before scanning the share.
+		if err := w.fsw.Add(dir); err != nil {
+			return err
+		}
+		w.handles++
+		return nil
+	}
 	started := time.Now()
 	visited, failed := 0, 0
 	lastReport := started
@@ -368,6 +376,9 @@ func (w *watch) addTree(dir string) error {
 
 // add registers one directory, ignoring a repeat.
 func (w *watch) add(dir string) {
+	if runtime.GOOS == "windows" {
+		return
+	}
 	if err := w.fsw.Add(dir); err != nil {
 		if !os.IsNotExist(err) {
 			logging.Errorf("watch registration: cannot watch directory=%q: %v", dir, err)
@@ -459,10 +470,11 @@ func (w *watch) run() {
 			if err := w.reconcile(); err != nil && !errors.Is(err, context.Canceled) {
 				logging.Errorf("client: reconcile: %v", err)
 			}
-		case _, ok := <-w.fsw.Errors:
+		case watchErr, ok := <-w.fsw.Errors:
 			if !ok {
 				return
 			}
+			logging.Errorf("client: watcher: %v", watchErr)
 			if err := w.reconcile(); err != nil && !errors.Is(err, context.Canceled) {
 				logging.Errorf("client: recover watcher: %v", err)
 			}

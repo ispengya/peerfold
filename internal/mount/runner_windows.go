@@ -23,7 +23,9 @@ import (
 // 0777 and has no notion of users, so the widest grant is the one that matches
 // its model. The owner's own bits stay on the owner's disk.
 func platformMountArgs() []string {
-	return []string{"-o", "FileSecurity=D:P(A;;FA;;;WD)"}
+	// Have WinFsp map the mounting token, not the remote Unix UID,
+	// to the local owner SID. This does not alter the owner's disk ACL.
+	return []string{"-o", "uid=-1", "-o", "FileSecurity=D:P(A;;FA;;;WD)"}
 }
 
 // prepareMountPoint makes sure the mount point does NOT exist.
