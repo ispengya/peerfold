@@ -39,3 +39,23 @@ func TestNFSHandlesFollowMoves(t *testing.T) {
 		t.Fatal("invalidated handle resolved")
 	}
 }
+
+func TestNFSWithdrawalRetiresOnlyMatchingSubtree(t *testing.T) {
+	fs := &nfsFS{}
+	h := newNFSHandles(fs, 10)
+	root := h.ToHandle(fs, []string{"pc", "repo"})
+	child := h.ToHandle(fs, []string{"pc", "repo", "file"})
+	other := h.ToHandle(fs, []string{"pc", "repo2", "file"})
+	h.withdraw("/pc/repo")
+	for _, id := range [][]byte{root, child} {
+		if _, _, err := h.FromHandle(id); err == nil {
+			t.Fatal("old handle still valid")
+		}
+	}
+	if bytes.Equal(child, h.ToHandle(fs, []string{"pc", "repo", "file"})) {
+		t.Fatal("reused handle")
+	}
+	if _, _, err := h.FromHandle(other); err != nil {
+		t.Fatal(err)
+	}
+}

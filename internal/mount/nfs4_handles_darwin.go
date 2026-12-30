@@ -82,6 +82,16 @@ func (h *nfsHandles) InvalidateHandle(_ billy.Filesystem, raw []byte) error {
 	return nil
 }
 
+func (h *nfsHandles) withdraw(root string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for p, id := range h.ids {
+		if p == root || strings.HasPrefix(p, root+"/") {
+			h.paths.Remove(id) // eviction also removes the reverse mapping
+		}
+	}
+}
+
 func (h *nfsHandles) move(from, to string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()

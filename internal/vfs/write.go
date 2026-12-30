@@ -233,7 +233,7 @@ func (m *FS) Write(path string, buf []byte, off int64, fh uint64) int {
 		m.mu.Unlock()
 		return -EISDIR
 	}
-	if h.readOnly {
+	if h.detached || h.readOnly {
 		m.mu.Unlock()
 		return -EBADF
 	}
@@ -254,7 +254,7 @@ func (m *FS) Write(path string, buf []byte, off int64, fh uint64) int {
 		m.mu.Unlock()
 		return -EISDIR
 	}
-	if h.readOnly {
+	if h.detached || h.readOnly {
 		m.mu.Unlock()
 		return -EBADF
 	}
@@ -284,7 +284,7 @@ func (m *FS) Write(path string, buf []byte, off int64, fh uint64) int {
 			m.mu.Unlock()
 			return -EISDIR
 		}
-		if h.readOnly {
+		if h.detached || h.readOnly {
 			m.mu.Unlock()
 			return -EBADF
 		}
@@ -466,7 +466,7 @@ func (m *FS) loadContent(h *openFile) error {
 		// installing this copy would overwrite it.
 		return nil
 	}
-	if h.path != path || h.version != version {
+	if h.detached || h.path != path || h.version != version {
 		return fmt.Errorf("file changed while loading original content")
 	}
 	if int64(len(body)) < expected {
@@ -584,7 +584,7 @@ func (m *FS) Truncate(path string, size int64, fh uint64) int {
 			m.mu.Unlock()
 			return -EOPNOTSUPP
 		}
-		if h.readOnly {
+		if h.detached || h.readOnly {
 			m.mu.Unlock()
 			return -EBADF
 		}
@@ -605,7 +605,7 @@ func (m *FS) Truncate(path string, size int64, fh uint64) int {
 			m.mu.Unlock()
 			return -EBADF
 		}
-		if h.readOnly {
+		if h.detached || h.readOnly {
 			m.mu.Unlock()
 			return -EBADF
 		}
@@ -648,7 +648,7 @@ func (m *FS) Truncate(path string, size int64, fh uint64) int {
 			m.mu.Unlock()
 			return -EBADF
 		}
-		if size > 0 && !h.loaded && h.isClean() {
+		if h.detached || (size > 0 && !h.loaded && h.isClean()) {
 			m.mu.Unlock()
 			return -EIO
 		}
@@ -916,7 +916,7 @@ func (m *FS) kindAt(cleaned string) (node.Kind, bool) {
 // name the user just removed.
 func (m *FS) dropHandlesFor(path string) {
 	for fh, h := range m.files {
-		if h.path == path {
+		if !h.detached && h.path == path {
 			m.closeHandle(fh)
 		}
 	}
@@ -968,7 +968,7 @@ func (m *FS) Unlink(path string) int {
 	defer m.namespaceMu.Unlock()
 	m.mu.Lock()
 	for _, h := range m.files {
-		if h.path == cleaned && !h.isClean() {
+		if !h.detached && h.path == cleaned && !h.isClean() {
 			m.mu.Unlock()
 			return -EIO
 		}
@@ -1174,6 +1174,9 @@ func (m *FS) Rename(oldPath, newPath string) int {
 	var openSource, openTarget string
 	var hasSource, hasTarget bool
 	for _, h := range m.files {
+		if h.detached {
+			continue
+		}
 		if h.path == oldClean {
 			sourceSize = h.size
 		}
@@ -1254,6 +1257,9 @@ func (m *FS) Rename(oldPath, newPath string) int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, h := range m.files {
+		if h.detached {
+			continue
+		}
 		if strings.HasPrefix(h.path, oldClean+"/") {
 			h.path = newClean + strings.TrimPrefix(h.path, oldClean)
 			m.cache.bind(h.fh, h.path)
@@ -1346,7 +1352,7 @@ func (m *FS) flushSubtree(path string) int {
 	m.mu.Lock()
 	var handles []uint64
 	for fh, h := range m.files {
-		if h.path == path || strings.HasPrefix(h.path, path+"/") {
+		if !h.detached && (h.path == path || strings.HasPrefix(h.path, path+"/")) {
 			handles = append(handles, fh)
 		}
 	}

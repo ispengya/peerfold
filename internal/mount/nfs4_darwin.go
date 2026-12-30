@@ -51,7 +51,7 @@ func (r *Runner) runPlatform(ctx context.Context) (result error) {
 	defer func() { m.StopWatch(); m.FlushAll(); _ = m.Close(); log.Printf("mount: NFSv4 IO %+v", m.IOStats()) }()
 	fs := &nfsFS{m: m, versions: make(map[string]nfsVersion)}
 	handles := newNFSHandles(fs, 65536)
-	m.SetHooks(Hooks{OwnerMove: handles.move, InvalidatePath: fs.changed, GiveUp: func() { log.Print("mount: NFSv4 session ended, detaching volume") }})
+	m.SetHooks(Hooks{OwnerMove: handles.move, Withdraw: handles.withdraw, InvalidatePath: fs.changed, GiveUp: func() { log.Print("mount: NFSv4 session ended, detaching volume") }})
 	if err := syncInitialMetadata(ctx, m); err != nil {
 		return err
 	}

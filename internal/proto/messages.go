@@ -225,6 +225,7 @@ type ReadBody struct {
 // means "make this the file's content" or "make this file, and only if it is
 // not already there".
 type WriteBody struct {
+	ExpectedOwner uint64 `json:"expected_owner,omitempty"`
 	// A non-nil expected revision requires conditional publication. Empty
 	// requires the destination to be absent. Omission preserves CLI overwrite.
 	ExpectedRevision *string `json:"expected_revision,omitempty"`

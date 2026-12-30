@@ -45,7 +45,7 @@ func (m *FS) ensureRevision(h *openFile) error {
 	if h.fh != 0 && m.files[h.fh] != h {
 		return fmt.Errorf("file handle retired while reading revision")
 	}
-	if h.path != path {
+	if h.detached || h.path != path {
 		return fmt.Errorf("path changed while reading revision")
 	}
 	if !h.revisionKnown {
@@ -95,7 +95,7 @@ func (m *FS) applyTimes(path string, atime, mtime proto.FileTime, fh uint64, ext
 	m.mu.Lock()
 	var handles []uint64
 	for fh, h := range m.files {
-		if h.path == cleaned {
+		if !h.detached && h.path == cleaned {
 			handles = append(handles, fh)
 		}
 	}
@@ -109,7 +109,7 @@ func (m *FS) applyTimes(path string, atime, mtime proto.FileTime, fh uint64, ext
 	defer m.namespaceMu.Unlock()
 	m.mu.Lock()
 	for _, h := range m.files {
-		if h.path == cleaned && !h.isClean() {
+		if !h.detached && h.path == cleaned && !h.isClean() {
 			m.mu.Unlock()
 			return -EIO
 		}

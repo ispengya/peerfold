@@ -250,7 +250,7 @@ func (m *FS) applyEvent(b Batch) bool {
 	// cached listing; a batch from a build can carry hundreds of nodes.
 	var accepted []node.Node
 	var changed []node.Node
-	var removedSubtrees []string
+	var removedSubtrees, retired []string
 	invalidPaths := 0
 	for _, raw := range b.Nodes {
 		n := raw
@@ -317,10 +317,22 @@ func (m *FS) applyEvent(b Batch) bool {
 			// A tombstone on a directory covers its whole subtree. Descendant
 			// entries from before the deletion would otherwise answer a lookup
 			// for a path that no longer exists.
+			if _, share := m.roots[n.Path]; isRootChild(n.Path) || (strings.Count(n.Path, "/") == 2 && (share || m.roots == nil)) {
+				m.retireRootLocked(n.Path)
+				for root := range m.roots {
+					if root == n.Path || strings.HasPrefix(root, n.Path+"/") {
+						delete(m.roots, root)
+					}
+				}
+				retired = append(retired, n.Path)
+			}
 			m.forgetSubtreeLocked(n.Path, notify)
 			removedSubtrees = append(removedSubtrees, n.Path)
 		}
 		if n.Kind != node.KindDeleted {
+			if m.roots != nil && n.Kind == node.KindDir && strings.Count(n.Path, "/") <= 2 {
+				m.roots[n.Path] = n
+			}
 			changed = append(changed, n)
 		}
 		delete(m.pendingPaths, n.Path)
@@ -362,8 +374,13 @@ func (m *FS) applyEvent(b Batch) bool {
 			}
 		}
 	}
-	hook, onMove := m.invalidatePath, m.onMove
+	hook, onMove, withdraw := m.invalidatePath, m.onMove, m.onWithdraw
 	m.mu.Unlock()
+	if withdraw != nil {
+		for _, p := range retired {
+			withdraw(p)
+		}
+	}
 	if onMove != nil {
 		for p, n := range moves {
 			onMove(p, n.Path)
@@ -414,6 +431,21 @@ func (m *FS) addNotifyLocked(set map[string]struct{}, p string) {
 	set[p] = struct{}{}
 	if parent, _, err := SplitParent(p); err == nil {
 		set[parent] = struct{}{}
+	}
+}
+
+// Keep detached descriptors until Release can recover any unsaved bytes.
+// A later publication under the same name is a different namespace.
+func (m *FS) retireRootLocked(root string) {
+	for _, h := range m.files {
+		if h.detached || (h.path != root && !strings.HasPrefix(h.path, root+"/")) {
+			continue
+		}
+		if m.pendingCreateNeedsUploadLocked(h) || h.needsSync && h.loaded {
+			h.markDirty()
+		}
+		h.detached = true
+		h.directoryEntries = nil
 	}
 }
 

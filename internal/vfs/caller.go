@@ -238,6 +238,8 @@ type FS struct {
 	// the mount knows to be wrong. See invalidateAll.
 	invalidatePath func(string) bool
 	onMove         func(string, string)
+	onWithdraw     func(string)
+	roots          map[string]node.Node // survives a watch gap until the next snapshot
 }
 
 // New builds the operation core over a caller, which is the layer that actually

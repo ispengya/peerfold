@@ -35,7 +35,7 @@ func (m *FS) Link(oldPath, newPath string) int {
 	m.mu.Lock()
 	var sourceHandles []uint64
 	for fh, h := range m.files {
-		if h.path == old {
+		if !h.detached && h.path == old {
 			sourceHandles = append(sourceHandles, fh)
 		}
 	}
@@ -56,7 +56,7 @@ func (m *FS) Link(oldPath, newPath string) int {
 	}
 	m.mu.Lock()
 	for _, h := range m.files {
-		if h.path == old {
+		if !h.detached && h.path == old {
 			n.Size = h.size
 			break
 		}
@@ -72,7 +72,7 @@ func (m *FS) Link(oldPath, newPath string) int {
 	}
 	m.mu.Lock()
 	for _, h := range m.files {
-		if h.path == old && !h.isClean() {
+		if !h.detached && h.path == old && !h.isClean() {
 			m.mu.Unlock()
 			return -EIO
 		}
@@ -83,7 +83,7 @@ func (m *FS) Link(oldPath, newPath string) int {
 	}
 	m.mu.Lock()
 	for _, h := range m.files {
-		if h.path == old {
+		if !h.detached && h.path == old {
 			h.linked = true
 		}
 	}

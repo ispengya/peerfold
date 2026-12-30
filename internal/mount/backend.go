@@ -104,11 +104,11 @@ func (c *viewerCaller) PutConditional(path string, r io.Reader, durable bool, ex
 	}
 	return c.v.PutConditional(toIndexPath(path), r, durable, expected)
 }
-func (c *viewerCaller) PutConditionalResult(path string, r io.Reader, durable bool, expected string) (proto.NodeJSON, error) {
+func (c *viewerCaller) PutConditionalResult(path string, r io.Reader, durable bool, expected string, owner uint64) (proto.NodeJSON, error) {
 	if c.pool != nil {
-		return c.pool.PutConditionalResult(toIndexPath(path), r, durable, expected)
+		return c.pool.PutConditionalResult(toIndexPath(path), r, durable, expected, owner)
 	}
-	return c.v.PutConditionalResult(toIndexPath(path), r, durable, expected)
+	return c.v.PutConditionalResult(toIndexPath(path), r, durable, expected, owner)
 }
 func (c *viewerCaller) Chtimes(path string, atime, mtime proto.FileTime) error {
 	if c.pool != nil {

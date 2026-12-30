@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"math/rand/v2"
 	"sync"
 
 	"github.com/ispengya/peerfold/internal/logging"
@@ -40,8 +41,9 @@ func (r *Router) supports(name, capability string) bool {
 // clientLink is one connected client as the router sees it: the connection to
 // write on and the forwarded requests waiting for an answer.
 type clientLink struct {
-	conn *proto.Conn
-	next uint64
+	instance uint64 // identity of the synthetic owner directory for this connection
+	conn     *proto.Conn
+	next     uint64
 	// pending maps a forwarded request's ID to its waiter. It is guarded by the
 	// Router's mutex, because an answer arrives on the owner's serve loop while
 	// the request is registered on the requester's goroutine.
@@ -100,7 +102,18 @@ func (r *Router) attach(name string, c *proto.Conn) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.clients[name] = &clientLink{conn: c, pending: make(map[uint64]*forwarded)}
+	r.clients[name] = &clientLink{instance: rand.Uint64() | 1, conn: c, pending: make(map[uint64]*forwarded)}
+}
+
+// instance identifies the synthetic owner directory across snapshots and
+// incremental announcements, including clients that publish immediately.
+func (r *Router) instance(name string) uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if link := r.clients[name]; link != nil {
+		return link.instance
+	}
+	return 0
 }
 
 // detach drops a client's connection and releases every caller waiting on it,
@@ -463,11 +476,21 @@ func (r *Router) Send(ctx context.Context, client string, env proto.Envelope) (p
 // content stopped — which SendAnnounced relays to the target so a truncated
 // stream is not taken for a whole file.
 func (r *Router) ForwardWrite(ctx context.Context, client string, env proto.Envelope, content func(id uint64, send func([]byte) error) (proto.Envelope, error)) (proto.Envelope, error) {
+	return r.forwardWrite(ctx, client, 0, env, content)
+}
+
+// Check the instance while selecting the link. A stale viewer may not have
+// received the withdrawal yet, and matching file bytes alone aren't enough.
+func (r *Router) forwardWrite(ctx context.Context, client string, instance uint64, env proto.Envelope, content func(id uint64, send func([]byte) error) (proto.Envelope, error)) (proto.Envelope, error) {
 	r.mu.Lock()
 	link, ok := r.clients[client]
 	if !ok {
 		r.mu.Unlock()
 		return proto.Envelope{}, fmt.Errorf("%w: %q", ErrClientOffline, client)
+	}
+	if instance != 0 && link.instance != instance {
+		r.mu.Unlock()
+		return proto.Envelope{}, fmt.Errorf("server: shared folder session changed for %q", client)
 	}
 	link.next++
 	id := link.next

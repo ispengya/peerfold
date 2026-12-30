@@ -4,6 +4,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -17,7 +18,8 @@ import (
 // Writes accumulate in memory or a local staging file. The wire still carries
 // whole files; publication snapshots remain immutable while new writes arrive.
 type openFile struct {
-	detached         bool  // a removed ancestor severed this read-only handle
+	owner            uint64
+	detached         bool  // a removed ancestor severed this handle
 	readEnd          int64 // next offset in an unfinished sequential read
 	readStamp        string
 	truncateOwner    uint64 // unique held writer associated with an NFS SETATTR
@@ -154,7 +156,9 @@ func (m *FS) newHandleLocked(path string, kind node.Kind) uint64 {
 	}
 	m.nextFh++
 	fh := m.nextFh
+	owner, _, _ := strings.Cut(strings.TrimPrefix(path, "/"), "/")
 	m.files[fh] = &openFile{
+		owner:      m.roots["/"+owner].Ino,
 		path:       path,
 		fh:         fh,
 		kind:       kind,
@@ -261,11 +265,11 @@ func (m *FS) flushWithDurability(fh uint64, durable bool) int {
 		return 0
 	}
 	// An orphaned reader must never publish a pending creation at the reused name.
-	if h.detached && h.readOnly && h.isClean() {
+	if h.detached && h.isClean() && !h.needsSync {
 		m.mu.Unlock()
 		return 0
 	}
-	if h.conflict {
+	if h.detached || h.conflict {
 		m.mu.Unlock()
 		return -EIO
 	}
@@ -303,7 +307,7 @@ func (m *FS) flushWithDurability(fh uint64, durable bool) int {
 			return errnoFor(err)
 		}
 		m.mu.Lock()
-		if m.files[fh] != h {
+		if m.files[fh] != h || h.detached {
 			m.mu.Unlock()
 			return -EIO
 		}
@@ -314,7 +318,7 @@ func (m *FS) flushWithDurability(fh uint64, durable bool) int {
 			return errnoFor(err)
 		}
 		m.mu.Lock()
-		if m.files[fh] != h {
+		if m.files[fh] != h || h.detached {
 			m.mu.Unlock()
 			return -EIO
 		}
@@ -331,6 +335,10 @@ func (m *FS) flushWithDurability(fh uint64, durable bool) int {
 		return -EIO
 	}
 	defer snapshot.close()
+	if h.detached {
+		m.mu.Unlock()
+		return -EIO
+	}
 	path, version := h.path, h.version
 	expected, known := h.revision, h.revisionKnown
 	c := m.caller
@@ -339,12 +347,12 @@ func (m *FS) flushWithDurability(fh uint64, durable bool) int {
 	started := time.Now()
 	var committed proto.NodeJSON
 	if versioned, ok := c.(interface {
-		PutConditionalResult(string, io.Reader, bool, string) (proto.NodeJSON, error)
+		PutConditionalResult(string, io.Reader, bool, string, uint64) (proto.NodeJSON, error)
 	}); ok {
 		if !known {
 			return -EIO
 		}
-		committed, err = versioned.PutConditionalResult(path, snapshot.reader, durable, expected)
+		committed, err = versioned.PutConditionalResult(path, snapshot.reader, durable, expected, h.owner)
 	} else if versioned, ok := c.(VersionedBackend); ok {
 		if !known {
 			return -EIO
@@ -367,6 +375,9 @@ func (m *FS) flushWithDurability(fh uint64, durable bool) int {
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if h.detached {
+		return -EIO
+	}
 	var committedID uint64
 	if committed.Mtime != 0 {
 		n := node.Node{Path: path, Kind: node.KindFile, Size: committed.Size, Mode: committed.Mode, Mtime: committed.Mtime, Nlink: committed.Nlink, Ino: committed.Ino, Dev: committed.Dev, Ctime: committed.Ctime, Uid: committed.Uid, Gid: committed.Gid, NoUnixOwner: committed.NoUnixOwner}
@@ -392,7 +403,7 @@ func (m *FS) flushWithDurability(fh uint64, durable bool) int {
 		h2.needsSync = !durable
 		_, versioned := c.(VersionedBackend)
 		for otherFH, other := range m.files {
-			if otherFH == fh || other.path != path {
+			if other.detached || otherFH == fh || other.path != path {
 				continue
 			}
 			if !other.isClean() {
@@ -469,7 +480,7 @@ func (m *FS) pendingCreateNeedsUploadLocked(h *openFile) bool {
 		return false
 	}
 	for _, other := range m.files {
-		if other.path == h.path && !other.isClean() {
+		if !other.detached && other.path == h.path && !other.isClean() {
 			return false
 		}
 	}
@@ -485,7 +496,7 @@ func (m *FS) flushPath(path string) int {
 	m.mu.Lock()
 	fhs := make([]uint64, 0, len(m.files))
 	for fh, h := range m.files {
-		if h.path == path && !h.isClean() {
+		if !h.detached && h.path == path && !h.isClean() {
 			fhs = append(fhs, fh)
 		}
 	}

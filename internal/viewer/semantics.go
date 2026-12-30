@@ -59,7 +59,7 @@ func (v *Viewer) PutConditional(path string, r io.Reader, durable bool, expected
 	}
 	return v.stream(func() error { return v.putBodyExpected(path, r, proto.WriteModePut, durability, &expected) })
 }
-func (v *Viewer) PutConditionalResult(path string, r io.Reader, durable bool, expected string) (proto.NodeJSON, error) {
+func (v *Viewer) PutConditionalResult(path string, r io.Reader, durable bool, expected string, owner uint64) (proto.NodeJSON, error) {
 	if err := v.require(proto.CapConditionalWrite); err != nil {
 		return proto.NodeJSON{}, err
 	}
@@ -68,15 +68,17 @@ func (v *Viewer) PutConditionalResult(path string, r io.Reader, durable bool, ex
 	if durable {
 		durability = proto.WriteDurabilityDurable
 	}
-	err := v.stream(func() error { return v.putBodyResult(path, r, proto.WriteModePut, durability, &expected, &result) })
+	err := v.stream(func() error {
+		return v.putBodyResult(path, r, proto.WriteModePut, durability, &expected, &result, owner)
+	})
 	return result, err
 }
-func (p *ConnPool) PutConditionalResult(path string, r io.Reader, durable bool, expected string) (proto.NodeJSON, error) {
+func (p *ConnPool) PutConditionalResult(path string, r io.Reader, durable bool, expected string, owner uint64) (proto.NodeJSON, error) {
 	v, err := p.acquire()
 	if err != nil {
 		return proto.NodeJSON{}, err
 	}
-	result, err := v.PutConditionalResult(path, r, durable, expected)
+	result, err := v.PutConditionalResult(path, r, durable, expected, owner)
 	p.release(v, err)
 	return result, err
 }
@@ -196,7 +198,7 @@ func (v *Viewer) Metadata(path string) (node.Node, error) {
 func (v *Viewer) CreateFile(path string, exclusive bool) (node.Node, error) {
 	var result proto.NodeJSON
 	err := v.stream(func() error {
-		return v.putBodyResult(path, strings.NewReader(""), proto.WriteModeCreate, proto.WriteDurabilityRelaxed, nil, &result)
+		return v.putBodyResult(path, strings.NewReader(""), proto.WriteModeCreate, proto.WriteDurabilityRelaxed, nil, &result, 0)
 	})
 	if err != nil {
 		if exclusive || !strings.Contains(err.Error(), "eexist:") {

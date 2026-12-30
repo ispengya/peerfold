@@ -8,15 +8,17 @@ type Hooks struct {
 	InvalidatePath func(string) bool
 	// OwnerMove rebinds a host file handle after a confirmed external rename.
 	OwnerMove func(string, string)
-	Discard   func(string)
-	GiveUp    func()
+	// Withdraw retires host handles for an owner or share that disappeared.
+	Withdraw func(string)
+	Discard  func(string)
+	GiveUp   func()
 }
 
 // SetHooks installs the host callbacks before starting the filesystem.
 func (m *FS) SetHooks(h Hooks) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.onMove = h.OwnerMove
+	m.onMove, m.onWithdraw = h.OwnerMove, h.Withdraw
 	m.invalidatePath, m.onDiscard, m.onGiveUp = h.InvalidatePath, h.Discard, h.GiveUp
 }
 

@@ -915,7 +915,7 @@ func (s *Server) broadcastOwnerJoined(name string) {
 	}
 	s.metadataMu.Lock()
 	defer s.metadataMu.Unlock()
-	s.publishMetadataLocked(marshalOwnerPresent(name))
+	s.publishMetadataLocked(marshalOwnerPresent(name, s.router.instance(name)))
 }
 
 // Publish the staged index at one revision. Mounts already online need a
@@ -927,7 +927,7 @@ func (s *Server) broadcastOwnerReady(name string) {
 		s.publishEventLocked(proto.EventBody{Resync: true})
 		return
 	}
-	s.publishMetadataLocked(marshalOwnerPresent(name))
+	s.publishMetadataLocked(marshalOwnerPresent(name, s.router.instance(name)))
 }
 
 // marshalOwnerPresent is the event that makes a client's root entry visible.
@@ -936,9 +936,9 @@ func (s *Server) broadcastOwnerReady(name string) {
 // synthesises its own root: no owner has an index entry for the client name, so
 // there is no real mode to report, and a zero mode makes some clients treat the
 // entry as unreadable.
-func marshalOwnerPresent(name string) proto.Envelope {
+func marshalOwnerPresent(name string, instance uint64) proto.Envelope {
 	body, err := json.Marshal(proto.EventBody{Nodes: []proto.NodeJSON{{
-		Path: name,
+		Path: name, Ino: instance,
 		Kind: uint8(node.KindDir),
 		Mode: 0o755,
 	}}})
@@ -1380,7 +1380,7 @@ func (s *Server) replyPut(c *proto.Conn, env proto.Envelope) error {
 	// from the requester and written to the owner inside this call, so neither
 	// side ever holds the file. The router keeps the owner's connection locked
 	// for the whole sequence, so the stream cannot be interleaved with another.
-	reply, err := s.router.ForwardWrite(ctx, b.Client, proto.Envelope{Kind: proto.KindWrite, Body: env.Body},
+	reply, err := s.router.forwardWrite(ctx, b.Client, b.ExpectedOwner, proto.Envelope{Kind: proto.KindWrite, Body: env.Body},
 		func(id uint64, send func([]byte) error) (proto.Envelope, error) {
 			notice, err := s.forwardPutContent(c, env.ID, send)
 			if err == nil || notice.Err != "" {

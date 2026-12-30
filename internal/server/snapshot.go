@@ -41,6 +41,10 @@ func (s *Server) replySnapshot(c *proto.Conn, req proto.Envelope) error {
 	seq := s.metadataSeq
 	owners, pending := s.reg.visible()
 	trees := s.ix.SnapshotOwners(owners)
+	instances := make(map[string]uint64, len(owners))
+	for _, owner := range owners {
+		instances[owner] = s.router.instance(owner)
+	}
 	s.metadataMu.Unlock()
 	count := len(owners)
 	for _, owner := range owners {
@@ -75,7 +79,7 @@ func (s *Server) replySnapshot(c *proto.Conn, req proto.Envelope) error {
 		return nil
 	}
 	for _, owner := range owners {
-		if err := add(proto.NodeJSON{Path: owner, Kind: uint8(node.KindDir), Mode: 0755}); err != nil {
+		if err := add(proto.NodeJSON{Path: owner, Ino: instances[owner], Kind: uint8(node.KindDir), Mode: 0755}); err != nil {
 			return err
 		}
 		for _, n := range trees[owner] {

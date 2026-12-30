@@ -232,10 +232,13 @@ func (m *FS) finishRead(fh uint64, off int64, n int, size int64, stamp string) i
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	h := m.files[fh]
+	if h != nil && h.detached {
+		return -EIO
+	}
 	if h == nil || !h.readOnly {
 		return n
 	}
-	if h.detached || (off > 0 && off == h.readEnd && h.readStamp != "" && h.readStamp != stamp) {
+	if off > 0 && off == h.readEnd && h.readStamp != "" && h.readStamp != stamp {
 		return -EIO
 	}
 	h.readEnd, h.readStamp = 0, ""

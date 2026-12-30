@@ -309,3 +309,34 @@ func TestStreamingReplicaCommitsOnlyCompleteValidatedTree(t *testing.T) {
 		t.Fatal(n)
 	}
 }
+
+func TestResyncRetiresReplacedOwnerButKeepsUnrelatedHandles(t *testing.T) {
+	f := &snapshotFake{fakeCaller: newFakeCaller(), seq: 1, nodes: []node.Node{
+		{Path: "pc", Kind: node.KindDir, Ino: 1}, {Path: "pc/repo", Kind: node.KindDir, Ino: 2}, {Path: "pc/repo/file", Size: 3},
+		{Path: "peer", Kind: node.KindDir, Ino: 3}, {Path: "peer/repo", Kind: node.KindDir, Ino: 4}, {Path: "peer/repo/file", Size: 3},
+	}}
+	m := New(f, DefaultOptions())
+	if err := m.SyncMetadata(); err != nil {
+		t.Fatal(err)
+	}
+	retired := ""
+	m.SetHooks(Hooks{Withdraw: func(p string) { retired = p }})
+	old, c := m.Open("/pc/repo/file", OReadWrite)
+	if c != 0 {
+		t.Fatal(c)
+	}
+	other, c := m.Open("/peer/repo/file", OReadOnly)
+	if c != 0 {
+		t.Fatal(c)
+	}
+	f.seq = 4
+	f.nodes[0].Ino = 5
+	m.applyEvent(Batch{Seq: 4, Resync: true})
+	if err := m.SyncMetadata(); err != nil {
+		t.Fatal(err)
+	}
+	var st Stat
+	if retired != "/pc" || m.Getattr("/pc/repo/file", &st, old) == 0 || m.Getattr("/peer/repo/file", &st, other) != 0 {
+		t.Fatalf("wrong handles retired: %q", retired)
+	}
+}

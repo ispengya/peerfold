@@ -149,7 +149,7 @@ func (m *FS) Getattr(path string, st *Stat, fh uint64) int {
 	// A driver may keep passing the name captured at open after a rename.
 	if fh != 0 && fh != noHandle {
 		m.mu.Lock()
-		if h := m.files[fh]; h != nil && h.kind == node.KindFile {
+		if h := m.files[fh]; h != nil {
 			if h.detached {
 				m.mu.Unlock()
 				return -EIO
@@ -176,7 +176,7 @@ func (m *FS) Getattr(path string, st *Stat, fh uint64) int {
 	}
 
 	m.mu.Lock()
-	if h, ok := m.handle(fh); ok && h.kind == node.KindFile {
+	if h, ok := m.handle(fh); ok {
 		if h.detached || h.path != path {
 			m.mu.Unlock()
 			return -EIO
@@ -217,7 +217,10 @@ func (m *FS) Readdir(path string, fill func(name string, st *Stat, off int64) bo
 	loaded := false
 	if off > 0 {
 		m.mu.Lock()
-		if h := m.files[fh]; h != nil && h.path == path && h.kind == node.KindDir {
+		if h := m.files[fh]; h != nil && h.detached {
+			m.mu.Unlock()
+			return -EIO
+		} else if h != nil && h.path == path && h.kind == node.KindDir {
 			children, loaded = h.directoryEntries, h.directoryLoaded
 		}
 		m.mu.Unlock()
@@ -240,7 +243,10 @@ func (m *FS) Readdir(path string, fill func(name string, st *Stat, off int64) bo
 		// make a directory appear to shuffle for no reason the user can see.
 		sort.Slice(children, func(i, j int) bool { return children[i].Path < children[j].Path })
 		m.mu.Lock()
-		if h := m.files[fh]; h != nil && h.path == path && h.kind == node.KindDir {
+		if h := m.files[fh]; h != nil && h.detached {
+			m.mu.Unlock()
+			return -EIO
+		} else if h != nil && h.path == path && h.kind == node.KindDir {
 			h.directoryEntries, h.directoryLoaded = children, true
 		}
 		m.mu.Unlock()

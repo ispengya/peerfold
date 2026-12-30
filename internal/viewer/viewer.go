@@ -684,14 +684,14 @@ func (v *Viewer) putBody(path string, r io.Reader, mode, durability string) erro
 }
 
 func (v *Viewer) putBodyExpected(path string, r io.Reader, mode, durability string, expected *string) error {
-	return v.putBodyResult(path, r, mode, durability, expected, nil)
+	return v.putBodyResult(path, r, mode, durability, expected, nil, 0)
 }
-func (v *Viewer) putBodyResult(path string, r io.Reader, mode, durability string, expected *string, result *proto.NodeJSON) error {
+func (v *Viewer) putBodyResult(path string, r io.Reader, mode, durability string, expected *string, result *proto.NodeJSON, owner uint64) error {
 	client, rest, err := splitWritePath("write", path)
 	if err != nil {
 		return err
 	}
-	body, err := json.Marshal(proto.WriteBody{Client: client, Path: rest, Mode: mode, Durability: durability, ExpectedRevision: expected})
+	body, err := json.Marshal(proto.WriteBody{ExpectedOwner: owner, Client: client, Path: rest, Mode: mode, Durability: durability, ExpectedRevision: expected})
 	if err != nil {
 		return fmt.Errorf("viewer: encode write: %w", err)
 	}

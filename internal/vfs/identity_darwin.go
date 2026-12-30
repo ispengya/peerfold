@@ -28,7 +28,7 @@ func (m *FS) SetattrTruncate(fh uint64) {
 	}
 	var writer uint64
 	for id, other := range m.files {
-		if id == fh || other.path != h.path || other.readOnly {
+		if other.detached || id == fh || other.path != h.path || other.readOnly {
 			continue
 		}
 		if writer != 0 || !other.isClean() || !other.revisionKnown || other.revision != h.revision {

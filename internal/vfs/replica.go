@@ -55,6 +55,30 @@ func (m *FS) ensureMetadata() error {
 		m.mu.Unlock()
 		return fmt.Errorf("metadata snapshot revision %d predates received events", seq)
 	}
+	// A snapshot can skip a whole withdrawal/republication cycle. Compare
+	// the synthetic owner and real share roots before overlaying local edits.
+	roots := map[string]node.Node{}
+	owners, _ := ix.Children("tree", "")
+	for _, o := range owners {
+		roots["/"+o.Path] = o
+		shares, _ := ix.Children("tree", o.Path)
+		for _, s := range shares {
+			if s.Kind == node.KindDir {
+				roots["/"+s.Path] = s
+			}
+		}
+	}
+	var retired []string
+	for p, old := range m.roots {
+		next, ok := roots[p]
+		if !ok || old.Ino != next.Ino || old.Dev != next.Dev {
+			m.retireRootLocked(p)
+			m.forgetSubtreeLocked(p, make(map[string]struct{}))
+			retired = append(retired, p)
+		}
+	}
+	m.roots = roots
+	withdraw := m.onWithdraw
 	clear(m.metadataFlights)
 	m.metadata = ix
 	m.metadataNumbered = true
@@ -88,6 +112,11 @@ func (m *FS) ensureMetadata() error {
 		h.refreshClean(n)
 	}
 	m.mu.Unlock()
+	if withdraw != nil {
+		for _, p := range retired {
+			withdraw(p)
+		}
+	}
 	// A refresh also retires bytes fetched without the missed owner's event.
 	m.cache.clear()
 	log.Printf("mount: metadata snapshot entries=%d revision=%d took=%s", count, seq, time.Since(started))

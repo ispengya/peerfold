@@ -16,7 +16,7 @@ func (f *acknowledgedBackend) Revision(path string) (string, error) {
 func (f *acknowledgedBackend) PutConditional(path string, r io.Reader, durable bool, expected string) error {
 	return f.Put(path, r, durable)
 }
-func (f *acknowledgedBackend) PutConditionalResult(path string, r io.Reader, durable bool, expected string) (proto.NodeJSON, error) {
+func (f *acknowledgedBackend) PutConditionalResult(path string, r io.Reader, durable bool, expected string, owner uint64) (proto.NodeJSON, error) {
 	err := f.Put(path, r, durable)
 	return proto.NodeJSON{Path: path, Size: int64(len(f.body)), Mtime: 200, Mode: 0600, Nlink: 1}, err
 }
