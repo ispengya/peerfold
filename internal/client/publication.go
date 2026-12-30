@@ -125,7 +125,7 @@ func toNodeJSON(nodes []node.Node) []proto.NodeJSON {
 	out := make([]proto.NodeJSON, 0, len(nodes))
 	for _, n := range nodes {
 		out = append(out, proto.NodeJSON{
-			Ino: n.Ino, Dev: n.Dev, Ctime: n.Ctime, Uid: n.Uid, Gid: n.Gid,
+			Ino: n.Ino, Dev: n.Dev, Ctime: n.Ctime, Uid: n.Uid, Gid: n.Gid, NoUnixOwner: n.NoUnixOwner,
 			Nlink: n.Nlink,
 			Path:  n.Path,
 			Kind:  uint8(n.Kind),

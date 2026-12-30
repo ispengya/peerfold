@@ -69,6 +69,11 @@ func (i nfsInfo) Sys() any {
 	return &nfsfile.FileInfo{Fileid: i.st.DriverIno, UID: i.st.Uid, GID: i.st.Gid, Nlink: uint32(uint16(i.st.Nlink))}
 }
 func (fs *nfsFS) info(p string, st Stat) nfsInfo {
+	// Windows has no POSIX uid/gid. Use the mounting user's identity only
+	// for explicitly marked nodes; Unix root-owned files keep uid/gid zero.
+	if st.NoUnixOwner {
+		st.Uid, st.Gid = uint32(os.Geteuid()), uint32(os.Getegid())
+	}
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	if snapshot := fs.m.IOStats().MetadataSnapshots; snapshot != fs.snapshot {

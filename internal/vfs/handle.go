@@ -369,7 +369,7 @@ func (m *FS) flushWithDurability(fh uint64, durable bool) int {
 	defer m.mu.Unlock()
 	var committedID uint64
 	if committed.Mtime != 0 {
-		n := node.Node{Path: path, Kind: node.KindFile, Size: committed.Size, Mode: committed.Mode, Mtime: committed.Mtime, Nlink: committed.Nlink, Ino: committed.Ino, Dev: committed.Dev, Ctime: committed.Ctime, Uid: committed.Uid, Gid: committed.Gid}
+		n := node.Node{Path: path, Kind: node.KindFile, Size: committed.Size, Mode: committed.Mode, Mtime: committed.Mtime, Nlink: committed.Nlink, Ino: committed.Ino, Dev: committed.Dev, Ctime: committed.Ctime, Uid: committed.Uid, Gid: committed.Gid, NoUnixOwner: committed.NoUnixOwner}
 		if m.localCommits == nil {
 			m.localCommits = map[string]node.Node{}
 		}

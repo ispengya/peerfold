@@ -28,14 +28,15 @@ type attributes struct {
 	Ctime, Size, Mtime    int64
 	Uid, Gid, Nlink, Mode uint32
 	Kind                  node.Kind
+	NoUnixOwner           bool
 }
 
 func attributesOf(n node.Node) attributes {
-	return attributes{Ino: n.Ino, Dev: n.Dev, Ctime: n.Ctime, Size: n.Size, Mtime: n.Mtime, Uid: n.Uid, Gid: n.Gid, Nlink: n.Nlink, Mode: n.Mode, Kind: n.Kind}
+	return attributes{NoUnixOwner: n.NoUnixOwner, Ino: n.Ino, Dev: n.Dev, Ctime: n.Ctime, Size: n.Size, Mtime: n.Mtime, Uid: n.Uid, Gid: n.Gid, Nlink: n.Nlink, Mode: n.Mode, Kind: n.Kind}
 }
 
 func (a attributes) node(path string) node.Node {
-	return node.Node{Path: path, Ino: a.Ino, Dev: a.Dev, Ctime: a.Ctime, Size: a.Size, Mtime: a.Mtime, Uid: a.Uid, Gid: a.Gid, Nlink: a.Nlink, Mode: a.Mode, Kind: a.Kind}
+	return node.Node{NoUnixOwner: a.NoUnixOwner, Path: path, Ino: a.Ino, Dev: a.Dev, Ctime: a.Ctime, Size: a.Size, Mtime: a.Mtime, Uid: a.Uid, Gid: a.Gid, Nlink: a.Nlink, Mode: a.Mode, Kind: a.Kind}
 }
 
 // Index holds every client's nodes. The zero value is ready to use.

@@ -48,6 +48,8 @@ const (
 // Mtime is Unix nanoseconds. Size is the file's length in bytes and is 0 for
 // directories and for zero-byte files.
 type Node struct {
+	// NoUnixOwner distinguishes a missing POSIX identity from a Unix root owner.
+	NoUnixOwner bool
 	// Owner identity; Dev disambiguates inode numbers across owner volumes.
 	Ino   uint64
 	Dev   uint64

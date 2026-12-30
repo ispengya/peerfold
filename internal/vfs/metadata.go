@@ -34,6 +34,7 @@ const (
 
 // Stat carries owner attributes independently of the host driver.
 type Stat struct {
+	NoUnixOwner bool
 	// DriverIno disambiguates owners/volumes. Ino remains the true owner inode.
 	DriverIno uint64
 	Ino       uint64
@@ -125,7 +126,7 @@ func statFor(n node.Node) Stat {
 		h.Write(identity[:])
 		driverIno = (h.Sum64() & 0xffffffff00000000) | (n.Ino & 0xffffffff)
 	}
-	return Stat{OwnerMode: uint32(n.Mode) & 0777, DriverIno: driverIno, Ino: ino, Ctime: n.Ctime, Uid: n.Uid, Gid: n.Gid, Mode: mode, Size: n.Size, Mtime: n.Mtime, Nlink: nlink}
+	return Stat{NoUnixOwner: n.NoUnixOwner, OwnerMode: uint32(n.Mode) & 0777, DriverIno: driverIno, Ino: ino, Ctime: n.Ctime, Uid: n.Uid, Gid: n.Gid, Mode: mode, Size: n.Size, Mtime: n.Mtime, Nlink: nlink}
 }
 
 // Getattr reports the attributes of one path.

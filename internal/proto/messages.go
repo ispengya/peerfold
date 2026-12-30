@@ -159,17 +159,18 @@ type HelloOKBody struct {
 // an index update can be carried without a translation layer. Its field types
 // must stay in step with node.Node.
 type NodeJSON struct {
-	Ino   uint64 `json:"ino,omitempty"`
-	Dev   uint64 `json:"dev,omitempty"`
-	Ctime int64  `json:"ctime,omitempty"`
-	Uid   uint32 `json:"uid,omitempty"`
-	Gid   uint32 `json:"gid,omitempty"`
-	Nlink uint32 `json:"nlink,omitempty"`
-	Path  string `json:"path"`
-	Kind  uint8  `json:"kind"`
-	Size  int64  `json:"size"`
-	Mode  uint32 `json:"mode"`
-	Mtime int64  `json:"mtime"`
+	NoUnixOwner bool   `json:"no_unix_owner,omitempty"`
+	Ino         uint64 `json:"ino,omitempty"`
+	Dev         uint64 `json:"dev,omitempty"`
+	Ctime       int64  `json:"ctime,omitempty"`
+	Uid         uint32 `json:"uid,omitempty"`
+	Gid         uint32 `json:"gid,omitempty"`
+	Nlink       uint32 `json:"nlink,omitempty"`
+	Path        string `json:"path"`
+	Kind        uint8  `json:"kind"`
+	Size        int64  `json:"size"`
+	Mode        uint32 `json:"mode"`
+	Mtime       int64  `json:"mtime"`
 }
 
 // TreeBatchBody carries one batch of a client's scanned tree. A large tree is

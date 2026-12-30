@@ -488,7 +488,7 @@ func (v *Viewer) list(path string) ([]node.Node, error) {
 	out := make([]node.Node, 0, len(b.Nodes))
 	for _, n := range b.Nodes {
 		out = append(out, node.Node{
-			Ino: n.Ino, Dev: n.Dev, Ctime: n.Ctime, Uid: n.Uid, Gid: n.Gid,
+			Ino: n.Ino, Dev: n.Dev, Ctime: n.Ctime, Uid: n.Uid, Gid: n.Gid, NoUnixOwner: n.NoUnixOwner,
 			Nlink: n.Nlink,
 			Path:  n.Path,
 			Kind:  node.Kind(n.Kind),

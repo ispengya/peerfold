@@ -849,7 +849,7 @@ func toNodeJSON(nodes []node.Node) []proto.NodeJSON {
 
 func wireNode(n node.Node) proto.NodeJSON {
 	return proto.NodeJSON{
-		Ino: n.Ino, Dev: n.Dev, Ctime: n.Ctime, Uid: n.Uid, Gid: n.Gid,
+		Ino: n.Ino, Dev: n.Dev, Ctime: n.Ctime, Uid: n.Uid, Gid: n.Gid, NoUnixOwner: n.NoUnixOwner,
 		Nlink: n.Nlink,
 		Path:  n.Path,
 		Kind:  uint8(n.Kind),
@@ -864,7 +864,7 @@ func fromNodeJSON(in []proto.NodeJSON) []node.Node {
 	out := make([]node.Node, 0, len(in))
 	for _, n := range in {
 		out = append(out, node.Node{
-			Ino: n.Ino, Dev: n.Dev, Ctime: n.Ctime, Uid: n.Uid, Gid: n.Gid,
+			Ino: n.Ino, Dev: n.Dev, Ctime: n.Ctime, Uid: n.Uid, Gid: n.Gid, NoUnixOwner: n.NoUnixOwner,
 			Nlink: n.Nlink,
 			Path:  n.Path,
 			Kind:  node.Kind(n.Kind),
@@ -1497,7 +1497,7 @@ func (s *Server) applyBatch(name string, env proto.Envelope) error {
 			return fmt.Errorf("bad tree batch: node %d has invalid kind %d", i, n.Kind)
 		}
 		nodes = append(nodes, node.Node{
-			Ino: n.Ino, Dev: n.Dev, Ctime: n.Ctime, Uid: n.Uid, Gid: n.Gid,
+			Ino: n.Ino, Dev: n.Dev, Ctime: n.Ctime, Uid: n.Uid, Gid: n.Gid, NoUnixOwner: n.NoUnixOwner,
 			Nlink: n.Nlink,
 			Path:  n.Path,
 			Kind:  kind,

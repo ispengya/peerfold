@@ -217,7 +217,7 @@ func nodeJSONToNodes(in []proto.NodeJSON) []node.Node {
 func appendWireNodes(out []node.Node, in []proto.NodeJSON) []node.Node {
 	for _, n := range in {
 		out = append(out, node.Node{
-			Ino: n.Ino, Dev: n.Dev, Ctime: n.Ctime, Uid: n.Uid, Gid: n.Gid,
+			Ino: n.Ino, Dev: n.Dev, Ctime: n.Ctime, Uid: n.Uid, Gid: n.Gid, NoUnixOwner: n.NoUnixOwner,
 			Nlink: n.Nlink,
 			Path:  n.Path,
 			Kind:  node.Kind(n.Kind),

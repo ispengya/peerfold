@@ -41,6 +41,9 @@ func TestWindowsMetadataPinsOneObject(t *testing.T) {
 			t.Fatal(err)
 		}
 		n := nodeFromInfo(name, info)
+		if !n.NoUnixOwner || n.Uid != 0 || n.Gid != 0 {
+			t.Fatalf("Windows metadata must explicitly lack a POSIX owner: %+v", n)
+		}
 		if n != nodeFromInfo(name, pinned) || n.Ino == 0 || n.Ctime == 0 || (name != "." && n.Nlink != 2) {
 			t.Fatalf("identity: %+v", n)
 		}

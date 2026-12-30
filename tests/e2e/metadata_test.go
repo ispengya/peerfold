@@ -64,6 +64,9 @@ func TestE2EMetadataReplicaAndAtomicGitLock(t *testing.T) {
 		}
 		if p == "plain" {
 			n, ok := s.Index().Lookup("owner", "S/plain")
+			if n.NoUnixOwner != (runtime.GOOS == "windows") || st.NoUnixOwner != n.NoUnixOwner {
+				t.Fatalf("ownership availability lost across publication, index, snapshot or stat: %+v %+v", n, st)
+			}
 			if !ok || n.Ino != st.Ino || n.Ctime != st.Ctime || n.Uid != st.Uid || n.Gid != st.Gid {
 				t.Fatalf("identity lost: %+v %+v", n, st)
 			}
