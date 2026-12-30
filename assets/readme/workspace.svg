@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="518" viewBox="0 0 1100 518" role="img" aria-labelledby="title desc">
+  <title id="title">三台电脑的共享目录，挂载到一个 Peerfold Drive</title>
+  <desc id="desc">Linux 的接口定义、MacBook 的前端代码和 Windows 的文档保存在各自主机。本机编辑器和 Agent 通过挂载盘的三条路径读写它们。</desc>
+  <defs>
+    <pattern id="dots" width="18" height="18" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1.15" fill="#cfddd6"/></pattern>
+    <linearGradient id="bg" x2="1" y2="1"><stop stop-color="#f5f8f4"/><stop offset="1" stop-color="#e8f2e9"/></linearGradient>
+    <g id="folder"><path d="M1 4q0-3 3-3h8l4 4h12q3 0 3 3v14q0 3-3 3H4q-3 0-3-3Z" fill="currentColor"/><path d="M1 10h30" stroke="#fff" stroke-opacity=".65" stroke-width="2"/></g>
+    <g id="port"><circle r="6.5" fill="white" stroke="currentColor" stroke-width="3"/></g>
+    <style>
+      text{font-family:'PingFang SC','Microsoft YaHei',Arial,sans-serif;fill:#173831}
+      .label{font-size:24px;font-weight:600}.mono{font-family:Menlo,Consolas,monospace;font-size:20px}.sub{fill:#46665e;font-size:19px}.path{font-weight:600;font-size:21px}.ink{stroke:#153e36;stroke-width:2.5;stroke-linejoin:round;stroke-linecap:round}
+    </style>
+  </defs>
+  <rect width="1100" height="518" fill="url(#bg)" rx="22"/>
+  <rect width="1100" height="412" fill="url(#dots)" rx="22"/>
+  <!-- Each line joins an original share to its path in the mounted namespace. -->
+  <g fill="none" stroke-width="3.5">
+    <path d="M304 115H370C443 115 386 157 466 157H499" stroke="#057e69"/>
+    <path d="M304 225H499" stroke="#4471bb"/>
+    <path d="M304 335H370C443 335 386 293 466 293H499" stroke="#b77021"/>
+  </g>
+  <text class="sub" x="40" y="44" font-weight="600">共享端 · 文件保存在原主机</text>
+  <!-- Linux rack, Mac laptop, Windows tower -->
+  <g transform="translate(39 78)" class="ink">
+    <path d="M2 19 19 5H86L75 19V73H2Z" fill="#c6e7d8"/><path d="M75 19 86 5V59L75 73Z" fill="#78b69f"/>
+    <rect x="2" y="19" width="73" height="54" rx="4" fill="#fff"/><path d="M2 46H75M13 32H36M13 59H36"/><g fill="#057e69" stroke="none"><circle cx="61" cy="32" r="4"/><circle cx="61" cy="59" r="4"/></g>
+  </g>
+  <g transform="translate(34 190)" class="ink">
+    <rect x="10" y="4" width="80" height="55" rx="6" fill="#fff"/>
+    <rect x="16" y="10" width="68" height="43" rx="2" fill="#d8e5fb" stroke="none"/>
+    <path d="M39 23 29 31 39 39M61 23 71 31 61 39M54 19 46 43" fill="none" stroke="#3864a6" stroke-width="3.5"/>
+    <path d="M2 59H98L89 68H11Z" fill="#acc6e6"/>
+  </g>
+  <g transform="translate(37 296)" class="ink">
+    <path d="M34 55V72M15 73H52" fill="none"/>
+    <rect x="3" y="11" width="62" height="46" rx="4" fill="white"/>
+    <rect x="8" y="16" width="52" height="35" rx="1" fill="#ffe6ba" stroke="none"/>
+    <path d="M17 25H47M17 33H38M17 41H42" stroke="#b77021"/>
+    <rect x="71" y="4" width="21" height="69" rx="3" fill="white"/><path d="M78 16H85M78 24H85"/><circle cx="81.5" cy="61" r="3.5" fill="#b77021" stroke="none"/>
+  </g>
+  <g class="label"><text x="157" y="111">Linux</text><text x="157" y="221">MacBook</text><text x="157" y="331">Windows</text></g>
+  <g class="mono"><text class="sub" x="157" y="141">/srv/api</text><text class="sub" x="157" y="251">~/work/web</text><text class="sub" x="157" y="361">D:\docs</text></g>
+  <use href="#port" x="304" y="115" color="#057e69"/><use href="#port" x="304" y="225" color="#4471bb"/><use href="#port" x="304" y="335" color="#b77021"/>
+  <!-- Local drive -->
+  <rect x="493" y="43" width="567" height="336" rx="16" fill="#c7dbd0"/>
+  <rect x="493" y="36" width="567" height="336" rx="16" fill="#fff" stroke="#bdd2c9" stroke-width="1.5"/>
+  <path d="M493 52Q493 36 509 36H1044Q1060 36 1060 52V111H493Z" fill="#006e60"/>
+  <path d="M522 63 537 56V85L522 92Z" fill="#edf9e7"/><path d="M541 65 556 58V87L541 94Z" fill="#a7daad"/>
+  <text x="574" y="84" font-size="29" font-weight="700" style="fill:white">Peerfold Drive</text>
+  <text x="1032" y="81" text-anchor="end" font-size="20" style="fill:#dcf4e7">本机挂载盘</text>
+  <path d="M522 191H1032M522 259H1032" stroke="#dce7e0" stroke-width="1.5"/>
+  <use href="#port" x="493" y="157" color="#057e69"/><use href="#port" x="493" y="225" color="#4471bb"/><use href="#port" x="493" y="293" color="#b77021"/>
+  <use href="#folder" x="521" y="143" color="#057e69"/><use href="#folder" x="521" y="211" color="#4471bb"/><use href="#folder" x="521" y="279" color="#b77021"/>
+  <g class="mono path">
+    <text x="570" y="164">linux/api/openapi.yaml</text>
+    <text x="570" y="232">macbook/web/client.ts</text>
+    <text x="570" y="300">win/docs/api.md</text>
+  </g>
+  <g text-anchor="end" class="sub"><text x="1030" y="164" class="sub">接口定义</text><text x="1030" y="232" class="sub">前端代码</text><text x="1030" y="300" class="sub">使用文档</text></g>
+  <path d="M522 327H1032" stroke="#dce7e0"/>
+  <text x="523" y="355" class="sub">目录变化自动同步</text><text x="1030" y="355" text-anchor="end" class="sub">按需读取 · 写回原机</text>
+  <!-- The agent runs on the mounting machine. -->
+  <path d="M0 412H1100V496Q1100 518 1078 518H22Q0 518 0 496Z" fill="#103a32"/>
+  <path d="m39 453 13 12-13 12m20 0h15" fill="none" stroke="#9fe0b8" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+  <text x="95" y="474" font-size="24" font-weight="600" style="fill:#b6f3cd">本机 AI Agent</text>
+  <path d="M274 444V486" stroke="#49766a" stroke-width="2"/>
+  <text x="309" y="474" font-size="23" style="fill:#fff">读 Linux 接口定义，改 MacBook 前端，更新 Windows 文档。</text>
+</svg>

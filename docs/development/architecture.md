@@ -8,17 +8,7 @@ mount 把远端文件 API 呈现为本地挂载目录。`viewer` 是访问 serve
 
 ## 连接与数据流
 
-```mermaid
-flowchart LR
-    A["client · MacBook<br/>共享 docs"] <-->|TLS 1.3| S["server<br/>聚合索引 · 转发请求"]
-    B["client · Linux<br/>共享 projects"] <-->|TLS 1.3| S
-    S <-->|TLS 1.3| M["mount<br/>本地 Peerfold Drive"]
-
-    classDef peer fill:#f6f8f5,stroke:#9fbba9,color:#20372f
-    classDef server fill:#e3ede2,stroke:#087664,color:#20372f
-    class A,B,M peer
-    class S server
-```
+![共享端、服务端和挂载端之间的目录同步、按需读写及独立 CLI 访问路径](../../assets/readme/architecture.svg)
 
 - **server（服务端）**：保存全局索引并转发请求，不持久保存文件内容；可以看到转发的文件名与内容。
 - **client（共享端）**：发布本机目录并执行文件操作，文件存放在这里。
