@@ -195,3 +195,24 @@ func TestDesktopUpdateManifestValidationAndLegacyFallback(t *testing.T) {
 		})
 	}
 }
+
+func TestDesktopMissingPlatformManifestUsesTaggedRedirect(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/releases/latest/download/update-darwin-aarch64.json":
+			http.Redirect(w, r, "/releases/download/v0.2.13/update-darwin-aarch64.json", 302)
+		case "/releases/download/v0.2.13/update-darwin-aarch64.json":
+			http.NotFound(w, r)
+		default:
+			t.Errorf("unexpected API request %s", r.URL.Path)
+			w.WriteHeader(429)
+		}
+	}))
+	defer srv.Close()
+	for _, current := range []string{"0.2.12", "0.2.13", "0.2.14"} {
+		got, err := checkDesktopUpdateSources(srv.Client(), srv.URL+"/releases/latest/download/", srv.URL+"/api", current, "darwin", "arm64")
+		if err != nil || got.Latest != "0.2.13" || got.Pending != (current == "0.2.12") || got.Available || got.DownloadURL != "" {
+			t.Fatal(got, err)
+		}
+	}
+}

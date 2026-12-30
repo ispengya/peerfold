@@ -163,6 +163,19 @@ func checkDesktopUpdateSources(client *http.Client, downloads, api, current, sys
 	}
 	defer response.Body.Close()
 	if response.StatusCode == http.StatusNotFound {
+		// GitHub redirects latest/download to the tagged asset even when
+		// this platform hasn't finished building. That redirect identifies
+		// the release, but is never evidence of a downloadable update.
+		u := response.Request.URL
+		basePath, isLatest := strings.CutSuffix(req.URL.Path, "/latest/download/update-"+platform+".json")
+		tag, ok := strings.CutPrefix(u.Path, basePath+"/download/")
+		tag, assetOK := strings.CutSuffix(tag, "/update-"+platform+".json")
+		numbers, stable := versionNumbers(tag)
+		if isLatest && u.Scheme == req.URL.Scheme && u.Host == req.URL.Host && ok && assetOK && strings.HasPrefix(tag, "v") && stable {
+			result.Latest = strings.TrimPrefix(tag, "v")
+			result.Pending = newerVersion(numbers, installed) || prerelease && numbers == installed
+			return result, nil
+		}
 		return checkDesktopUpdate(client, api, current, system, arch)
 	}
 	if response.StatusCode != http.StatusOK {
