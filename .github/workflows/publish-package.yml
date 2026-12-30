@@ -31,7 +31,7 @@ jobs:
             fi
             # Another platform may create the release between view and create.
             gh release create "$TAG" --title "Peerfold $TAG" --verify-tag --generate-notes \
-              --notes-file "$GITHUB_WORKSPACE/packaging/release-notes.md" \
+              --notes-file "$GITHUB_WORKSPACE/docs/release-notes.md" \
               "${release_options[@]}" || gh release view "$TAG"
           fi
           gh release upload "$TAG" --clobber peerfold-*

@@ -1,5 +1,7 @@
 # macOS 挂载实测与旧版 FSKit 调查
 
+[文档目录](../README.md) · [项目首页](../../README.md)
+
 新版 Mac 统一使用本机 NFSv4.0。升级前关闭文件并停止旧版，下次启动挂载时将沿用原有目录与连接配置。Windows 和 Linux 的挂载方式保持不变。下文 A 表示共享端，B 表示挂载端。
 
 B 使用 macOS 自带的 mount_nfs，通过权限为 0700 的临时目录里的 Unix 域套接字连接本机适配器。仅允许挂载用户和系统 root 的 AUTH_SYS 请求。NFS 不监听 IP 端口，A 和 B 到服务端仍使用 Peerfold 协议。无需安装 macFUSE 或修改启动安全策略。
@@ -20,7 +22,7 @@ inode、父目录、目录项和删除通知均返回 0，已打开文件仍读�
 
 ## 当前验收
 
-运行 [实机测试脚本](../tests/nfs4/run.sh)，依赖和命令见 [测试说明](../tests/README.md)。环境为 macOS 27.3 ARM64，本机回环网络。桌面包目标为 macOS 13.0 及以上，旧系统仍需实机验收。[Apple 较早的挂载实现](https://github.com/apple-oss-distributions/NFS/blob/NFS-232.100.3/mount_nfs/mount_nfs.c#L1612) 已有 Unix 域套接字传输选项。
+运行 [实机测试脚本](../../tests/nfs4/run.sh)，依赖和命令见 [测试说明](../development/testing.md)。环境为 macOS 27.3 ARM64，本机回环网络。桌面包目标为 macOS 13.0 及以上，旧系统仍需实机验收。[Apple 较早的挂载实现](https://github.com/apple-oss-distributions/NFS/blob/NFS-232.100.3/mount_nfs/mount_nfs.c#L1612) 已有 Unix 域套接字传输选项。
 
 | 万文件检查 | 旧版 FSKit 与 macFUSE 5.5.0 | 新版 NFSv4 读写挂载 |
 | --- | --- | --- |

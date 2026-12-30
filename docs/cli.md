@@ -1,8 +1,8 @@
 # CLI 参考
 
-[返回首页](../README.md) · [使用指南](./usage.md) · [安全说明](./security.md)
+[文档目录](./README.md) · [使用指南](./usage.md) · [安全说明](./security.md)
 
-本文面向 Linux CLI 用户及从源码构建核心的开发者，命令用于分别控制服务端、共享端和挂载端。运行不带参数的 `peerfold` 可进入中文菜单；菜单操作见[使用指南](./usage.md)。示例假设 `peerfold` 已在 PATH 中，从 Linux 解压目录运行时使用 `./peerfold`。Mac 和 Windows 用户使用[桌面版](../desktop/README.md)，不再提供独立 CLI 下载包。
+本文面向 Linux CLI 用户及从源码构建核心的开发者，命令用于分别控制服务端、共享端和挂载端。运行不带参数的 `peerfold` 可进入中文菜单；菜单操作见[使用指南](./usage.md)。示例假设 `peerfold` 已在 PATH 中，从 Linux 解压目录运行时使用 `./peerfold`。Mac 和 Windows 用户使用[桌面版](./desktop.md)，不再提供独立 CLI 下载包。
 
 ## 启动 server
 
@@ -49,10 +49,9 @@ peerfold client
 peerfold mount
 ```
 
-首次运行询问登录码、server 地址和挂载点；之后从 `~/Peerfold/mount/config.json
-~/Peerfold/mounts/<编号>/config.json  # 其他网络的独立挂载配置` 读取。新配置默认挂载到用户主目录下的 `Peerfold Drive`，已有配置沿用保存的路径。Linux 和 macOS 上挂载点不存在会自动创建，已存在时必须为空；Windows 上由 WinFsp 创建目录。
+首次运行询问登录码、服务端地址和挂载点。默认配置保存在 `~/Peerfold/mount/config.json`，新挂载默认使用主目录下的 `Peerfold Drive`。共享和挂载可以独立启停。
 
-client 和 mount 各自独立启动：一个只负责共享本地目录，一个只负责挂载聚合树。
+同一台电脑可以把多个网络分别挂载到不同目录。每个服务端同时只允许一个挂载端。其他挂载配置保存在 `~/Peerfold/mounts/<编号>/config.json`，可用 `peerfold stop mount <编号>` 单独停止。
 
 ## 直接带参数启动
 
@@ -87,7 +86,7 @@ Linux 和 macOS 上挂载点不存在会自动创建，已存在时必须为空�
 
 `peerfold mount` 运行期间会记录自己的 PID 和实际使用的 server / 挂载点，所以从另一个终端也能用 `peerfold status` 看到它；`peerfold stop mount` 会先落盘再卸载（Linux 和 macOS 通过 SIGTERM 触发正常退出，Windows 上是强制结束进程）。
 
-### status 能看到整个联邦
+### 查看已连接的设备
 
 `peerfold status` 会连一次配置里的 server，列出**所有连到这台 server 的 mount 和 client**，包括其他机器上的：
 
@@ -101,14 +100,35 @@ Clients via 192.168.1.10:7000:
 
 mount 在握手时声明主机名和挂载点，client 握手时声明名称，server 记录连接来源和时间；所以 A 机器上的 mount/client 在 B 机器的 status 里也可见，前提是 B 已经登记。
 
-`status` 以及 `ls`/`cat`/`put` 等命令复用本机配置里的登录码或 token；有多个配置时优先使用带凭据的那个。只跑 server 的机器默认没有 viewer 凭据，需要本机命令时，先用登录码在本机登记一次 mount，或准备一份 viewer 配置，否则这些命令只能连 `--insecure` server。
+## 远程文件操作
 
-旧版 server 不认识这些查询，status 会提示更新并重启 server，而不是假装没有远程连接。要让远程信息可见，server 和对应的 mount/client 都需要更新到包含该功能的版本。
+这些命令直接连接服务端，不占用挂载名额。先在本机用 `peerfold mount` 完成登记，获得访问凭据。只运行服务端或只登记共享端不够。命令执行时可以保持挂载，也可以卸载后再用。
+
+路径写成 `设备名/共享名/相对路径`，不加 `Peerfold Drive` 前缀。路径含空格时用引号包起来。
+
+| 命令 | 行为 |
+| --- | --- |
+| `peerfold ls [路径]` | 省略路径列出在线共享设备，指定设备列出共享，指定目录列出子项 |
+| `peerfold cat 路径` | 将文件内容原样写到标准输出 |
+| `peerfold put --exclusive 路径` | 从标准输入新建文件，同名时失败。**省略 `--exclusive` 会覆盖已有文件** |
+| `peerfold mkdir 路径` | 新建一级目录，父目录必须存在 |
+| `peerfold mv 旧路径 新路径` | 在同一设备的同一共享内移动或改名 |
+| `peerfold rm 路径` | 删除一个文件或空目录，不递归删除 |
+
+配置了多个网络时，显式指定对应的挂载配置。下面以默认网络为例，将选项放在路径前。
+
+```sh
+cfg="$HOME/Peerfold/mount/config.json"
+peerfold ls --config "$cfg" linux/projects
+peerfold cat --config "$cfg" linux/projects/main.go
+```
+
+命令失败时检查退出码和标准错误。写入示例见 [Agent 使用指南](./agents.md#用命令行)。
 
 ## 性能与当前边界
 
-万级真实 Git、百万文件元数据测试和一致性边界见 [元数据性能与一致性](./metadata-performance.md)。
-Mac 客户端通过私有 Unix 域套接字连接本机的 NFSv4.0 适配器。网络连接仍使用 Peerfold 协议。系统工具检查只确认 mount_nfs 可执行。实测结果见 [macOS 挂载记录](./macos-fskit-issues.md)。
+万级真实 Git、百万文件元数据测试和一致性边界见 [元数据性能与一致性](./reports/metadata-performance.md)。
+Mac 客户端通过私有 Unix 域套接字连接本机的 NFSv4.0 适配器。网络连接仍使用 Peerfold 协议。系统工具检查只确认 mount_nfs 可执行。实测结果见 [macOS 挂载记录](./reports/macos-fskit-issues.md)。
 
 停止挂载前请先保存文件，并让终端离开盘内目录。若 macOS 提示磁盘忙，Peerfold 会尝试写回缓冲数据，核对挂载身份后强制卸载。仍打开的文件和终端工作目录会失效，重新挂载后需要重新打开文件或重新进入目录。若挂载进程异常退出，下次启动会在读取目录前检查并清理当前用户失效的 Peerfold 挂载。
 
@@ -130,7 +150,6 @@ Unix 的 O_EXCL 创建在 owner 抢占文件名成功后才返回；Windows 的 
 具备同等的排他创建保证。跨设备 flock 和 POSIX 文件锁仍不支持。
 挂载关闭日志中的 IO 统计分别记录快照、目录 RPC、内容 RPC 和收到的内容字节数，
 也可通过嵌入式 VFS 的 IOStats 方法读取。属性查询和目录遍历不读取文件内容。
-
 
 - 读缓存按固定 **256 KiB 块**存储，跨 open 保留；读单位默认 512 KiB，按实测 RTT 在 **256 KiB–1 MiB** 间自适应。一次大读会并发填充，第一次大读触发预读。
 - 数据帧按需压缩：实测 `package-lock.json` 约 3.8×、Markdown 约 1.6×；JPEG、zip、视频压不动时自动按原文发送，不会额外浪费带宽。
@@ -165,60 +184,13 @@ Windows 上是 `C:\Users\你\Peerfold\server\log.txt` 这种形式。日志记�
       "projects": ["**/node_modules", "**/.next", "**/*.log", "apps/*/dist"]
     }
 
-规则相对于对应共享根目录，区分大小写。* 不跨目录，? 匹配一个字符，独立一层的 ** 跨零个或多个层级，匹配目录时排除整个子树。扫描、监听和远程文件操作使用相同规则。保存配置后重启该共享客户端生效。原有 --exclude 和 exclude 列表仍按具体路径处理，不解释通配符。
+规则相对于对应共享根目录，区分大小写。`*` 不跨目录，`?` 匹配一个字符，独立一层的 `**` 跨零个或多个层级，匹配目录时排除整个子树。扫描、监听和远程文件操作使用相同规则。保存配置后重启该共享客户端生效。原有 --exclude 和 exclude 列表仍按具体路径处理，不解释通配符。
 
-## 从源码安装与构建
+## 写入冲突与恢复
 
-源码安装需要 **Go 1.27+** 和完整仓库。Windows 使用纯 Go 构建。macOS 需要 Xcode 命令行工具。Linux 需要 C 编译器和 FUSE3 开发包。
+如果保存失败，先保留编辑器中的内容，重新打开远程文件核对版本。默认挂载的恢复目录为 `~/Peerfold/mount/recovery/`。如有 `unsaved-*` 文件夹，请按 `metadata.json` 中的原路径找到对应的 `content`，比较后另存。恢复副本不能代替备份。
 
-```sh
-# Debian / Ubuntu
-sudo apt install gcc libfuse3-dev
-# Fedora / RHEL
-sudo dnf install gcc fuse3-devel
-# macOS
-xcode-select --install
-```
-
-```sh
-git clone https://github.com/ispengya/peerfold.git
-cd peerfold
-sh ./setup.sh             # 仅 Linux
-```
-
-Mac 和 Windows 桌面端构建见[桌面端说明](../desktop/README.md)；核心的手工编译方式见下文，供开发和调试使用。
-
-Linux CLI 本地打包示例：`python3 packaging/build.py linux-amd64`，ARM64 使用 `linux-arm64`。输出目录是 `.artifacts/release/`；打包脚本只接受 Linux 目标。GitHub Actions 中的 **Release packages** 可以手动构建，推送语义化版本标签（如 `v1.2.0`）后会发布 Mac 桌面 DMG、Windows 桌面安装器、Linux amd64／arm64 CLI 包。桌面端发布步骤见[桌面端说明](../desktop/README.md#构建安装包与发布)。
-
-### 手工编译
-
-Linux 编译要带 fuse3 标签（脚本已处理）：
-
-```sh
-# Debian/Ubuntu
-sudo apt install libfuse3-dev gcc fuse3
-# RHEL / OpenCloudOS 系
-sudo dnf install fuse3-devel gcc fuse3
-
-go build -tags=fuse3 -o peerfold ./cmd/peerfold
-```
-
-macOS 在安装上述编译依赖后执行：
-
-```sh
-go build -o peerfold ./cmd/peerfold
-```
-
-Windows 在 PowerShell 中执行：
-
-```powershell
-go build -o peerfold.exe ./cmd/peerfold
-```
-
-多个网络可以在本机分别挂载到独立目录，每个服务端同时只允许一个挂载端。桌面端在加入网络时选择挂载；命名挂载保存于 mounts/<编号>，可用 peerfold stop mount <编号> 单独停止，peerfold stop all 会停止全部已保存挂载。
-
-
-### 构建工作负载与并发写入边界
+### 并发保存
 
 当前挂载以整文件传输和原子替换写回。相同文件的保存按顺序提交；两个独立句柄
 已经各自修改旧内容时，后续冲突保存返回 I/O 错误，避免静默覆盖先前保存的内容。
@@ -227,15 +199,13 @@ go build -o peerfold.exe ./cmd/peerfold
 源和目标版本；仍打开的目标句柄保留其原版本，用于检测编辑器临时文件保存冲突。
 摘要检查增加共享端整文件读取开销。普通 CLI put 继续保留显式覆盖语义。
 
-检测到冲突后不自动覆盖。默认挂载将失败关闭或重连时的未保存内容存入该挂载配置
-目录下的 recovery/unsaved-*/content，旁边的 metadata.json 记录原路径与基准版本；
-默认挂载对应 ~/Peerfold/mount/recovery，命名挂载对应 ~/Peerfold/mounts/<编号>/recovery。
-请核对后另存；恢复目录写入失败时保留内存句柄并报错。恢复副本尚非持续写入日志，
-进程在落盘前崩溃仍可能丢失编辑，恢复文件不会自动清理。
+关闭失败或重连时，默认挂载会尝试保留未保存的内容。命名挂载的恢复目录为 `~/Peerfold/mounts/<编号>/recovery/`。恢复目录写入失败时保留内存句柄并报错。进程在落盘前崩溃仍可能丢失编辑，恢复文件不会自动清理。
 
 内容校验与最终替换无法对不遵守协议的共享端本地进程构成原子事务，最后检查至
 替换之间仍有竞态窗口；恢复副本也不替代备份。重命名目标若没有已打开的版本，
 以重命名开始时观察到的版本为基准。
+
+### 写入暂存与容量
 
 CLI 挂载默认将超过 1 MiB 的写入缓冲转入该挂载配置目录的 spool，所有句柄保留的
 内存写入缓冲预算为 64 MiB；大量较小文件也会因总预算触发磁盘暂存。大文件原内容
@@ -248,6 +218,8 @@ CLI 挂载默认将超过 1 MiB 的写入缓冲转入该挂载配置目录的 sp
 仍采用原 WriteLimit。稀疏写入、扩容截断和暂存磁盘不足都可能返回空间不足。
 普通关闭不要求远端稳定存储；同一句柄随后显式 fsync 会升级为持久化写回，当前
 通过重新发送最新完整内容实现。
+
+### 构建目录、事件与文件链接
 
 共享排除规则能降低在原设备运行 npm/Maven 时的扫描和事件压力；被排除的目录也不能
 通过挂载创建，不能把它当成挂载端本地的 node_modules 或 target。同一共享连接的根目录不能相同或互相包含；旧绝对路径排除仍保留字面语义。移除共享后，通配规则按原目录保存在 saved_patterns，重新添加同一目录时恢复，与新规则合并。
@@ -284,7 +256,7 @@ Windows 创建软链接仍取决于该设备权限及驱动支持。
 
 NFSv4 的字节范围锁只覆盖本机适配器。跨端互斥请使用共享端排他创建等已实现的操作，不能依赖跨设备 flock 或 POSIX 锁。
 
-### macOS 实机验收范围
+## macOS 实机验收范围
 
 已在 macOS 27.3、NFSv4、Node 26/npm 11、JDK 17/Maven 3.9 上使用真实
 挂载完成固定工作负载，并重复验证：300 文件本地包的离线 npm install 与 npm ci、
@@ -297,4 +269,52 @@ NFSv4 的字节范围锁只覆盖本机适配器。跨端互斥请使用共享�
 撤销此保护，它不是独立于时间戳的全局文件版本协议。
 
 这些是小型固定场景，尚未覆盖大型真实依赖树、生命周期脚本、pnpm 可变硬链接缓存、
-挂载内 Maven 仓库、跨端文件锁或 Windows/Linux 实际挂载。运行方法见 tests/README.md。
+挂载内 Maven 仓库、跨端文件锁或 Windows/Linux 实际挂载。运行方法见[测试说明](./development/testing.md)。
+
+## 从源码安装与构建
+
+源码安装需要 **Go 1.27+** 和完整仓库。Windows 使用纯 Go 构建。macOS 需要 Xcode 命令行工具。Linux 需要 C 编译器和 FUSE3 开发包。
+
+```sh
+# Debian / Ubuntu
+sudo apt install gcc libfuse3-dev
+# Fedora / RHEL
+sudo dnf install gcc fuse3-devel
+# macOS
+xcode-select --install
+```
+
+```sh
+git clone https://github.com/ispengya/peerfold.git
+cd peerfold
+sh ./setup.sh             # 仅 Linux
+```
+
+Mac 和 Windows 桌面端构建见[桌面端构建与发布](./development/desktop.md)；核心的手工编译方式见下文，供开发和调试使用。
+
+Linux CLI 本地打包示例：`python3 packaging/build.py linux-amd64`，ARM64 使用 `linux-arm64`。输出目录是 `.artifacts/release/`；打包脚本只接受 Linux 目标。GitHub Actions 中的 **Release packages** 可以手动构建，推送语义化版本标签（如 `v1.2.0`）后会发布 Mac 桌面 DMG、Windows 桌面安装器、Linux amd64／arm64 CLI 包。桌面端发布步骤见[桌面端说明](./development/desktop.md#构建安装包与发布)。
+
+### 手工编译
+
+Linux 编译要带 fuse3 标签（脚本已处理）：
+
+```sh
+# Debian/Ubuntu
+sudo apt install libfuse3-dev gcc fuse3
+# RHEL / OpenCloudOS 系
+sudo dnf install fuse3-devel gcc fuse3
+
+go build -tags=fuse3 -o peerfold ./cmd/peerfold
+```
+
+macOS 在安装上述编译依赖后执行：
+
+```sh
+go build -o peerfold ./cmd/peerfold
+```
+
+Windows 在 PowerShell 中执行：
+
+```powershell
+go build -o peerfold.exe ./cmd/peerfold
+```

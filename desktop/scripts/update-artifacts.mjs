@@ -60,6 +60,6 @@ export function emitUpdaterArtifact(desktop, output, source, filename, version, 
   if (source !== artifact) copyFileSync(source, artifact);
   signArtifact(desktop, artifact, version);
   const signature = readFileSync(artifact + ".sig", "utf8");
-  const notes = readFileSync(join(desktop, "..", "packaging", "release-notes.md"), "utf8");
+  const notes = readFileSync(join(desktop, "..", "docs", "release-notes.md"), "utf8");
   writeFileSync(join(output, `update-${platform}.json`), JSON.stringify(updaterManifest(version, platform, basename(artifact), signature, notes), null, 2) + "\n");
 }

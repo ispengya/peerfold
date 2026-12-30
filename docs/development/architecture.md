@@ -1,8 +1,32 @@
 # 架构与开发
 
+[文档目录](../README.md) · [项目首页](../../README.md)
+
 peerfold 有三个独立运行的角色：server 聚合索引并转发请求，client 共享本地目录，
 mount 把远端文件 API 呈现为本地挂载目录。`viewer` 是访问 server 的网络客户端，
 同时支持读、写和事件订阅。
+
+## 连接与数据流
+
+```mermaid
+flowchart LR
+    A["client · MacBook<br/>共享 docs"] <-->|TLS 1.3| S["server<br/>聚合索引 · 转发请求"]
+    B["client · Linux<br/>共享 projects"] <-->|TLS 1.3| S
+    S <-->|TLS 1.3| M["mount<br/>本地 Peerfold Drive"]
+
+    classDef peer fill:#f6f8f5,stroke:#9fbba9,color:#20372f
+    classDef server fill:#e3ede2,stroke:#087664,color:#20372f
+    class A,B,M peer
+    class S server
+```
+
+- **server（服务端）**：保存全局索引并转发请求，不持久保存文件内容；可以看到转发的文件名与内容。
+- **client（共享端）**：发布本机目录并执行文件操作，文件存放在这里。
+- **mount（挂载端）**：把在线设备的共享目录呈现为本地文件夹，通过缓存和变化通知更新视图。
+
+[远程文件命令](../cli.md#远程文件操作)直接通过 viewer 访问服务端，无需经过挂载点。
+
+## 源码布局
 
 ```text
 cmd/peerfold/              参数、交互、信号、配置与组件装配
@@ -135,7 +159,7 @@ go build ./...
 Linux 的完整构建和测试需要 FUSE3 头文件、C 编译器，附加 `-tags=fuse3`。
 单独验证核心可使用 `go run ./tools/test ./internal/vfs`，不需要 FUSE。
 真实 WinFsp 挂载测试默认跳过，安装驱动后设置 `PEERFOLD_E2E_MOUNT=1` 显式运行。
-测试外置的工作方式和限制见 [tests/README.md](tests/README.md)。
+测试外置的工作方式和限制见 [测试说明](./testing.md)。
 
 ## 后续可独立进行的整理
 
@@ -152,11 +176,7 @@ server 的握手与请求处理仍可在包内进一步拆成会话和 handler�
 两种安装方式共用计划、确认、文件替换、回滚、PATH 和卸载记录。
 再次运行安装入口即更新。维护入口负责清日志、重置设置和卸载，不重复实现业务启动逻辑。
 
-共用的是行为和 Go 实现；用户脚本入口仅保留 Linux，macOS、Windows 的日常使用入口统一向桌面端收敛。
-当前桌面端为 Mac 预览版，Windows 桌面安装包尚待完善。CLI 和底层维护工具继续支持三平台。默认用户级安装，不要求管理员。
-修改系统驱动等需要提权的步骤，由用户通过系统安装工具完成。
-
-macOS 发布仅提供 M 系列使用的 ARM64 桌面预览 DMG 和 CLI 包，Linux、Windows 的 CLI 包继续提供 amd64 与 arm64。桌面 DMG 构建会核对应用、Go 核心和维护工具均为 ARM64，采用临时签名并明确标注未公证。驱动检查安排在挂载时，环境诊断也会报告缺少的挂载依赖。
+Linux 发布 amd64 和 arm64 CLI 包。macOS 发布 Apple 芯片版 DMG，Windows 发布 x64 桌面安装器。各平台的安装入口和挂载依赖见[使用指南](../usage.md)。
 
 ### 普通用户入口
 
@@ -169,7 +189,7 @@ packaging/start.sh        Linux 预编译包启动
 
 从源码安装需要 Go 和完整源码，Go 最低版本以 `go.mod` 为准，不要求手动执行编译命令。
 脚本发现没有 Go 时，说明下一步如何安装，给出官方地址，明确退出；不自动安装系统软件或修改权限。
-这项限制写在 README 快速开始里，不把“源码脚本安装”描述成“下载即用”。
+各平台的编译依赖见[源码构建](../cli.md#从源码安装与构建)。
 
 薄入口只做四件事：定位脚本所在仓库、检查 Go、编译临时管理工具、原样转发参数并返回退出码。
 通过临时可执行文件调用管理工具，避免 `go run` 把非零退出码统一折叠；路径带空格、中文和

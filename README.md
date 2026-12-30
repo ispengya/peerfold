@@ -1,122 +1,37 @@
-# peerfold
+# Peerfold
 
-**多台电脑的文件夹，一个访问入口。**
+**把多台电脑的共享文件夹挂载成一个本地磁盘，让你和 AI Agent 都能直接读写远程文件。**
 
-将 Linux、macOS 和 Windows 上的共享目录汇聚到本地挂载目录，使用熟悉的文件管理器访问和修改。文件始终保存在原设备。
+在 Mac 上用编辑器改 Linux 主机的代码，或让 Windows 上的 Agent 读取两台电脑的文件。Peerfold 自动同步目录和文件变化，按需读取内容，保存时写回原设备。
 
-[下载 Peerfold](https://github.com/ispengya/peerfold/releases) · [Mac / Windows 桌面版](./desktop/README.md) · [快速开始](#快速开始) · [使用文档](#文档)
-
-![MacBook 的 docs 和 Linux 的 projects 按设备名汇聚到 Peerfold Drive，文件仍保存在各自设备上](./assets/readme/overview.png)
-
-## 为什么用 peerfold
-
-- **一个目录访问多台电脑**：按「设备名 / 共享名 / 文件」浏览，每台设备可以共享多个目录。
-- **直接读写原文件**：通过文件管理器或终端打开、编辑、新建和删除，无需先手动复制到本机。
-- **跨平台连接，一次登记**：三种系统可以混用；默认 TLS 1.3，首次连接登记后保存本机凭据。
-
-## 适用范围与当前限制
-
-适合在可信局域网内，让个人的多台电脑或相互信任的设备集中访问文档、代码等小文件。
-
-| 事项 | 当前行为 |
-| --- | --- |
-| 网络与权限 | 面向可信局域网；已登记的访问端可以读写全部共享。细粒度授权、凭据过期与撤销命令尚未实现，勿直接暴露到公网 |
-| 原文件 | 远程修改和删除会作用于原文件；不提供备份或离线副本 |
-| 文件大小 | 当前面向 **10 MB 以内**的文件；挂载写入缓冲为 16 MiB，更大的文件可能写入失败 |
-| 挂载数量 | 每个网络同时允许 **一台电脑挂载**，可以有多台电脑共享目录 |
-| 在线要求 | 服务端和所访问文件的共享端需要在线；共享端下线后，对应目录从挂载树中消失 |
-
-安全机制与未实现能力见[安全说明](./guides/security.md)，缓存和读写参数见 [CLI 参考](./guides/cli.md#性能与当前边界)。
-
-## 快速开始
-
-### 1. 选择使用入口
-
-| 平台 / 用途 | 入口 |
-| --- | --- |
-| macOS 桌面（M 系列） | 在 [Releases](https://github.com/ispengya/peerfold/releases) 下载 `peerfold-desktop-<版本>-darwin-arm64.dmg`，拖入「应用程序」；安装要求见[桌面端说明](./desktop/README.md#下载与安装) |
-| Linux | [下载 CLI 包](https://github.com/ispengya/peerfold/releases/latest)，完整解压后运行 `sh ./start.sh`；安装到本机使用 `sh ./install.sh` |
-| Windows 桌面（x64） | 在 [Releases](https://github.com/ispengya/peerfold/releases) 下载 `peerfold-desktop-<版本>-windows-amd64-setup.exe`，运行安装器；挂载另需 WinFsp，详见[桌面端说明](./desktop/README.md#下载与安装) |
-
-macOS 和 Windows 只发布桌面安装包，Linux 发布 CLI 命令行包。各包已包含运行所需的主程序与维护工具，无需 Go 或编译器。包名与 CPU 架构对照见[下载与安装](./guides/usage.md#下载与安装)。
-
-### 2. 创建网络
-
-在一台保持在线的电脑上打开 peerfold，选择「创建新网络」。这台电脑将运行服务端，也可以同时共享文件夹或挂载网络磁盘。
-
-复制服务端提供的完整连接信息（以 `peerfold://join?` 开头），供其他电脑加入。连接信息包含登记凭据，请只发给可信设备的使用者。
-
-### 3. 加入网络并共享文件夹
-
-在存放文件的电脑上打开 peerfold，选择「加入已有网络」，粘贴完整连接信息，再选择共享本机文件夹并指定目录。
-
-重复此步骤即可加入更多共享设备。文件留在原设备，设备名称与共享名称会成为挂载树中的目录名。
-
-当前版本会隐藏所有层级的 `.git` 目录和同名文件。你可以通过挂载盘编辑代码，在共享端使用 Git。
-
-### 4. 在一台电脑上挂载
-
-在需要集中访问文件的电脑上加入同一网络，选择访问其他电脑的文件；也可以选择共享并挂载。
-
-Mac 挂载使用系统自带的 NFSv4，无需安装 macFUSE。Windows 使用 WinFsp，Linux 使用 FUSE 3。详见[挂载驱动](./guides/usage.md#挂载驱动)。
-
-新配置默认挂载到用户主目录下的 `Peerfold Drive`。打开后即可按设备浏览共享目录：
-
-```text
-Peerfold Drive/
-├── macbook/
-│   └── docs/
-│       └── notes.md
-└── linux/
-    └── projects/
-        └── main.go
-```
-
-菜单的恢复、暂停、登录自启与卸载说明见[使用指南](./guides/usage.md)。需要分别启动各个角色或编写脚本时，参阅 [CLI 参考](./guides/cli.md)。
-
-## 工作原理
-
-peerfold 由三个独立角色组成，同一台电脑可以兼任多个角色。共享端和挂载端分别连接服务端，文件请求经服务端转发到原设备执行。
+[下载 Peerfold](https://github.com/ispengya/peerfold/releases/latest) · [快速开始](#快速开始) · [Agent 使用指南](./docs/agents.md) · [全部文档](./docs/README.md)
 
 ```mermaid
 flowchart LR
-    A["client · MacBook<br/>共享 docs"] <-->|TLS 1.3| S["server<br/>聚合索引 · 转发请求"]
-    B["client · Linux<br/>共享 projects"] <-->|TLS 1.3| S
-    S <-->|TLS 1.3| M["mount<br/>本地 Peerfold Drive"]
-
-    classDef peer fill:#f6f8f5,stroke:#9fbba9,color:#20372f
-    classDef server fill:#e3ede2,stroke:#087664,color:#20372f
-    class A,B,M peer
-    class S server
+    L["Linux 主机<br/>projects/main.go"] <--> D["Peerfold Drive"]
+    M["MacBook<br/>docs/notes.md"] <--> D
+    D <--> U["文件管理器 · 编辑器"]
+    D <--> A["AI Agent"]
+    classDef drive fill:#087664,stroke:#087664,color:#fff
+    classDef endpoint fill:#f6f8f5,stroke:#9fbba9,color:#20372f
+    class D drive
+    class L,M,U,A endpoint
 ```
 
-- **server（服务端）**：保存全局索引并转发请求，不持久保存文件内容；可以看到转发的文件名与内容。
-- **client（共享端）**：发布本机目录并执行文件操作，文件存放在这里。
-- **mount（挂载端）**：把在线设备的共享目录呈现为本地文件夹，通过缓存和变化通知更新视图。
+## 让 Agent 跨主机工作
 
-首次连接通过登录码固定服务端证书并取得独立 token，之后使用已保存的凭据连接。登记流程见[安全说明](./guides/security.md#连接与登记)。
+把挂载盘里的两个共享目录授权给 Agent，就可以在一次对话中核对需求和代码。
 
-## 文档
+> 对照 `macbook/docs/notes.md` 检查 `linux/projects/main.go`，把还没实现的需求列到 `macbook/docs/review.md`。保留原文件，如果报告已存在就停下来。
 
-| 文档 | 内容 |
-| --- | --- |
-| [使用指南](./guides/usage.md) | 下载、首次设置、驱动、跨平台使用、自启、维护与卸载 |
-| [CLI 参考](./guides/cli.md) | 角色命令、状态查询、读写参数、日志、配置、源码构建 |
-| [Mac / Windows 桌面版](./desktop/README.md) | 桌面端构建、窗口与菜单栏／托盘操作、使用限制 |
-| [安全说明](./guides/security.md) | 信任模型、登记机制、凭据保管与当前安全边界 |
-| [架构与开发](./ARCHITECTURE.md) | 源码职责、模块边界、生命周期与平台扩展 |
-| [测试说明](./tests/README.md) | 测试入口、筛选方式与平台依赖 |
+报告会出现在 MacBook 的 `docs` 文件夹里。能运行命令的 Agent 也可以在首次登记后通过 [Peerfold CLI](./docs/cli.md#远程文件操作) 读写文件，无需保持挂载。
 
-## 开发与测试
+## 快速开始
 
-源码构建需要 Go 1.27+ 以及对应平台的编译依赖，详见[源码安装与构建](./guides/cli.md#从源码安装与构建)。在仓库根目录运行测试：
+1. **创建网络**　在每台电脑上[安装 Peerfold](./docs/usage.md#下载与安装)。在一台常在线的电脑上选择「创建新网络」，复制连接信息。
+2. **共享文件夹**　在存放文件的电脑上粘贴连接信息，加入网络并选择要共享的目录。可以加入多台电脑。
+3. **挂载磁盘**　在你或 Agent 工作的电脑上加入同一网络并挂载，打开主目录下的 `Peerfold Drive`，按「设备名 / 共享名」访问文件。
 
-```sh
-go run ./tools/test -count=1 -timeout=120s ./...
-```
+每个网络同一时间只允许一台电脑挂载。访问时服务端和对应的共享设备需要在线。**修改和删除直接作用于原文件**，请只在[可信局域网](./docs/security.md)内共享必要的目录。
 
-Linux 完整测试需要 FUSE3 编译依赖，并附加 `-tags=fuse3`。更多验证方式见[测试说明](./tests/README.md)。
-
-## License
-
-MIT
+[桌面版](./docs/desktop.md) · [Linux CLI](./docs/cli.md) · [开发与测试](./docs/README.md#开发与测试) · MIT

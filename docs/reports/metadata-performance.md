@@ -1,5 +1,7 @@
 # 元数据副本的性能和一致性实测
 
+[文档目录](../README.md) · [项目首页](../../README.md)
+
 新版 Mac 挂载的 gid 和缓存验收见 [NFSv4 实测](./macos-fskit-issues.md)。下文记录旧版 FSKit 和通用元数据层的历史测量。
 
 测试环境：macOS 27.3、macFUSE 5.5.0 FSKit、本机回环 TCP、16 GiB 内存。
