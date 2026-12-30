@@ -53,6 +53,7 @@ func NewShares(pairs []string, exclude []string) (Shares, error) {
 // the literal absolute exclusions accepted by NewShares and the CLI.
 func NewSharesWithPatterns(pairs []string, exclude []string, patterns map[string][]string) (Shares, error) {
 	sh := Shares{staging: new(sync.Map), aliases: new(aliasHints), roots: make(map[string]string, len(pairs)), identities: make(map[string]os.FileInfo, len(pairs))}
+	canonical := make(map[string]string, len(pairs))
 	for _, pair := range pairs {
 		name, root, ok := strings.Cut(pair, "=")
 		if !ok {
@@ -81,9 +82,16 @@ func NewSharesWithPatterns(pairs []string, exclude []string, patterns map[string
 			return Shares{}, fmt.Errorf("client: share %q: resolve %q: %w", name, root, err)
 		}
 		abs = filepath.Clean(abs)
-		if _, err := pathguard.Share(abs); err != nil {
+		real, err := pathguard.Share(abs)
+		if err != nil {
 			return Shares{}, err
 		}
+		for other, prior := range canonical {
+			if pathguard.Overlap(real, prior) {
+				return Shares{}, fmt.Errorf("共享文件夹 %q 和 %q 不能重复或互相包含", name, other)
+			}
+		}
+		canonical[name] = real
 		info, err := os.Lstat(abs)
 		if err != nil {
 			return Shares{}, fmt.Errorf("client: share %q: %w", name, err)
@@ -108,20 +116,6 @@ func NewSharesWithPatterns(pairs []string, exclude []string, patterns map[string
 			return Shares{}, fmt.Errorf("client: exclude %q: %w", e, err)
 		}
 		sh.excluded = append(sh.excluded, filepath.Clean(abs))
-	}
-	for name, rules := range patterns {
-		if len(rules) == 0 {
-			continue
-		}
-		root, exists := sh.roots[name]
-		if !exists {
-			continue
-		}
-		for other, otherRoot := range sh.roots {
-			if other != name && (node.IsUnder(root, otherRoot) || node.IsUnder(otherRoot, root)) {
-				return Shares{}, fmt.Errorf("client: per-share exclusion rules require non-overlapping roots: %q and %q", name, other)
-			}
-		}
 	}
 	sh.patterns = make(map[string][]*regexp.Regexp, len(patterns))
 	for name, rules := range patterns {

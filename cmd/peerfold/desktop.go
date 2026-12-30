@@ -8,9 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -27,7 +29,8 @@ import (
 type desktopRequest struct {
 	Action, ID, Mode, Connection, Address, Code, Name, Listen, MountPoint string
 	Share, Mount, Enabled, Confirm                                        bool
-	Shares                                                                map[string]string
+	Shares, ExpectedShares                                                map[string]string
+	ExpectedRules                                                         []string
 	ShareExcludes                                                         map[string][]string
 }
 type desktopRole struct {
@@ -356,12 +359,24 @@ func desktopOperation(req desktopRequest) (desktopReply, error) {
 			return reply, errors.New("该功能没有共享目录")
 		}
 		active := selected.running()
+		changed := false
 		var cfg config.Config
 		err := pathguard.WithLock(func() error {
 			var err error
 			cfg, err = config.Load(selected.path)
 			if err != nil {
 				return err
+			}
+			if req.ExpectedShares != nil && !maps.Equal(req.ExpectedShares, cfg.Shares) {
+				return errors.New("共享列表已变化，请刷新后重试")
+			}
+			if req.Action == "share_excludes" && req.ExpectedRules != nil {
+				existing := desktopShareExcludes(cfg)
+				for name := range req.ShareExcludes {
+					if !slices.Equal(req.ExpectedRules, existing[name]) {
+						return errors.New("排除设置已变化，请刷新后重试")
+					}
+				}
 			}
 			shares := cfg.Shares
 			if req.Action == "shares" {
@@ -374,6 +389,10 @@ func desktopOperation(req desktopRequest) (desktopReply, error) {
 			if err != nil {
 				return err
 			}
+			if maps.Equal(cfg.Shares, shares) && sameExclusions(cfg, excludes, patterns) {
+				return nil
+			}
+			changed = true
 			if _, err := client.NewSharesWithPatterns(shareArgs(shares), excludes, patterns); err != nil {
 				return err
 			}
@@ -387,7 +406,7 @@ func desktopOperation(req desktopRequest) (desktopReply, error) {
 			if err != nil {
 				return err
 			}
-			cfg.Shares = shares
+			cfg = reconcileShares(cfg, shares)
 			cfg.Exclude = excludes
 			cfg.ExcludePatterns = patterns
 			if len(cfg.Shares) == 0 {
@@ -399,7 +418,7 @@ func desktopOperation(req desktopRequest) (desktopReply, error) {
 			return reply, err
 		}
 
-		if active && len(cfg.Shares) > 0 {
+		if changed && active && len(cfg.Shares) > 0 {
 			selected.cfg = cfg
 			err := desktopStart(*selected, &reply)
 			if err != nil && req.Action == "share_excludes" {

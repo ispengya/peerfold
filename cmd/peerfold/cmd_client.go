@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -114,8 +115,12 @@ func cmdClientOnce(args []string, stdout, stderr io.Writer) int {
 	if cfg.Shares == nil {
 		cfg.Shares = map[string]string{}
 	}
-	for _, s := range shares {
-		cfg.Shares[s.Name] = s.Path
+	if len(shares) > 0 {
+		next := maps.Clone(cfg.Shares)
+		for _, s := range shares {
+			next[s.Name] = s.Path
+		}
+		cfg = reconcileShares(cfg, next)
 	}
 	// Exclude paths are stored absolute: the config outlives the directory the
 	// command happened to run in, and a relative entry would silently point

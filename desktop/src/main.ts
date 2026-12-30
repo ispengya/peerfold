@@ -636,7 +636,7 @@ function excludesPage(main: HTMLElement) {
   card.append(
     node("div", "排除的内容保留在本机，不扫描、不监听，也不显示在挂载目录中。", "info-box"),
     excludeEditor(edit.paths, (v) => { edit.paths = v; }, () => edit.role.Shares?.[edit.name] || ""),
-    node("p", edit.role.Running ? "保存后会短暂重启这组共享，使新设置生效。" : "保存后保持当前暂停状态，下次启动共享时生效。", "small-copy"),
+    node("p", edit.role.Running ? "修改规则会短暂重启这组共享。请先在各挂载设备保存并关闭这组共享中的文件，重启后重新打开。" : "保存后保持当前暂停状态，下次启动共享时生效。", "small-copy"),
   );
   const end = actions(
     button("取消", () => changePage("shares")),
@@ -650,7 +650,7 @@ async function saveExcludes() {
   const edit = editingExcludes!;
   await act(async () => {
     const rules = excludeLines(edit.paths);
-    await request({ Action: "share_excludes", ID: edit.role.ID, ShareExcludes: { [edit.name]: rules } });
+    await request({ Action: "share_excludes", ID: edit.role.ID, ExpectedShares: edit.role.Shares, ExpectedRules: edit.role.ShareExcludes?.[edit.name] || [], ShareExcludes: { [edit.name]: rules } });
     editingExcludes = null;
     page = "shares";
     message = "“" + edit.name + "”的排除设置已保存。";
@@ -660,7 +660,8 @@ async function removeShare(r: Role, name: string) {
   if (
     !(await confirmAction(
       "移除共享文件夹“" + name + "”？",
-      "仅从共享列表中移除，本地文件保留。以后需要重新添加才能共享。" +
+      "本地文件保留。重新添加此目录会恢复已保存的排除规则。" +
+        (r.Running ? "这组共享会中断，请先在各挂载设备保存并关闭文件。" : "") +
         (Object.keys(r.Shares || {}).length === 1 ? "这是最后一个文件夹，移除后整组共享将保持暂停。" : ""),
       "移除共享文件夹",
       true,
@@ -670,7 +671,7 @@ async function removeShare(r: Role, name: string) {
   const shares = { ...r.Shares };
   delete shares[name];
   await act(async () => {
-    await request({ Action: "shares", ID: r.ID, Shares: shares });
+    await request({ Action: "shares", ID: r.ID, ExpectedShares: r.Shares, Shares: shares });
     message = "共享列表已更新。";
   });
 }
@@ -1559,6 +1560,8 @@ async function saveSetup() {
       (s.share ? "共享目录：" + s.folder + "。" : "") +
         (s.mount ? "磁盘位置：" + s.mountPoint + "。" : "") +
         (s.mode === "create" ? "这台电脑将运行服务端。" : "") +
+        (editingRole ? "重新添加曾共享的目录会合并原有排除规则。" : "") +
+        (editingRole?.Running ? "这组共享会短暂重启，请先在各挂载设备保存并关闭文件。" : "") +
         (editingRole && !editingRole.Running ? "全部共享保持暂停，可稍后手动恢复。" : "网络内可信设备可以读写共享目录。"),
       editingRole ? "保存共享文件夹" : "保存并启动",
     ))
@@ -1569,6 +1572,7 @@ async function saveSetup() {
       await request({
         Action: "shares",
         ID: editingRole.ID,
+        ExpectedShares: editingRole.Shares || {},
         Shares: { ...editingRole.Shares, [s.shareName]: s.folder },
         ShareExcludes: { [s.shareName]: excludeLines(s.excludes) },
       });

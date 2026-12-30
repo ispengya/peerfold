@@ -36,6 +36,8 @@ type Config struct {
 	// ExcludePatterns contains relative glob rules keyed by share name. Literal
 	// Exclude entries keep their meaning, even when a filename contains * or ?.
 	ExcludePatterns map[string][]string `json:"exclude_patterns,omitempty"`
+	// SavedPatterns keeps inactive rules keyed by directory, not by reusable share name.
+	SavedPatterns map[string][]string `json:"saved_patterns,omitempty"`
 
 	// MountPoint is where `peerfold mount` mounts when --mount is not given.
 	// Empty means "the platform's default", which is resolved at mount time

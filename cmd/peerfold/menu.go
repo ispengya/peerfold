@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -316,6 +317,7 @@ func (u console) manageShares(roles []role) error {
 		r = clients[i-1]
 	}
 	cfg := r.cfg
+	cfg.Shares = maps.Clone(cfg.Shares)
 	var names []string
 	options := []string{"添加共享文件夹"}
 	for n := range cfg.Shares {
@@ -343,6 +345,7 @@ func (u console) manageShares(roles []role) error {
 	if err != nil || !yes {
 		return err
 	}
+	cfg = reconcileShares(r.cfg, cfg.Shares)
 	if err := prepareShares(cfg); err != nil {
 		return err
 	}
@@ -356,7 +359,8 @@ func (u console) manageShares(roles []role) error {
 	if err != nil {
 		return err
 	}
-	latest.Shares = cfg.Shares
+	latest = reconcileShares(latest, cfg.Shares)
+	r.cfg = latest
 	if err := config.Save(r.path, latest); err != nil {
 		return err
 	}

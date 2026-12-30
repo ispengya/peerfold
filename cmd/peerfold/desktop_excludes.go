@@ -2,7 +2,10 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"sort"
 	"strings"
 
@@ -30,10 +33,61 @@ func desktopShareExcludes(cfg config.Config) map[string][]string {
 	return result
 }
 
+func shareKey(root string) string {
+	root = filepath.Clean(root)
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(root)
+	}
+	return root
+}
+
+// Move rules with the directory when a share disappears or is renamed. Never
+// attach an old name's exclusions to a different folder with that name.
+func reconcileShares(cfg config.Config, shares map[string]string) config.Config {
+	saved := maps.Clone(cfg.SavedPatterns)
+	if saved == nil {
+		saved = map[string][]string{}
+	}
+	for name, root := range cfg.Shares {
+		key := shareKey(root)
+		if rules := cfg.ExcludePatterns[name]; len(rules) > 0 {
+			saved[key] = rules
+		} else {
+			delete(saved, key)
+		}
+	}
+	cfg.ExcludePatterns = map[string][]string{}
+	for name, root := range shares {
+		key := shareKey(root)
+		if rules := saved[key]; len(rules) > 0 {
+			cfg.ExcludePatterns[name] = rules
+			delete(saved, key)
+		}
+	}
+	cfg.SavedPatterns = saved
+	cfg.Shares = shares
+	return cfg
+}
+
+// The editor sorts rules for display. Saving them in that order alone must
+// not restart the supplier and retire other devices' open files.
+func sameExclusions(cfg config.Config, literals []string, patterns map[string][]string) bool {
+	equal := func(a, b []string) bool {
+		if len(a) != len(b) {
+			return false
+		}
+		a, b = slices.Clone(a), slices.Clone(b)
+		sort.Strings(a)
+		sort.Strings(b)
+		return slices.Equal(a, b)
+	}
+	return equal(cfg.Exclude, literals) && maps.EqualFunc(cfg.ExcludePatterns, patterns, equal)
+}
+
 func desktopUpdateExcludes(cfg config.Config, shares map[string]string, changes map[string][]string) ([]string, map[string][]string, error) {
 	result := append([]string(nil), cfg.Exclude...)
 	patterns := make(map[string][]string)
-	for name, rules := range cfg.ExcludePatterns {
+	for name, rules := range reconcileShares(cfg, shares).ExcludePatterns {
 		if _, exists := shares[name]; exists {
 			patterns[name] = append([]string(nil), rules...)
 		}
@@ -49,7 +103,12 @@ func desktopUpdateExcludes(cfg config.Config, shares map[string]string, changes 
 			return nil, nil, fmt.Errorf("共享文件夹 %q 不存在", name)
 		}
 		paths := make([]string, 0, len(changes[name]))
-		delete(patterns, name)
+		// A newly added folder carries UI defaults, not an explicit instruction
+		// to clear exclusions saved when this directory was last shared.
+		editing := shareKey(cfg.Shares[name]) == shareKey(root)
+		if editing {
+			delete(patterns, name)
+		}
 		for _, entry := range changes[name] {
 			trimmed := strings.TrimSpace(entry)
 			if trimmed == "" {
@@ -82,7 +141,7 @@ func desktopUpdateExcludes(cfg config.Config, shares map[string]string, changes 
 					break
 				}
 			}
-			if !node.IsUnder(root, old) || ownedByInner {
+			if !editing || !node.IsUnder(root, old) || ownedByInner {
 				kept = append(kept, old)
 			}
 		}
