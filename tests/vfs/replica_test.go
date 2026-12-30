@@ -30,6 +30,36 @@ func (f *snapshotFake) Snapshot() ([]node.Node, uint64, error) {
 	return nodes, seq, nil
 }
 
+func TestLegacyOwnerGitHidden(t *testing.T) {
+	f := &snapshotFake{fakeCaller: newFakeCaller(), seq: 1, nodes: []node.Node{
+		{Path: "owner", Kind: node.KindDir}, {Path: "owner/S", Kind: node.KindDir},
+		{Path: "owner/S/.git", Kind: node.KindDir}, {Path: "owner/S/.git/index", Size: 32},
+		{Path: "owner/S/.gitignore", Size: 1},
+	}}
+	m := New(f, DefaultOptions())
+	defer m.Close()
+	if err := m.SyncMetadata(); err != nil {
+		t.Fatal(err)
+	}
+	m.applyEvent(Batch{Seq: 2, Nodes: []node.Node{{Path: "owner/S/.Git", Size: 10}}})
+	m.applyEvent(Batch{Seq: 3, Nodes: []node.Node{{Path: "owner/S/.git/HEAD", Size: 30}, {Path: "owner/S/.gitignore", Size: 4}}})
+	children, _, err := m.listDir("/owner/S")
+	if err != nil || len(children) != 1 || children[0].Path != "/owner/S/.gitignore" || children[0].Size != 4 || f.snapshots != 1 {
+		t.Fatalf("listing after hidden event: %+v, %v", children, err)
+	}
+	for _, p := range []string{"/owner/S/.git", "/owner/S/.git/index", "/owner/S/.Git"} {
+		if code := m.Getattr(p, &Stat{}, 0); code != -ENOENT {
+			t.Errorf("stat %s: %d", p, code)
+		}
+		if _, code := m.Create(p, 0644, OReadWrite); code != -ENOENT {
+			t.Errorf("create %s: %d", p, code)
+		}
+	}
+	if m.Mkdir("/owner/S/.git", 0755) != -ENOENT || m.Rename("/owner/S/.gitignore", "/owner/S/.git") != -ENOENT {
+		t.Fatal("mounted namespace allowed Git metadata")
+	}
+}
+
 func TestMetadataReplicaWalkNeedsNoDirectoryRPC(t *testing.T) {
 	f := &snapshotFake{fakeCaller: newFakeCaller(), seq: 7}
 	f.nodes = append(f.nodes, node.Node{Path: "owner", Kind: node.KindDir}, node.Node{Path: "owner/S", Kind: node.KindDir})

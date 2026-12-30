@@ -254,6 +254,9 @@ func (m *FS) Readdir(path string, fill func(name string, st *Stat, off int64) bo
 	}
 	for i := max(int64(0), off-2); i < int64(len(children)); i++ {
 		c := children[i]
+		if node.IsGitPath(stdpath.Base(c.Path)) {
+			continue
+		}
 		st := statFor(c)
 
 		if c.Kind == node.KindSymlink {

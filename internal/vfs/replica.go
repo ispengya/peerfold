@@ -104,19 +104,23 @@ func readReplica(backend SnapshotBackend) (*index.Index, uint64, int, error) {
 		if invalid != nil || len(nodes) == 0 {
 			return
 		}
-		for i, n := range nodes {
+		visible := nodes[:0]
+		for _, n := range nodes {
 			p := strings.TrimPrefix(n.Path, "/")
 			if !node.ValidRelPath(p) || n.Kind > node.KindSymlink || n.Size < 0 {
 				invalid = fmt.Errorf("invalid snapshot path %q", n.Path)
 				return
 			}
-			nodes[i].Path = p
+			if !node.IsGitPath(p) {
+				n.Path = p
+				visible = append(visible, n)
+			}
 		}
 		if ix == nil {
 			ix = index.NewSized("tree", hint)
 		}
-		ix.Apply("tree", nodes)
-		count += len(nodes)
+		ix.Apply("tree", visible)
+		count += len(visible)
 	}
 	var seq uint64
 	var err error

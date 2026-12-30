@@ -80,6 +80,20 @@ func SplitFirst(p string) (head, rest string) {
 	return p, ""
 }
 
+// IsGitPath matches a .git directory or worktree pointer at any depth in a
+// slash-separated path. Match components, not prefixes like .gitignore.
+func IsGitPath(p string) bool {
+	if !strings.Contains(p, ".") {
+		return false
+	}
+	for part := range strings.SplitSeq(p, "/") {
+		if strings.EqualFold(part, ".git") {
+			return true
+		}
+	}
+	return false
+}
+
 // ValidName reports whether name may name a client or a share.
 //
 // A name becomes a component of every path in its namespace: a client name is

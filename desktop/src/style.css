@@ -743,6 +743,11 @@ input::placeholder {
   background: #148150;
   justify-content: flex-end;
 }
+.toggle:disabled {
+  cursor: not-allowed;
+  opacity: 0.75;
+  flex-shrink: 0;
+}
 .backdrop {
   position: fixed;
   inset: 0;
@@ -1016,7 +1021,6 @@ input::placeholder {
   font-size: 11px;
 }
 
-.folder-state.exclude-warning { color: #97571b; }
 
 .overview-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
 .overview-grid .panel { padding: 22px; }

@@ -886,6 +886,9 @@ func (m *FS) Mkdir(path string, mode uint32) int {
 // which is the same narrower-than-POSIX answer lookup gives and the same one the
 // index gives.
 func (m *FS) kindAt(cleaned string) (node.Kind, bool) {
+	if node.IsGitPath(cleaned) {
+		return 0, false
+	}
 	if _, ok := m.call().(SnapshotBackend); ok {
 		n, code := m.lookupEntry(cleaned, true)
 		return n.Kind, code == 0

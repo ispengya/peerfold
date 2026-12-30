@@ -1,5 +1,15 @@
 # Git 元数据副本验收
 
+当前版本强制隐藏所有层级的 .git 目录和同名文件。共享端不发布这些内容，挂载端也会过滤旧共享端传来的条目。清空自定义排除规则不影响此策略。
+
+## 后续课题：跨平台 Git 索引性能
+
+目标是两端直接使用原生 Git 和同一份索引。Windows 共享、Mac 挂载的样本中，1,331 项大小和 mtime 一致，但 inode 低 32 位全部不同，632 项 ctime 秒值不同。首次 git status -uno 复核 1,331 项，耗时 40.74 秒。Mac 自挂的零复核结果不能代替跨平台验收。
+
+[Git for Windows](https://github.com/git-for-windows/git/blob/bc7d710cfdad8db464d3cdc326592b5f73f51268/compat/mingw.c#L1615-L1626) 将 inode、UID、GID 置零，并用创建时间填充 ctime。Mac 使用状态变更时间。模拟 Windows 索引的百文件 Mac NFS 对照中，只对齐身份字段时复核 48 项；再用创建时间替代 ctime 虽降至 0 项，却漏报同长改写并还原 mtime 的修改。后续需同时验收首次和交替访问性能、真实改动检测、暂存内容及锁语义，覆盖双向 Mac/Windows 和 Windows 互挂。
+
+## 元数据副本
+
 新版 Mac 已切换到本机 NFSv4。见 [新版验收与旧版对照](./macos-fskit-issues.md)。本文保留旧版 FSKit 的测量记录。
 
 挂载端在发布就绪前批量取得整树快照，快照携带 server 全局事件序号。
@@ -21,7 +31,6 @@ owner 本地通知溢出仍由原有 watcher reconciliation 扫描修复，不�
 - 本端成功创建、mkdir、rename、unlink、chmod、chtimes、内容提交更新本地视图。
 - Unix O_EXCL 在 owner 抢占名字成功后返回；并发两个 VFS 只允许一个成功。
 - IOStats 及卸载日志提供快照、目录 RPC、内容 RPC 和内容字节数。
-- .git 默认可见；文档不再建议为 Git 用途排除它。
 
 ## 验证
 
@@ -30,13 +39,13 @@ owner 本地通知溢出仍由原有 watcher reconciliation 扫描修复，不�
     go run ./tools/test -race ./... -count=1
     go vet ./internal/vfs ./internal/server ./internal/viewer ./internal/client ./internal/mount
     GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build ./...
-    ./tests/nfs4/run.sh -run TestDarwinNFS4GitStatus
+    ./tests/nfs4/run.sh -run TestDarwinNFS4GitHidden
 
 元数据单测构造 5000 个目录/5000 个文件，连续两次完成所有文件 stat 与所有目录枚举，
 总共 20000 次操作，只同步一次快照，目录和内容 RPC 均为零。另测快照期间更新、
 旧事件回放、缺口、显式重同步、子树删除、inode 命名空间和向后设置 mtime。
 TCP 端到端测试关闭 owner watcher，验证 owner 确认本身也会传播修改，并竞争
-同一个 .git/index.lock。真实 FSKit 验收不设置 Git filemode/checkStat 兜底配置。
+同一个 .state/index.lock。
 
 ## 历史对照
 

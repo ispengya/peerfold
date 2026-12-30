@@ -30,8 +30,8 @@ Linux 挂载适配器仍需 FUSE3 编译依赖，运行全量测试时使用 `-t
 在仓库根目录执行 ./tests/nfs4/run.sh 或 ./tests/nfs4/run.sh -race。需要 Go、Git、Node、npm、JDK 17 和 Maven。脚本使用正式依赖和挂载入口，在 /private/tmp 创建隔离的临时共享，结束时卸载。日志和构建样本保留在测试输出给出的目录。npm 使用本地包，Maven 首轮会下载插件。
 
 - 万文件缓存测试检查同尺寸保留 mtime 的改写、已打开描述符、长度变化、负查询、删除重建、目录移动和时间戳。
-- 万文件 Git 测试检查真实 uid/gid、ctime、inode、六次干净状态的 Trace2 计数、双向 git add 和排他创建 index.lock。
+- 万文件 Git 测试检查真实 uid/gid、ctime、inode、挂载端隐藏 .git、共享端识别代码修改及仓库完整性。
 - 写入测试核对分段写、随机覆盖、截断、执行位、中文和空格路径、原子替换、断线重连与外部卸载。
 - 构建测试覆盖软硬链接、300 文件 npm 离线安装和重装、Maven 全量和增量构建及 JAR 执行。
 
-只运行一项可用 ./tests/nfs4/run.sh -run TestDarwinNFS4GitStatus。常规测试不创建真实挂载。详见 [Mac 挂载记录](../guides/macos-fskit-issues.md)、[Git 元数据副本](../guides/git-metadata.md)及[性能与一致性](../guides/metadata-performance.md)。
+只运行一项可用 ./tests/nfs4/run.sh -run TestDarwinNFS4GitHidden。常规测试不创建真实挂载。详见 [Mac 挂载记录](../guides/macos-fskit-issues.md)、[Git 元数据副本](../guides/git-metadata.md)及[性能与一致性](../guides/metadata-performance.md)。

@@ -30,7 +30,7 @@ func (m *FS) Symlink(target, newpath string) int {
 	if !ok {
 		return -EPERM
 	}
-	if _, err := proto.RelativeLinkTarget(rel, target); err != nil {
+	if resolved, err := proto.RelativeLinkTarget(rel, target); err != nil || node.IsGitPath(resolved) {
 		return -EACCES
 	}
 	if m.offline() {
@@ -72,6 +72,9 @@ func (m *FS) Readlink(path string) (int, string) {
 	if err != nil {
 		return -EINVAL, ""
 	}
+	if node.IsGitPath(cleaned) {
+		return -ENOENT, ""
+	}
 	rel, ok := linkRelativePath(cleaned)
 	if !ok {
 		return -EINVAL, ""
@@ -88,7 +91,7 @@ func (m *FS) Readlink(path string) (int, string) {
 	if err != nil {
 		return errnoFor(err), ""
 	}
-	if _, err := proto.RelativeLinkTarget(rel, target); err != nil {
+	if resolved, err := proto.RelativeLinkTarget(rel, target); err != nil || node.IsGitPath(resolved) {
 		return -EACCES, ""
 	}
 	return 0, target

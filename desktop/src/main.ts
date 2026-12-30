@@ -563,10 +563,7 @@ function folderRow(r: Role, name: string, path: string, removable = false) {
   const text = node("div", "", "grow");
   text.append(node("strong", name), node("span", path, "path"));
   const rules = r.ShareExcludes?.[name] || [];
-  text.append(node("span", rules.length ? "已设置 " + rules.length + " 条排除规则" : "未设置排除规则", "folder-state"));
-  if (rules.includes("**/dist")) {
-    text.append(node("span", "所有 dist 目录均已隐藏，Git 可能将其中的已跟踪文件显示为已删除。", "folder-state exclude-warning"));
-  }
+  text.append(node("span", rules.length ? "已设置 " + rules.length + " 条自定义排除规则" : "未设置自定义排除规则", "folder-state"));
   row.append(
     glyph,
     text,
@@ -627,7 +624,7 @@ function excludeEditor(value: string, update: (value: string) => void, root: () 
     node("p", "规则相对于共享文件夹：* 匹配一层名称，? 匹配一个字符，** 跨任意层级。匹配目录时排除整个子树。", "exclude-help"),
     node("p", "例如 **/node_modules 排除所有层级的依赖目录；*.log 只匹配根目录，**/*.log 匹配所有层级；frontend/dist 只排除指定路径。不支持 ! 反向规则。", "exclude-help"),
     label, tools,
-    node("p", "默认排除依赖和缓存。构建和日志目录需手动添加。请保留 Git 已跟踪的文件，避免挂载中误报删除。", "small-copy"),
+    node("p", "默认排除依赖和缓存。清空规则后仍会隐藏 .git。", "small-copy"),
   );
   return section;
 }
@@ -649,17 +646,10 @@ function excludesPage(main: HTMLElement) {
   card.append(end);
   main.append(card);
 }
-async function confirmExcludes(name: string, root: string, rules: string[]) {
-  if (!rules.length) return true;
-  const reply = await request({ Action: "check_excludes", Shares: { [name]: root }, ShareExcludes: { [name]: rules } }, true);
-  if (!reply.Warnings?.length) return true;
-  return confirmAction("确认排除这些内容？", reply.Warnings.join("\n"), "仍然排除", true);
-}
 async function saveExcludes() {
   const edit = editingExcludes!;
   await act(async () => {
     const rules = excludeLines(edit.paths);
-    if (!(await confirmExcludes(edit.name, edit.role.Shares![edit.name], rules))) return;
     await request({ Action: "share_excludes", ID: edit.role.ID, ShareExcludes: { [edit.name]: rules } });
     editingExcludes = null;
     page = "shares";
@@ -1297,6 +1287,19 @@ function settingsPage(main: HTMLElement) {
   );
   if (isWindows) environment.append(actions(button("WinFsp 官方安装说明", () => void invoke("open_help", { topic: "driver" }))));
   main.append(environment);
+  const hideGit = node("button", "", "toggle on");
+  hideGit.type = "button";
+  hideGit.disabled = true;
+  hideGit.setAttribute("role", "switch");
+  hideGit.setAttribute("aria-label", "隐藏 .git");
+  hideGit.setAttribute("aria-checked", "true");
+  hideGit.setAttribute("aria-describedby", "hide-git-note");
+  hideGit.append(node("span"));
+  const git = panel("隐藏 .git", "已开启 · 当前版本暂不支持关闭", "folder", hideGit);
+  const note = node("p", "为避免跨平台 Git 扫描导致卡顿，所有共享文件夹都会隐藏 .git 目录和同名文件。你可以在挂载端编辑代码，请在共享端使用 Git。", "inline-tip");
+  note.id = "hide-git-note";
+  git.append(note);
+  main.append(git);
   const tools = panel(
     "日志与设置",
     "清理日志无需停止本机功能；重置设置前需停止全部功能。共享文件始终保留。",
@@ -1562,7 +1565,6 @@ async function saveSetup() {
   )
     return;
   await act(async () => {
-    if ((s.share || editingRole) && !(await confirmExcludes(s.shareName, s.folder, excludeLines(s.excludes)))) return;
     if (editingRole)
       await request({
         Action: "shares",

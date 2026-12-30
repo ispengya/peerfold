@@ -108,6 +108,9 @@ func Share(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if node.IsGitPath(filepath.ToSlash(filepath.Clean(path))) || node.IsGitPath(filepath.ToSlash(canonical)) {
+		return "", errors.New("不能共享 .git 目录或其子目录")
+	}
 	info, err := os.Lstat(filepath.Clean(path))
 	if err == nil && (!info.IsDir() || info.Mode()&os.ModeSymlink != 0) {
 		return "", errors.New("共享根目录必须是普通文件夹，不能是文件或符号链接")

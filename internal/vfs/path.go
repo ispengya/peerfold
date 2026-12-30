@@ -454,6 +454,11 @@ func (m *FS) lookupEntry(p string, linkMetadata bool) (node.Node, int) {
 		// act on while the tree is known to be wrong.
 		return node.Node{}, -EIO
 	}
+	// Older owners may still publish Git metadata. Keep it out of the
+	// mounted namespace even before the owner has upgraded.
+	if node.IsGitPath(cleaned) {
+		return node.Node{}, -ENOENT
+	}
 	if err := m.ensureMetadata(); err != nil {
 		return node.Node{}, errnoFor(err)
 	}
@@ -627,6 +632,9 @@ func (m *FS) lookupParent(p string) (node.Node, string, int) {
 	parent, base, err := SplitParent(cleaned)
 	if err != nil {
 		return node.Node{}, "", -EINVAL
+	}
+	if node.IsGitPath(base) {
+		return node.Node{}, "", -ENOENT
 	}
 	n, code := m.lookup(parent)
 	if code != 0 {

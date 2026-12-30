@@ -113,7 +113,7 @@ FSVolume，Peerfold 的 cgofuse 进程不能直接拿到第三方 macFUSE 扩展
 ## 当前复现命令
 
     ./tests/nfs4/run.sh -run TestDarwinNFS4Cache
-    ./tests/nfs4/run.sh -run TestDarwinNFS4GitStatus
-    PEERFOLD_GIT_FILES=50000 ./tests/nfs4/run.sh -run TestDarwinNFS4GitStatus
+    ./tests/nfs4/run.sh -run TestDarwinNFS4GitHidden
+    PEERFOLD_GIT_FILES=50000 ./tests/nfs4/run.sh -run TestDarwinNFS4GitHidden
     PEERFOLD_METADATA_SCALE=1 go run ./tools/test -v -count=1 -timeout=5m -run 'TestMetadataReplicaScale|TestMetadataSnapshotTCPScale' ./internal/vfs ./internal/server
     go run ./tools/test -race ./... -count=1 -timeout=3m

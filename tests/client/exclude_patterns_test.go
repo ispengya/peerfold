@@ -44,7 +44,7 @@ func TestExcludePatternSemantics(t *testing.T) {
 		{"a/**/b", "a/x/bee", false},
 		{"**/**/cache", "x/cache/data", true},
 		{"**", "src/main.go", true},
-		{"**", ".git/HEAD", true},
+		{"**", ".hidden/HEAD", true},
 	} {
 		t.Run(tc.rule+":"+tc.path, func(t *testing.T) {
 			sh, err := client.NewSharesWithPatterns([]string{"project=" + root, "other=" + other}, nil, map[string][]string{"project": {tc.rule}})
@@ -103,12 +103,12 @@ func TestGlobExclusionsApplyToScanWatchAndFileOperations(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if seen["project/node_modules"] || seen["project/apps/web/node_modules"] || seen["project/logs/run.log"] || !seen["project/.git/file"] || !seen["project/src/file"] {
+	if seen["project/node_modules"] || seen["project/apps/web/node_modules"] || seen["project/logs/run.log"] || seen["project/.git/file"] || !seen["project/src/file"] {
 		t.Fatalf("bad tree: %v", seen)
 	}
 	files := client.NewFS(sh)
 	defer files.Close()
-	for _, rel := range []string{"apps/web/node_modules/lib/file", "logs/run.log"} {
+	for _, rel := range []string{"apps/web/node_modules/lib/file", "logs/run.log", ".git/file"} {
 		if _, _, err := files.ReadAt("project", rel, 0, 10); err == nil {
 			t.Fatalf("read excluded %s", rel)
 		}
@@ -125,7 +125,7 @@ func TestGlobExclusionsApplyToScanWatchAndFileOperations(t *testing.T) {
 	if err := files.Rename("project", "src/file", "logs/new.log"); err == nil {
 		t.Fatal("renamed into excluded path")
 	}
-	for _, rel := range []string{"apps/web/node_modules/lib/file", "logs/run.log"} {
+	for _, rel := range []string{"apps/web/node_modules/lib/file", "logs/run.log", ".git/file"} {
 		if data, err := os.ReadFile(filepath.Join(root, rel)); err != nil || string(data) != "keep" {
 			t.Fatal("changed local file")
 		}
@@ -141,14 +141,14 @@ func TestGlobExclusionsApplyToScanWatchAndFileOperations(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(root, "src/node_modules/new"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	for _, rel := range []string{"apps/web/node_modules/new", "src/node_modules/new/file", "logs/new.log", "src/allowed"} {
+	for _, rel := range []string{"apps/web/node_modules/new", "src/node_modules/new/file", "logs/new.log", ".git/new", "src/allowed"} {
 		if err := os.WriteFile(filepath.Join(root, rel), []byte("new"), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
 	c.waitFor(t, "allowed glob-watch event", func(n node.Node) bool { return n.Path == "project/src/allowed" })
 	for _, n := range c.snapshot() {
-		if strings.Contains(n.Path, "node_modules") || strings.HasSuffix(n.Path, ".log") {
+		if strings.Contains(n.Path, ".git/") || strings.Contains(n.Path, "node_modules") || strings.HasSuffix(n.Path, ".log") {
 			t.Fatalf("excluded watch event: %+v", n)
 		}
 	}

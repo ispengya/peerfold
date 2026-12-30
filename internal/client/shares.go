@@ -61,6 +61,9 @@ func NewSharesWithPatterns(pairs []string, exclude []string, patterns map[string
 		if name == "" {
 			return Shares{}, fmt.Errorf("client: share %q has an empty name", pair)
 		}
+		if node.IsGitPath(name) {
+			return Shares{}, fmt.Errorf("不能使用 .git 作为共享名称")
+		}
 		if !validName(name) {
 			// The name becomes the first component of every indexed path, so
 			// a separator or a ".." in it would put a path into the index that
@@ -151,6 +154,10 @@ func (s Shares) Names() []string {
 // one. The second case matters: an exclusion that only matched its own root
 // would still index everything under it.
 func (s Shares) Excluded(abs string) bool {
+	// Built in for existing and new shares, independent of editable rules.
+	if node.IsGitPath(filepath.ToSlash(abs)) {
+		return true
+	}
 	if s.staging != nil && strings.HasSuffix(abs, tempSuffix) {
 		if _, active := s.staging.Load(filepath.Clean(abs)); active {
 			return true
@@ -231,8 +238,8 @@ func classify(mode os.FileMode, isDir bool) node.Kind {
 // batch entries.
 //
 // Each share contributes a header node for its own root before its contents.
-// Nothing is filtered by kind, name, or size: an empty directory and a
-// zero-byte file are entries like any other. An excluded subtree is skipped
+// An empty directory and a zero-byte file are entries like any other.
+// An excluded subtree is skipped
 // whole, via filepath.SkipDir, so its contents are never visited. An error from
 // emit stops the walk and is returned unchanged, so a caller that aborts the
 // scan does not cause the walk to look like it failed on its own.

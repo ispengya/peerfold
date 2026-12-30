@@ -16,7 +16,7 @@ inode、父目录、目录项和删除通知均返回 0，已打开文件仍读�
 会检查属性，[发现变化后清理缓存](https://github.com/apple-oss-distributions/NFS/blob/93733ffccece4daee73bf6306b291d1ae69130c0/kext/nfs_vnops.c#L1973-L2011)。
 当前挂载关闭普通文件属性缓存，目录属性缓存 1 秒。nonegnamecache 避免缓存不存在的名称，noatime 避免读操作触发自动访问时间更新。mtime 表示内容修改时间，ctime 表示文件状态变化时间，change 用于通知内核重新验证缓存。上游 v0.1.1 会把 mtime 当成 ctime，并按路径、长度和 mtime 推算 change。保留 mtime 的同长改写因此可能漏报。
 
-[维护版 go-nfs](https://github.com/ispengya/go-nfs/tree/v0.1.2-peerfold.1) 分开编码三个属性。Peerfold 按文件和父目录更新 change，快照重建和版本表清理时整体刷新。打开已有文件时复核共享端元数据，避免刚替换的 Git 索引沿用旧长度。排他创建在共享端完成，WRITE 等待持久化确认，连续写入使用已确认的文件身份。
+[维护版 go-nfs](https://github.com/ispengya/go-nfs/tree/v0.1.2-peerfold.1) 分开编码三个属性。Peerfold 按文件和父目录更新 change，快照重建和版本表清理时整体刷新。打开已有文件时复核共享端元数据，避免刚替换的文件沿用旧长度。排他创建在共享端完成，WRITE 等待持久化确认，连续写入使用已确认的文件身份。
 
 ## 当前验收
 
@@ -26,11 +26,18 @@ inode、父目录、目录项和删除通知均返回 0，已打开文件仍读�
 | --- | --- | --- |
 | gid 0、12、20 | 均显示 20 | 分别为 0、12、20 |
 | 外部改写、目录变化等七组用例 | 七组超时 | 七组通过 |
-| 干净仓库首次挂载端 git status | 约 9.67 秒，sum_scan 为 10003 | 约 0.91 秒，六次干净检查的 sum_scan 均为 0 |
+| 历史数据：隐藏 .git 前首次挂载端 git status | 约 9.67 秒，sum_scan 为 10003 | 约 0.91 秒，六次干净检查的 sum_scan 均为 0 |
 
-以上耗时是独立执行样本。A 同长改写并恢复 mtime 后，B 可见未暂存修改。两端分别执行 git add 后，对端均可见暂存状态。实机还验证了占用 index.lock、分段写入、覆盖保存、受限软硬链接、断线重连、手动卸载、npm 和 Maven 工作负载。
+当前版本固定隐藏 .git。万文件实机测试验证挂载端不会发现仓库，挂载端修改的源码在共享端 git status 中正常显示，git fsck 通过。此前双向 git add 和 index.lock 的历史测试只适用于开放 .git 的版本。
 
 系统扩展属性暂不支持。为避免 macOS 在共享目录产生 AppleDouble 伴随文件，挂载入口拒绝创建以 ._ 开头的普通文件。大文件分段写入会多次提交整文件。跨端文件锁、断电、真实跨机高延迟网络及其他 macOS 版本仍需单独验证。
+
+### Windows 共享的属主
+
+Windows 元数据没有 POSIX UID/GID。共享端通过可选字段 no_unix_owner 明确标记，
+服务端索引、快照、事件和修改确认保留该标记；Mac NFS 适配器仅对这类节点使用挂载进程的
+有效 UID/GID。Unix 共享仍原样传递 UID/GID，包括真正属于 root 的 0/0。
+该映射需要 Windows 共享端、服务端和 Mac 挂载端均升级。Mac 实机测试使用模拟 Windows 元数据验证共享目录及普通文件的 UID/GID。
 
 下面保留旧版调查，描述历史实现和当时的实验方向。
 

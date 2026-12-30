@@ -516,7 +516,7 @@ func TestE2ERealMount(t *testing.T) {
 		waitForFileContent(t, filepath.Join(shareRoot, "doc.txt"), "v2")
 	})
 
-	t.Run("git-owner-lock-and-metadata", func(t *testing.T) {
+	t.Run("git-hidden-on-mount", func(t *testing.T) {
 		testWindowsGit(t, filepath.Join(shareRoot, "repo"), mountedFile(t, mountPoint, "repo"))
 	})
 

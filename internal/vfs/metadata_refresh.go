@@ -82,6 +82,9 @@ func (m *FS) probeOpen(c metadataBackend, path string, f *metadataFlight) (node.
 const errProbeExpired = errStr("OPEN metadata timeout")
 
 func (m *FS) refreshMetadata(path string, mutation bool) int {
+	if node.IsGitPath(path) {
+		return -ENOENT
+	}
 	m.mu.Lock()
 	if m.isDisconnected {
 		m.mu.Unlock()

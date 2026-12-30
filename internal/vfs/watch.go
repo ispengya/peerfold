@@ -266,6 +266,10 @@ func (m *FS) applyEvent(b Batch) bool {
 			invalidPaths++
 			continue
 		}
+		// Consume the sequence number even for hidden-only batches.
+		if node.IsGitPath(n.Path) {
+			continue
+		}
 		if saved, ok := m.localCommits[n.Path]; ok {
 			older := n.Mtime < saved.Mtime
 			if n.Ctime != 0 && saved.Ctime != 0 {

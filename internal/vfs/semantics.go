@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/ispengya/peerfold/internal/node"
 	"github.com/ispengya/peerfold/internal/proto"
 )
 
@@ -82,6 +83,9 @@ func (m *FS) applyTimes(path string, atime, mtime proto.FileTime, fh uint64, ext
 	if err != nil {
 		return -EINVAL
 	}
+	if node.IsGitPath(cleaned) {
+		return -ENOENT
+	}
 	c, ok := m.call().(interface {
 		Chtimes(string, proto.FileTime, proto.FileTime) error
 	})
@@ -150,6 +154,9 @@ func (m *FS) Chmod(path string, mode uint32, fh uint64) int {
 	cleaned, err := Clean(path)
 	if err != nil {
 		return -EINVAL
+	}
+	if node.IsGitPath(cleaned) {
+		return -ENOENT
 	}
 	if m.offline() {
 		return -EIO

@@ -22,7 +22,7 @@ import (
 
 // Real-driver acceptance, explicitly enabled to keep normal tests independent
 // of system mounts. Artifacts remain in /private/tmp.
-func TestDarwinNFS4GitStatus(t *testing.T) {
+func TestDarwinNFS4GitHidden(t *testing.T) {
 	requireNFS(t)
 	base, err := os.MkdirTemp("/private/tmp", "peerfold-git-")
 	if err != nil {
@@ -192,101 +192,36 @@ func TestDarwinNFS4GitStatus(t *testing.T) {
 	if mounted.Ctimespec != local.Ctimespec || mounted.Uid != local.Uid {
 		t.Fatal("owner ctime/uid changed across mount")
 	}
-	tracePath = filepath.Join(base, "clean-status.log")
-	for i := 0; i < 3; i++ {
-		if out := git(remote, "status", "--porcelain=v1"); out != "" {
-			t.Fatalf("clean mount falsely dirty: %s", out)
-		}
-	}
-	// Separate tracked-file metadata checks from untracked-directory scanning.
-	if out := git(remote, "status", "--porcelain=v1", "--untracked-files=no"); out != "" {
-		t.Fatal(out)
-	}
-	if out := git(root, "status", "--porcelain=v1"); out != "" {
-		t.Fatalf("owner falsely dirty after mount Git: %s", out)
-	}
-	if out := git(remote, "status", "--porcelain=v1"); out != "" {
-		t.Fatal(out)
-	}
-	{
-		// Exercise a real index replacement on the owner and verify both states
-		// on the mounted volume, with all standard Git stat checks enabled.
-		trace, err := os.ReadFile(tracePath)
-		tracePath = filepath.Join(base, "git-trace.log")
-		if err != nil {
-			t.Fatal(err)
-		}
-		count := 0
-		for _, line := range strings.Split(string(trace), "\n") {
-			if _, value, ok := strings.Cut(line, "refresh/sum_scan:"); ok {
-				count++
-				if strings.TrimSpace(value) != "0" {
-					t.Errorf("clean status content scan: %s", line)
-				}
-			}
-		}
-		if count < 6 {
-			t.Fatalf("missing clean Git Trace2 status counters: %d", count)
-		}
-		t.Logf("clean Trace2 refresh/sum_scan=0 (%d observations)", count)
-		const name = "d000/f000.txt"
-		localPath := filepath.Join(root, name)
-		original, err := os.Stat(localPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if original.Size() != int64(len("edit 0\n")) {
-			t.Fatal("invalid same-size fixture")
-		}
-		if err := os.WriteFile(localPath, []byte("edit 0\n"), 0644); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chtimes(localPath, original.ModTime(), original.ModTime()); err != nil {
-			t.Fatal(err)
-		}
-		checkStatus := func(want string) {
-			t.Helper()
-			deadline := time.Now().Add(10 * time.Second)
-			for {
-				got := git(remote, "status", "--porcelain=v1")
-				if got == want+name+"\n" {
-					return
-				}
-				if time.Now().After(deadline) {
-					t.Fatalf("want %q, got %q", want+name, got)
-				}
-				time.Sleep(25 * time.Millisecond)
-			}
-		}
-		checkStatus(" M ")
-		git(root, "add", name)
-		checkStatus("M  ")
-	}
-	lock := filepath.Join(remote, ".git/index.lock")
-	file, err := os.OpenFile(lock, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
+	entries, err := os.ReadDir(remote)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(root, ".git/index.lock")); err != nil {
-		t.Fatal("lock not reserved at owner", err)
+	for _, entry := range entries {
+		if strings.EqualFold(entry.Name(), ".git") {
+			t.Fatal(".git in mounted listing")
+		}
 	}
-	if other, err := os.OpenFile(filepath.Join(root, ".git/index.lock"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644); err == nil {
-		other.Close()
-		t.Fatal("owner acquired existing lock")
+	for _, name := range []string{".git", ".git/HEAD", ".GIT/index"} {
+		if _, err := os.Lstat(filepath.Join(remote, name)); !os.IsNotExist(err) {
+			t.Fatalf("%s should be absent: %v", name, err)
+		}
 	}
-	file.Close()
-	if err := os.Remove(lock); err != nil {
-		t.Fatal(err)
+	if err := os.Mkdir(filepath.Join(remote, ".git"), 0755); err == nil {
+		t.Fatal("mounted .git creation succeeded")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", "status", "--porcelain=v1")
+	cmd.Dir = remote
+	cmd.Env = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "LC_ALL=C"}
+	if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "not a git repository") {
+		t.Fatalf("Git discovered a repository: %v %s", err, out)
 	}
 	if err := os.WriteFile(filepath.Join(remote, "d000/f001.txt"), []byte("changed\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if out := git(remote, "status", "--porcelain=v1"); !strings.Contains(out, " M d000/f001.txt") {
-		t.Fatalf("missing real change: %q", out)
-	}
-	git(remote, "add", "d000/f001.txt")
-	if out := git(root, "status", "--porcelain=v1"); !strings.Contains(out, "M  d000/f001.txt") {
-		t.Fatalf("shared index not updated: %q", out)
+	if out := git(root, "status", "--porcelain=v1"); out != " M d000/f001.txt\n" {
+		t.Fatalf("owner must see only the worktree edit: %q", out)
 	}
 	git(root, "fsck", "--full", "--no-progress")
 }

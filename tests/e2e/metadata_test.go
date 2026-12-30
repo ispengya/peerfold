@@ -14,14 +14,14 @@ import (
 	"github.com/ispengya/peerfold/internal/viewer"
 )
 
-func TestE2EMetadataReplicaAndAtomicGitLock(t *testing.T) {
+func TestE2EMetadataReplicaAndAtomicLock(t *testing.T) {
 	// Both large fixtures own their TCP server and temp tree. Overlap
 	// Windows file creation, metadata I/O and cleanup within the CI budget.
 	if runtime.GOOS == "windows" {
 		t.Parallel()
 	}
 	s, addr := startServer(t)
-	files := map[string]string{".git/HEAD": "ref: refs/heads/main\n", "plain": "hello", "script": "#!/bin/sh\n"}
+	files := map[string]string{".git/HEAD": "ref: refs/heads/main\n", ".state/HEAD": "local", "plain": "hello", "script": "#!/bin/sh\n"}
 	for i := 0; i < 10000; i++ {
 		files[fmt.Sprintf("sub/d%d/file", i)] = "body"
 	}
@@ -30,6 +30,9 @@ func TestE2EMetadataReplicaAndAtomicGitLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	join(t, addr, "owner", "S="+root)
+	if _, ok := s.Index().Lookup("owner", "S/.git/HEAD"); ok {
+		t.Fatal("owner published hidden Git metadata")
+	}
 	newMount := func(name string) *mount.Mount {
 		v, err := viewer.Dial(addr)
 		if err != nil {
@@ -46,7 +49,7 @@ func TestE2EMetadataReplicaAndAtomicGitLock(t *testing.T) {
 	}
 	a, b := newMount("a"), newMount("b")
 	var st mount.Stat
-	for _, p := range []string{"plain", "script", ".git/HEAD", "sub/d9999/file"} {
+	for _, p := range []string{"plain", "script", ".state/HEAD", "sub/d9999/file"} {
 		if c := a.Getattr("/owner/S/"+p, &st, 0); c != 0 {
 			t.Fatalf("%s: %d", p, c)
 		}
@@ -112,7 +115,7 @@ func TestE2EMetadataReplicaAndAtomicGitLock(t *testing.T) {
 	waitFor(t, "subtree rename replicated", func() bool { return b.Getattr("/owner/S/moved/d9999/file", &st, 0) == 0 })
 	// Both mounts start from the same absent-name snapshot. Owner O_EXCL must
 	// make exactly one caller succeed before either writes any lock contents.
-	lock := "/owner/S/.git/index.lock"
+	lock := "/owner/S/.state/index.lock"
 	var wg sync.WaitGroup
 	results := make(chan int, 2)
 	start := make(chan struct{})
@@ -141,10 +144,10 @@ func TestE2EMetadataReplicaAndAtomicGitLock(t *testing.T) {
 	if successes != 1 || exists != 1 {
 		t.Fatalf("lock winners=%d conflicts=%d", successes, exists)
 	}
-	if _, err := os.Stat(filepath.Join(root, ".git", "index.lock")); err != nil {
+	if _, err := os.Stat(filepath.Join(root, ".state", "index.lock")); err != nil {
 		t.Fatal("success returned before owner reserved name", err)
 	}
-	if c := a.Getattr("/owner/S/.git/HEAD", &st, 0); c != 0 {
+	if c := a.Getattr("/owner/S/.git/HEAD", &st, 0); c != -mount.ENOENT {
 		t.Fatal(c)
 	}
 }

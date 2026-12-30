@@ -11,9 +11,7 @@ import (
 	"time"
 )
 
-// Run against the actual WinFsp namespace, with no safe.directory or
-// inherited repository overrides. This also exercises read-only creation
-// followed by writes, fsync, close and rename of a loose object.
+// Create the repository after mounting to exercise Windows watcher filtering.
 func testWindowsGit(t *testing.T, owner, view string) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("Git for Windows is unavailable")
@@ -63,39 +61,24 @@ func testWindowsGit(t *testing.T, owner, view string) {
 	run(owner, 0, "add", "tracked")
 	run(owner, 0, "-c", "user.name=QA", "-c", "user.email=qa@example.invalid", "commit", "-qm", "base")
 	index := filepath.Join(owner, ".git", "index")
-	remoteIndex := filepath.Join(view, ".git", "index")
-	waitForFileContent(t, remoteIndex, string(read(index)))
-	if out := run(view, 0, "status", "--porcelain"); out != "" {
-		t.Fatalf("dirty baseline: %s", out)
-	}
-	st, err := os.Stat(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	write(p, "update")
-	if err := os.Chtimes(p, st.ModTime(), st.ModTime()); err != nil {
-		t.Fatal(err)
-	}
-	waitForFileContent(t, filepath.Join(view, "tracked"), "update")
-	if out := run(view, 0, "status", "--porcelain"); strings.TrimSpace(out) != "M tracked" {
-		t.Fatalf("same-size change missed: %q", out)
-	}
 	original := read(index)
-	lock := index + ".lock"
-	write(lock, "reserved")
-	waitForFileContent(t, remoteIndex+".lock", "reserved")
-	run(view, 128, "add", "tracked")
-	if string(read(lock)) != "reserved" || !bytes.Equal(original, read(index)) {
-		t.Fatal("existing lock or index was overwritten")
+	waitForFileContent(t, filepath.Join(view, "tracked"), "before")
+	for _, name := range []string{".git", ".git/HEAD", ".GIT/index"} {
+		if _, err := os.Stat(filepath.Join(view, name)); !os.IsNotExist(err) {
+			t.Fatalf("%s should be absent: %v", name, err)
+		}
 	}
-	if err := os.Remove(lock); err != nil {
-		t.Fatal(err)
+	run(view, 128, "status", "--porcelain")
+	if err := os.Mkdir(filepath.Join(view, ".git"), 0755); err == nil {
+		t.Fatal("mounted .git creation succeeded")
 	}
-	waitForGone(t, remoteIndex+".lock")
-	run(view, 0, "add", "tracked")
-	if out := run(owner, 0, "show", ":tracked"); out != "update" {
-		t.Fatalf("staged data: %q", out)
+	write(filepath.Join(view, "tracked"), "update")
+	waitForFileContent(t, p, "update")
+	if !bytes.Equal(original, read(index)) {
+		t.Fatal("mounted edit changed owner index")
+	}
+	if out := run(owner, 0, "status", "--porcelain"); strings.TrimSpace(out) != "M tracked" {
+		t.Fatalf("owner did not see edit: %q", out)
 	}
 	run(owner, 0, "fsck", "--full")
-	run(view, 0, "fsck", "--full")
 }
