@@ -68,6 +68,10 @@ func (m *FS) CreateWithFlags(path string, mode uint32, access int, exclusive boo
 	}
 	m.mu.Lock()
 	observed, _ := m.editBases.Peek(cleaned)
+	moved, wasMoved := m.movedBases.Peek(cleaned)
+	if lookupCode == 0 && observed == "" {
+		observed = moved
+	}
 	session := m.session
 	m.mu.Unlock()
 	if lookupCode == -ENOENT && observed != "" && !exclusive {
@@ -77,7 +81,9 @@ func (m *FS) CreateWithFlags(path string, mode uint32, access int, exclusive boo
 	if creator, ok := m.call().(interface {
 		CreateFile(string, bool) (node.Node, error)
 	}); ok && (exclusive || lookupCode == -ENOENT) {
-		n, err := creator.CreateFile(cleaned, exclusive)
+		// After a move, an apparently free spelling may already be reused
+		// on the owner. Reserve it atomically, without the EEXIST fallback.
+		n, err := creator.CreateFile(cleaned, exclusive || wasMoved)
 		if err != nil {
 			return 0, errnoFor(err)
 		}
@@ -182,7 +188,7 @@ func (m *FS) CreateWithFlags(path string, mode uint32, access int, exclusive boo
 	delete(m.localCommits, cleaned)
 	if created != nil {
 		if hasVersions && created.Size == 0 {
-			m.editBases.Add(cleaned, revision)
+			m.rememberBaseLocked(cleaned, revision)
 		}
 		m.cache.invalidate(cleaned)
 		m.events[cleaned] = *created
@@ -538,8 +544,10 @@ func (m *FS) ensureLoaded(h *openFile) error {
 	}
 	m.mu.Unlock()
 
-	m.loadMu.Lock()
-	defer m.loadMu.Unlock()
+	h.loadMu.Lock()
+	defer h.loadMu.Unlock()
+	m.loadSlots <- struct{}{}
+	defer func() { <-m.loadSlots }()
 
 	m.mu.Lock()
 	if h.loaded || h.size == 0 {
@@ -1008,6 +1016,7 @@ func (m *FS) Unlink(path string) int {
 	m.mu.Lock()
 	m.dropHandlesFor(cleaned)
 	m.editBases.Remove(cleaned)
+	m.movedBases.Remove(cleaned)
 	// A file this mount created is no longer pending under a name that has
 	// been removed. Without this lookup would go on answering for the deleted
 	// name until the owning client's watcher reported the removal, which is
@@ -1176,7 +1185,7 @@ func (m *FS) Rename(oldPath, newPath string) int {
 			return errnoFor(err)
 		}
 		m.mu.Lock()
-		source, observed := m.editBases.Peek(oldClean)
+		source, observed := m.observedLocked(oldClean)
 		m.mu.Unlock()
 		if !observed {
 			source, err = m.renameRevision(versioned, oldClean, sourceNode)
@@ -1367,17 +1376,22 @@ func (m *FS) Rename(oldPath, newPath string) int {
 		}
 	}
 	if sourceRevision != nil {
+		m.movedBases.Add(oldClean, *sourceRevision)
 		m.editBases.Remove(oldClean)
-		m.editBases.Add(newClean, *sourceRevision)
+		m.rememberBaseLocked(newClean, *sourceRevision)
 	} else if resolvedKind == node.KindDir {
 		// Closed editors have no handle to rebind. Move their preconditions
 		// after the owner accepts the rename, even if watch delivery already
 		// moved the subtree in the replica. Keys returns a bounded snapshot.
 		for _, p := range m.editBases.Keys() {
 			if suffix, ok := strings.CutPrefix(p, oldClean+"/"); ok {
-				revision, _ := m.editBases.Peek(p)
+				revision, ok := m.editBases.Peek(p)
+				if !ok {
+					continue
+				}
+				m.movedBases.Add(p, revision)
 				m.editBases.Remove(p)
-				m.editBases.Add(newClean+"/"+suffix, revision)
+				m.rememberBaseLocked(newClean+"/"+suffix, revision)
 			}
 		}
 	}

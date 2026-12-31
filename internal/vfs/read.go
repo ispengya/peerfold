@@ -187,6 +187,10 @@ func (m *FS) Opendir(path string) (uint64, int) {
 // an error, so forwarding would either return nothing or return everything for
 // the common request of a large range.
 func (m *FS) Read(path string, buf []byte, off int64, fh uint64) int {
+	return m.read(path, buf, off, fh, false)
+}
+
+func (m *FS) read(path string, buf []byte, off int64, fh uint64, split bool) int {
 	if off < 0 || int64(len(buf)) > math.MaxInt64-off {
 		return -EINVAL
 	}
@@ -237,7 +241,7 @@ func (m *FS) Read(path string, buf []byte, off int64, fh uint64) int {
 				if off == 0 && int64(n) == t.size && stamp != "" {
 					revision = contentRevision(buf[:n])
 				}
-				return m.finishRead(fh, off, buf[:n], t.size, stamp, revision, current)
+				return m.finishRead(fh, off, buf[:n], t.size, stamp, revision, current, split)
 			}
 			return n
 		}
@@ -252,7 +256,7 @@ func (m *FS) Read(path string, buf []byte, off int64, fh uint64) int {
 // the first bytes reached the application. Refuse a different owner stamp,
 // including on retry. A seek, a restart at zero or a completed file ends
 // the sequence. Duplicate watch notifications can change generations alone.
-func (m *FS) finishRead(fh uint64, off int64, data []byte, size int64, stamp, revision string, generation uint64) int {
+func (m *FS) finishRead(fh uint64, off int64, data []byte, size int64, stamp, revision string, generation uint64, split bool) int {
 	n := len(data)
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -274,21 +278,27 @@ func (m *FS) finishRead(fh uint64, off int64, data []byte, size int64, stamp, re
 	}
 	// Only application reads count. A speculative sibling fill must never
 	// authorize a save. A seek or mixed stamp breaks the digest chain.
-	if off == 0 || off != h.readEnd || stamp == "" {
-		h.readDigest = nil
-	}
-	if off == 0 && stamp != "" && int64(n) < size {
-		h.readDigest = sha256.New()
-	}
-	if h.readDigest != nil {
-		h.readDigest.Write(data)
-		if off+int64(n) == size {
-			revision = fmt.Sprintf("%x:%d", h.readDigest.Sum(nil), size)
+	if split {
+		if stamp != "" && revision == "" && n > 0 {
+			revision = m.observeRangeLocked(h.path, generation, off, data, size)
+		}
+	} else {
+		if off == 0 || off != h.readEnd || stamp == "" {
 			h.readDigest = nil
+		}
+		if off == 0 && stamp != "" && int64(n) < size {
+			h.readDigest = sha256.New()
+		}
+		if h.readDigest != nil {
+			h.readDigest.Write(data)
+			if off+int64(n) == size {
+				revision = fmt.Sprintf("%x:%d", h.readDigest.Sum(nil), size)
+				h.readDigest = nil
+			}
 		}
 	}
 	if revision != "" {
-		m.editBases.Add(h.path, revision)
+		m.rememberBaseLocked(h.path, revision)
 	}
 	h.readEnd, h.readStamp = 0, ""
 	if end := off + int64(n); end < size && stamp != "" {

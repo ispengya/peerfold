@@ -55,7 +55,7 @@ func (m *FS) ensureRevision(h *openFile) error {
 		return nil
 	}
 	path := h.path
-	observed, _ := m.editBases.Peek(path)
+	observed, _ := m.observedLocked(path)
 	m.mu.Unlock()
 	revision, err := c.Revision(path)
 	if err != nil {
@@ -243,6 +243,9 @@ func (m *FS) renameTargetRevision(backend VersionedBackend, path string, n node.
 		expected = &rev
 	}
 	previous, observed := m.editBases.Peek(path)
+	if !absent && !observed {
+		previous, observed = m.movedBases.Peek(path)
+	}
 	m.mu.Unlock()
 	if absent && observed {
 		return nil, fmt.Errorf("rename: previously observed target disappeared")

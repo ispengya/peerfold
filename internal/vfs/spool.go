@@ -112,9 +112,10 @@ func (m *FS) fitsMemoryLocked(h *openFile, projected int64) bool {
 }
 
 type fileSnapshot struct {
-	patch  *proto.PatchRange
-	body   []byte
-	reader interface {
+	prefixRevision string // digest at the original length, sampled during spool copy
+	patch          *proto.PatchRange
+	body           []byte
+	reader         interface {
 		io.ReadSeeker
 		io.ReaderAt
 	}
@@ -136,8 +137,7 @@ func (s *fileSnapshot) appendSuffix(expected string) (io.Reader, int64) {
 		}
 		return bytes.NewReader(s.body[n:]), n
 	}
-	hash := sha256.New()
-	if _, err := io.CopyN(hash, io.NewSectionReader(s.file, 0, n), n); err != nil || fmt.Sprintf("%x:%d", hash.Sum(nil), n) != expected {
+	if s.prefixRevision != expected {
 		return nil, 0
 	}
 	return io.NewSectionReader(s.file, n, s.size-n), n
@@ -173,12 +173,13 @@ func (m *FS) snapshotLocked(h *openFile) (*fileSnapshot, error) {
 		pinned.Close()
 		return nil, fmt.Errorf("staging file identity changed")
 	}
+	expected := h.revision
 	hook := m.beforeSnapshotCopy
 	m.mu.Unlock()
 	if hook != nil {
 		hook()
 	}
-	snapshot, copyErr := copySpoolSnapshot(pinned, size, dir)
+	snapshot, copyErr := copySpoolSnapshot(pinned, size, dir, expected)
 	_ = pinned.Close()
 	m.mu.Lock()
 	if copyErr != nil {
@@ -197,16 +198,32 @@ func (h *openFile) snapshotLocked() (*fileSnapshot, error) {
 		body := h.content()
 		return &fileSnapshot{body: body, reader: bytes.NewReader(body), size: int64(len(body)), revision: contentRevision(body)}, nil
 	}
-	return copySpoolSnapshot(h.spool, h.size, h.spoolDir)
+	return copySpoolSnapshot(h.spool, h.size, h.spoolDir, h.revision)
 }
 
-func copySpoolSnapshot(source *os.File, size int64, dir string) (*fileSnapshot, error) {
+func copySpoolSnapshot(source *os.File, size int64, dir, expected string) (*fileSnapshot, error) {
 	f, err := newSpool(dir)
 	if err != nil {
 		return nil, err
 	}
 	hash := sha256.New()
-	n, err := io.Copy(io.MultiWriter(f, hash), io.NewSectionReader(source, 0, size))
+	// Sum does not reset the hash. Capture the verified prefix in the
+	// same pass as the complete snapshot, avoiding a second read of a large
+	// spool on each append (including legacy protocol fallback).
+	src := io.NewSectionReader(source, 0, size)
+	dst := io.MultiWriter(f, hash)
+	var prefix string
+	var copied int64
+	if base, e := proto.RevisionSize(expected); e == nil && base >= 1024 && base < size {
+		copied, err = io.CopyN(dst, src, base)
+		if err != nil {
+			discardSpool(f)
+			return nil, fmt.Errorf("snapshot prefix: %w", err)
+		}
+		prefix = fmt.Sprintf("%x:%d", hash.Sum(nil), copied)
+	}
+	n, err := io.Copy(dst, src)
+	n += copied
 	if err != nil || n != size {
 		discardSpool(f)
 		return nil, fmt.Errorf("snapshot incomplete: %d/%d: %v", n, size, err)
@@ -215,7 +232,7 @@ func copySpoolSnapshot(source *os.File, size int64, dir string) (*fileSnapshot, 
 		discardSpool(f)
 		return nil, err
 	}
-	return &fileSnapshot{reader: f, file: f, size: n, revision: fmt.Sprintf("%x:%d", hash.Sum(nil), n)}, nil
+	return &fileSnapshot{prefixRevision: prefix, reader: f, file: f, size: n, revision: fmt.Sprintf("%x:%d", hash.Sum(nil), n)}, nil
 }
 
 func (m *FS) spoolDirectory() string {

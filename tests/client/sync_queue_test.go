@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"testing"
+	"time"
 )
 
 func TestGroupedDirectorySyncBoundaries(t *testing.T) {
@@ -50,4 +51,24 @@ func TestGroupedDirectorySyncBoundaries(t *testing.T) {
 			t.Fatalf("reply %d: %v", i, got)
 		}
 	}
+}
+
+func TestSyncWaitEndsCollection(t *testing.T) {
+	wake, idle := make(chan struct{}), make(chan struct{})
+	q := syncQueue{running: true, wake: wake, idle: idle}
+	done := make(chan struct{})
+	go func() { q.wait(); close(done) }()
+	select {
+	case <-wake:
+	case <-time.After(3 * time.Second):
+		close(idle)
+		t.Fatal("collection still waiting for work")
+	}
+	select {
+	case <-done:
+		t.Fatal("wait returned before sync completed")
+	default:
+	}
+	close(idle)
+	<-done
 }

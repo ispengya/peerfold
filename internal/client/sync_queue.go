@@ -65,6 +65,12 @@ func (q *syncQueue) submit(job pendingSync) {
 func (q *syncQueue) wait() {
 	q.mu.Lock()
 	idle := q.idle
+	// The single input loop is waiting for prior publications to finish.
+	// It cannot add another entry while blocked here. Flush immediately.
+	if q.wake != nil {
+		close(q.wake)
+		q.wake = nil
+	}
 	q.mu.Unlock()
 	if idle != nil {
 		<-idle

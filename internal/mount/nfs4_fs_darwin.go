@@ -139,7 +139,7 @@ func (fs *nfsFS) ReadDir(p string) ([]os.FileInfo, error) {
 	}
 	return out, nil
 }
-func (fs *nfsFS) RevalidateOpen(p string) error     { return nfsError(fs.m.RevalidateOpen(p)) }
+func (fs *nfsFS) RevalidateOpen(p string) error     { return nfsError(fs.m.RevalidateNFSOpen(p)) }
 func (fs *nfsFS) Link(a, b string) error            { return nfsError(fs.m.Link(a, b)) }
 func (fs *nfsFS) Open(p string) (billy.File, error) { return fs.OpenFile(p, os.O_RDONLY, 0) }
 func (fs *nfsFS) OpenFile(p string, flags int, mode os.FileMode) (billy.File, error) {
@@ -230,7 +230,7 @@ func (f *nfsFile) Name() string { return f.p }
 func (f *nfsFile) ReadAt(buf []byte, off int64) (int, error) {
 	total := 0
 	for total < len(buf) {
-		n := f.m.Read(f.p, buf[total:], off+int64(total), f.fh)
+		n := f.m.ReadNFS(f.p, buf[total:], off+int64(total), f.fh)
 		if n < 0 {
 			return total, syscall.Errno(-n)
 		}

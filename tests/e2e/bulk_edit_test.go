@@ -539,3 +539,35 @@ func TestReadWriteRereadKeepsWriterPrecondition(t *testing.T) {
 		t.Fatal("fresh writer after reread", code)
 	}
 }
+
+func TestMovedPathCreationChecksOwner(t *testing.T) {
+	_, addr := startServer(t)
+	root := share(t, "S", map[string]string{"file": "original"})
+	join(t, addr, "owner", "S="+root)
+	m := editMount(t, addr)
+	const p = "/owner/S/file"
+	if code := m.Rename(p, "/owner/S/moved"); code != 0 {
+		t.Fatal(code)
+	}
+	// No watcher. The replica still considers the source name vacant.
+	disk := filepath.Join(root, "file")
+	if err := os.WriteFile(disk, []byte("external"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, code := m.Create(p, 0600, mount.OReadWrite); code == 0 {
+		t.Fatal("adopted unannounced replacement")
+	}
+	checkDiskFile(t, root, "file", "external")
+	if err := os.Remove(disk); err != nil {
+		t.Fatal(err)
+	}
+	fh, code := m.Create(p, 0600, mount.OReadWrite)
+	if code != 0 {
+		t.Fatalf("vacant name: %d", code)
+	}
+	if m.Write(p, []byte("fresh"), 0, fh) != 5 || m.Release(p, fh) != 0 {
+		t.Fatal("new file")
+	}
+	checkDiskFile(t, root, "file", "fresh")
+	checkDiskFile(t, root, "moved", "original")
+}

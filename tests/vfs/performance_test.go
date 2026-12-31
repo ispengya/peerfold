@@ -172,3 +172,36 @@ func BenchmarkSnapshotReaddir(b *testing.B) {
 		}
 	}
 }
+
+// Snapshot and validate a disk-backed append without network or fsync costs.
+func BenchmarkSpoolAppendSnapshot(b *testing.B) {
+	const size = 32 << 20
+	dir := b.TempDir()
+	f, err := newSpool(dir)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer discardSpool(f)
+	base := make([]byte, size)
+	if _, err = f.Write(base); err != nil {
+		b.Fatal(err)
+	}
+	if _, err = f.WriteString("suffix"); err != nil {
+		b.Fatal(err)
+	}
+	h := openFile{spool: f, spoolDir: dir, size: size + 6, revision: contentRevision(base)}
+	b.SetBytes(size)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		snap, err := h.snapshotLocked()
+		if err != nil {
+			b.Fatal(err)
+		}
+		suffix, n := snap.appendSuffix(h.revision)
+		snap.close()
+		if suffix == nil || n != size {
+			b.Fatal("prefix not verified")
+		}
+	}
+}

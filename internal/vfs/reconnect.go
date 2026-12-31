@@ -145,6 +145,7 @@ func (m *FS) adopt(c Backend) {
 	m.lastSeq = 0
 	clear(m.localCommits)
 	m.session++
+	m.observedReads.Purge()
 	// Keep the digests of completed reads. An editor may have closed the
 	// descriptor before the disconnect and still hold the draft. These
 	// digests can only reject writes, never validate cached reads.

@@ -13,11 +13,14 @@ import (
 
 type probeQueue struct {
 	mu             sync.Mutex
-	active         int
+	active         map[string]int
 	groups         map[string]*probeGroup
 	batches, items atomic.Uint64
 }
-type probeGroup struct{ calls []*probeCall }
+type probeGroup struct {
+	calls []*probeCall
+	full  chan struct{}
+}
 type probeCall struct {
 	path, rest string
 	known      node.Node
@@ -35,9 +38,19 @@ func (p *ConnPool) queueProbe(path string, known node.Node) (node.OpenResult, er
 	}
 	q := &p.probes
 	q.mu.Lock()
-	q.active++
-	defer func() { q.mu.Lock(); q.active--; q.mu.Unlock() }()
-	if q.active == 1 || len(rest) > 4096 {
+	if q.active == nil {
+		q.active = make(map[string]int)
+	}
+	q.active[client]++
+	defer func() {
+		q.mu.Lock()
+		q.active[client]--
+		if q.active[client] == 0 {
+			delete(q.active, client)
+		}
+		q.mu.Unlock()
+	}()
+	if q.active[client] == 1 || len(rest) > 4096 {
 		q.mu.Unlock()
 		return p.singleMetadata(path, known, false)
 	}
@@ -47,14 +60,21 @@ func (p *ConnPool) queueProbe(path string, known node.Node) (node.OpenResult, er
 	call := &probeCall{path: path, rest: rest, known: known, done: make(chan struct{})}
 	group := q.groups[client]
 	if group == nil || len(group.calls) == proto.MaxProbes {
-		group = &probeGroup{}
+		group = &probeGroup{full: make(chan struct{})}
 		q.groups[client] = group
 	}
 	group.calls = append(group.calls, call)
+	if len(group.calls) == proto.MaxProbes {
+		close(group.full)
+	}
 	leader := len(group.calls) == 1
 	q.mu.Unlock()
 	if leader {
-		time.Sleep(60 * time.Microsecond)
+		// A full batch cannot accept another path. Dispatch immediately.
+		select {
+		case <-group.full:
+		case <-time.After(60 * time.Microsecond):
+		}
 		q.mu.Lock()
 		calls := group.calls
 		if q.groups[client] == group {

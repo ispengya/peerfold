@@ -28,6 +28,7 @@ func TestOwnerParentRenameRecreated(t *testing.T) {
 				t.Fatal(code)
 			}
 			defer m.Release(old, fh)
+			m.editBases.Add(old, "closed draft")
 			renamed, moved := dir, file
 			renamed.Path = "owner/S/new"
 			moved.Path = "owner/S/new/f"
@@ -56,6 +57,11 @@ func TestOwnerParentRenameRecreated(t *testing.T) {
 				batch = nil
 			}
 			m.applyEvent(Batch{Nodes: append(batch, dir, file)})
+			base, followed := m.editBases.Peek(dst)
+			wantMove := mode != "ambiguous" && mode != "missing" && mode != "linked" && mode != "cross-share"
+			if followed != wantMove || (followed && base != "closed draft") {
+				t.Fatalf("closed draft after move: %q, present=%v", base, followed)
+			}
 			var held, current Stat
 			buf := make([]byte, 3)
 			n := m.Read(old, buf, 0, fh)
@@ -165,5 +171,45 @@ func TestDirectoryRenameMovesOnlyDescendantEditBases(t *testing.T) {
 	}
 	if m.editBases.Len() != 3 {
 		t.Errorf("stale entries on reused path: %v", m.editBases.Keys())
+	}
+}
+
+func TestSplitReadUsesOnlyDeliveredRanges(t *testing.T) {
+	const p = "/owner/S/file"
+	const unit = cacheBlock
+	f := &stampedSequence{newFakeCaller(), "first"}
+	f.addFile(p, 3*unit)
+	f.data[p] = bytes.Repeat([]byte("a"), 3*unit)
+	opts := DefaultOptions()
+	opts.ChunkSize = unit
+	opts.SmallFilePrefetch = 0
+	m := New(f, opts)
+	defer m.Close()
+	for len(m.prefetchTokens) < cap(m.prefetchTokens) {
+		m.prefetchTokens <- struct{}{}
+	}
+	read := func(off int64) {
+		t.Helper()
+		fh, c := m.Open(p, OReadOnly)
+		if c != 0 {
+			t.Fatal(c)
+		}
+		defer m.Release(p, fh)
+		if n := m.read(p, make([]byte, unit), off, fh, true); n != unit {
+			t.Fatal(n)
+		}
+	}
+	read(0)
+	m.cache.invalidate(p)
+	f.data[p] = bytes.Repeat([]byte("b"), 3*unit)
+	f.stamp = "second"
+	read(2 * unit)
+	read(unit)
+	if _, ok := m.editBases.Peek(p); ok {
+		t.Fatal("mixed generations became a complete read")
+	}
+	read(0)
+	if got, _ := m.editBases.Peek(p); got != contentRevision(f.data[p]) {
+		t.Fatalf("out-of-order digest %q", got)
 	}
 }

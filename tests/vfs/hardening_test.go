@@ -459,3 +459,74 @@ func TestPrefetchStopsAtKnownEOF(t *testing.T) {
 	}
 	t.Fatal("prefetch did not finish")
 }
+
+type delayedOriginal struct {
+	boundaryBackend
+	entered, resume chan struct{}
+	once            sync.Once
+}
+
+func (f *delayedOriginal) Read(p string, off int64, n int) ([]byte, error) {
+	if p == "/owner/S/slow" {
+		f.once.Do(func() { close(f.entered) })
+		<-f.resume
+	}
+	return f.boundaryBackend.Read(p, off, n)
+}
+
+func TestPartialWritesLoadIndependentFiles(t *testing.T) {
+	for _, spool := range []bool{false, true} {
+		t.Run(fmt.Sprintf("spool=%t", spool), func(t *testing.T) {
+			f := &delayedOriginal{entered: make(chan struct{}), resume: make(chan struct{})}
+			f.body = []byte("original")
+			const slow = "/owner/S/slow"
+			const fast = "/owner/S/fast"
+			f.nodes = []node.Node{{Path: slow, Size: 8}, {Path: fast, Size: 8}}
+			opts := DefaultOptions()
+			opts.ReadConcurrency = 2
+			if spool {
+				opts.SpoolDir = t.TempDir()
+				opts.WriteMemoryLimit = 1
+			}
+			m := New(f, opts)
+			defer m.Close()
+			write := func(path string) <-chan int {
+				fh, c := m.Open(path, OReadWrite)
+				if c != 0 {
+					t.Fatal(c)
+				}
+				done := make(chan int, 1)
+				go func() { done <- m.Write(path, []byte("X"), 2, fh) }()
+				return done
+			}
+			defer func() {
+				m.mu.Lock()
+				defer m.mu.Unlock()
+				for fh := range m.files {
+					m.closeHandle(fh)
+				}
+			}()
+			blocked := write(slow)
+			defer func() {
+				close(f.resume)
+				if n := <-blocked; n != 1 {
+					t.Error(n)
+				}
+			}()
+			select {
+			case <-f.entered:
+			case <-time.After(3 * time.Second):
+				t.Fatal("slow load did not start")
+			}
+			quick := write(fast)
+			select {
+			case n := <-quick:
+				if n != 1 {
+					t.Error(n)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("unrelated edit blocked on slow file")
+			}
+		})
+	}
+}

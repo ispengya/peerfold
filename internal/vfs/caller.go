@@ -158,12 +158,8 @@ type FS struct {
 	latencyMu      sync.Mutex
 	latency        time.Duration
 	latencySamples int
-	// loadMu serialises content loads for a handle's first write. Two writes
-	// arriving together on one clean handle must not both fetch the whole file;
-	// the second waits, re-checks loaded, and then writes into the loaded
-	// buffer. It is separate from inflight because a load is a whole-file
-	// sequence of reads, not a chunk fill.
-	loadMu      sync.Mutex
+	// Limit simultaneous original-file loads without serializing unrelated writers.
+	loadSlots   chan struct{}
 	directories *directoryCache
 
 	// events overlays acknowledged local operations and recent owner updates.
@@ -176,8 +172,10 @@ type FS struct {
 	// The last complete read or acknowledged save can outlive its cached
 	// blocks. Watch updates must not authorize overwriting a newer edit.
 	// Guarded by mu. Used only for conditional writes and renames, never to serve reads.
-	session   uint64
-	editBases *simplelru.LRU[string, string]
+	session       uint64
+	editBases     *simplelru.LRU[string, string]
+	movedBases    *simplelru.LRU[string, string]
+	observedReads *simplelru.LRU[string, *observedRead]
 
 	// pendingPaths records names this mount itself created but whose owning
 	// client has not pushed them back yet, and what each one is. It exists for
@@ -266,7 +264,11 @@ func New(caller Backend, opts Options) *FS {
 	}
 	recoverInterrupted(opts.RecoveryDir)
 	bases, _ := simplelru.NewLRU[string, string](16384, nil)
+	moved, _ := simplelru.NewLRU[string, string](16384, nil)
+	ranges, _ := simplelru.NewLRU[string, *observedRead](256, nil)
 	return &FS{
+		movedBases:      moved,
+		observedReads:   ranges,
 		editBases:       bases,
 		caller:          caller,
 		opts:            opts,
@@ -276,6 +278,7 @@ func New(caller Backend, opts Options) *FS {
 		inflight:        map[chunkKey]*chunkFlight{},
 		metadataFlights: make(map[string]*metadataFlight),
 		openProbes:      make(chan struct{}, probes),
+		loadSlots:       make(chan struct{}, readConcurrency(opts)),
 		prefetchTokens:  make(chan struct{}, prefetch),
 		events:          map[string]node.Node{},
 		localCommits:    map[string]node.Node{},

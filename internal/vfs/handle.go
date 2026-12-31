@@ -35,6 +35,7 @@ type openFile struct {
 	spool                *os.File
 	spoolDir             string
 	storageErr           error
+	loadMu               sync.Mutex // only one initial content load for this descriptor
 	// commitMu orders snapshots and publication for this handle.
 	commitMu         sync.Mutex
 	needsSync        bool
@@ -361,6 +362,10 @@ func (m *FS) flushWithDurability(fh uint64, durable bool) int {
 	path, version := h.path, h.version
 	expected, known := h.revision, h.revisionKnown
 	c := m.caller
+	// The watcher and the data connection deliver independently. Remember
+	// which view this upload started in, including a possible tombstone.
+	before, hadEvent := m.events[path]
+	baseIndex := m.metadata
 	m.mu.Unlock()
 
 	operation := newCommitID(h.owner, expected, snapshot.revision, durable)
@@ -433,17 +438,30 @@ func (m *FS) flushWithDurability(fh uint64, durable bool) int {
 		return -EIO
 	}
 	var committedID uint64
+	current, hasEvent := m.events[path]
+	changed := hadEvent != hasEvent || before != current
+	if baseIndex != m.metadata && !hasEvent && m.metadata != nil {
+		current, hasEvent = m.metadata.Lookup("tree", strings.TrimPrefix(path, "/"))
+		current.Path = path
+		changed = true
+	}
+	superseded := m.deletedAncestorLocked(path) || changed && (!hasEvent || current.Kind != node.KindFile)
 	if committed.Mtime != 0 {
 		n := node.Node{Path: path, Kind: node.KindFile, Size: committed.Size, Mode: committed.Mode, Mtime: committed.Mtime, Nlink: committed.Nlink, Ino: committed.Ino, Dev: committed.Dev, Ctime: committed.Ctime, Uid: committed.Uid, Gid: committed.Gid, NoUnixOwner: committed.NoUnixOwner}
-		if m.localCommits == nil {
-			m.localCommits = map[string]node.Node{}
+		// A reply confirms our bytes reached the owner. It must not roll
+		// back a newer event, or recreate an entry already removed there.
+		superseded = superseded || (changed && olderAttributes(n, current))
+		if !superseded {
+			if m.localCommits == nil {
+				m.localCommits = map[string]node.Node{}
+			}
+			if committed.Ino != 0 {
+				committedID = statFor(n).DriverIno
+			}
+			m.localCommits[path] = n
+			m.events[path] = n
+			m.replicaApplyLocked(n)
 		}
-		if committed.Ino != 0 {
-			committedID = statFor(n).DriverIno
-		}
-		m.localCommits[path] = n
-		m.events[path] = n
-		m.replicaApplyLocked(n)
 	}
 	// The handle is looked up again rather than reused: it can have been released
 	// and reallocated while the upload was in flight, and marking a different
@@ -453,11 +471,26 @@ func (m *FS) flushWithDurability(fh uint64, durable bool) int {
 			h2.committedIno = committedID
 		}
 		h2.revision, h2.revisionKnown = revision, true
+		// Preserve a later reader's base. Even a superseded save still
+		// needs a guard if the editor never read before writing.
 		if known && revision != "" {
-			m.editBases.Add(path, revision)
+			if _, observed := m.observedLocked(path); !superseded || !observed {
+				m.rememberBaseLocked(path, revision)
+			}
 		}
 		h2.markFlushed(version)
 		h2.needsSync = !durable
+		if superseded {
+			// The watch has already refreshed other clean readers. Do not
+			// republish a pending body, file ID or directory entry either.
+			if hasEvent && current.Kind == node.KindFile && !m.deletedAncestorLocked(path) {
+				h2.refreshClean(current)
+			}
+			if !h2.isClean() {
+				h2.conflict = true
+			}
+			return 0
+		}
 		_, versioned := c.(VersionedBackend)
 		for otherFH, other := range m.files {
 			if other.detached || otherFH == fh || other.path != path {

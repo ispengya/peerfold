@@ -271,11 +271,7 @@ func (m *FS) applyEvent(b Batch) bool {
 			continue
 		}
 		if saved, ok := m.localCommits[n.Path]; ok {
-			older := n.Mtime < saved.Mtime
-			if n.Ctime != 0 && saved.Ctime != 0 {
-				older = n.Ctime < saved.Ctime
-			}
-			if n.Kind != node.KindDeleted && older {
+			if n.Kind != node.KindDeleted && olderAttributes(n, saved) {
 				continue
 			}
 			delete(m.localCommits, n.Path)
@@ -354,9 +350,11 @@ func (m *FS) applyEvent(b Batch) bool {
 		m.events[n.Path] = n
 		accepted = append(accepted, n)
 	}
+	bases := m.displacedBasesLocked(removedSubtrees)
 	parents := m.parentMovesLocked(accepted, removedSubtrees)
 	moves := m.ownerMovesLocked(accepted, removedSubtrees)
 	m.replicaApplyLocked(accepted...)
+	m.followObservedLocked(bases, accepted)
 	m.followOwnerMovesLocked(moves)
 	m.followParentMovesLocked(parents)
 	// Resolve moves first. A new occupant must never change the old
@@ -633,4 +631,13 @@ func (m *FS) handedOut() []string {
 		out = append(out, p)
 	}
 	return out
+}
+
+// Status time also changes on an edit that restores the modification
+// time. Older peers may only supply modification time.
+func olderAttributes(n, current node.Node) bool {
+	if n.Ctime != 0 && current.Ctime != 0 {
+		return n.Ctime < current.Ctime
+	}
+	return n.Mtime < current.Mtime
 }
