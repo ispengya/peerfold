@@ -48,7 +48,7 @@ func (r *Runner) runPlatform(ctx context.Context) error {
 			return
 		case <-ready:
 		}
-		if err := waitPlatformMount(readyCtx, r.Mount); err == nil && r.OnReady != nil {
+		if err := readyCtx.Err(); err == nil && r.OnReady != nil {
 			r.OnReady()
 		}
 	}()

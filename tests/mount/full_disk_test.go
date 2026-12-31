@@ -98,7 +98,7 @@ func TestFullDiskMount(t *testing.T) {
 						t.Error(err)
 					}
 				case <-time.After(20 * time.Second):
-					t.Fatal("unmount timeout")
+					t.Error("unmount timeout")
 				}
 			})
 			defer stop()
