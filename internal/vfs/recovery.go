@@ -44,7 +44,13 @@ func (m *FS) preserveFailedClose(fh uint64) error {
 		return err
 	}
 	defer root.Close()
-	name := "unsaved-" + rand.Text()
+	prefix := "unsaved-"
+	if storageError != "" {
+		// A failed WriteAt may already have changed part of the spool.
+		// Retain those bytes for inspection, separate from complete drafts.
+		prefix = "incomplete-"
+	}
+	name := prefix + rand.Text()
 	if err := writeRecovery(root, name, snapshot.reader, map[string]any{"path": path, "expected_revision": expected, "result_revision": snapshot.revision, "unconfirmed_commit": failed, "saved_at": time.Now().UTC(), "storage_error": storageError}); err != nil {
 		return err
 	}
@@ -53,8 +59,10 @@ func (m *FS) preserveFailedClose(fh uint64) error {
 	var cleanup func()
 	if !changed {
 		h.recoveredVersion, h.recovered = version, true
-		cleanup = h.journalCleanup
-		h.journalCleanup = nil
+		if storageError == "" {
+			cleanup = h.journalCleanup
+			h.journalCleanup = nil
+		}
 	}
 	m.mu.Unlock()
 	if cleanup != nil {
@@ -68,14 +76,39 @@ func (m *FS) preserveFailedClose(fh uint64) error {
 }
 
 func writeRecovery(root *os.Root, name string, body io.Reader, record any) error {
-	if err := root.Mkdir(name, 0700); err != nil {
+	// Only publish a complete pair. A crash may leave a private staging
+	// directory, but it must never look like a usable unsaved-* copy.
+	tmp := ".exporting-" + rand.Text()
+	if err := root.Mkdir(tmp, 0700); err != nil {
 		return err
 	}
-	recoveryRoot, err := root.OpenRoot(name)
+	published := false
+	defer func() {
+		if !published {
+			_ = root.RemoveAll(tmp)
+		}
+	}()
+	recoveryRoot, err := root.OpenRoot(tmp)
 	if err != nil {
 		return err
 	}
-	defer recoveryRoot.Close()
+	err = writeRecoveryFiles(recoveryRoot, body, record)
+	closeErr := recoveryRoot.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if err := root.Rename(tmp, name); err != nil {
+		return err
+	}
+	published = true
+	syncRecoveryDir(root)
+	return nil
+}
+
+func writeRecoveryFiles(recoveryRoot *os.Root, body io.Reader, record any) error {
 	file, err := recoveryRoot.OpenFile("content", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return err
@@ -106,12 +139,13 @@ func writeRecovery(root *os.Root, name string, body io.Reader, record any) error
 	if closeErr != nil {
 		return closeErr
 	}
-	for _, r := range []*os.Root{recoveryRoot, root} {
-		f, e := r.Open(".")
-		if e == nil {
-			_ = f.Sync()
-			_ = f.Close()
-		}
-	}
+	syncRecoveryDir(recoveryRoot)
 	return nil
+}
+
+func syncRecoveryDir(root *os.Root) {
+	if f, err := root.Open("."); err == nil {
+		_ = f.Sync()
+		_ = f.Close()
+	}
 }

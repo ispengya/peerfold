@@ -2,8 +2,10 @@ package vfs
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/ispengya/peerfold/internal/node"
@@ -227,5 +229,39 @@ func TestFailedFullOverwriteDoesNotMarkOriginalLoaded(t *testing.T) {
 	}
 	if f.body[0] != 'X' || f.body[1] != 'A' {
 		t.Fatal("failed full write caused later zero corruption")
+	}
+}
+
+func TestSpoolWriteErrorQuarantinesPartialCopy(t *testing.T) {
+	backend := &boundaryBackend{}
+	m := spoolMount(t, backend)
+	m.opts.RecoveryDir = t.TempDir()
+	fh := m.newHandleLocked("/owner/S/f", node.KindFile)
+	h := m.files[fh]
+	h.loaded = true
+	body := bytes.Repeat([]byte("a"), 8192)
+	if n := m.Write(h.path, body, 0, fh); n != len(body) {
+		t.Fatal(n)
+	}
+	// Model a WriteAt that overwrote a prefix before the device filled up.
+	if _, err := h.spool.WriteAt([]byte("partial"), 0); err != nil {
+		t.Fatal(err)
+	}
+	h.storageErr = io.ErrShortWrite
+	h.journalCleanup = func() { t.Error("removed a prior intact pending record") }
+	if code := m.Release(h.path, fh); code != -EIO || backend.puts != 0 {
+		t.Fatalf("release=%d puts=%d", code, backend.puts)
+	}
+	entries, err := os.ReadDir(m.opts.RecoveryDir)
+	if err != nil || len(entries) != 1 || !strings.HasPrefix(entries[0].Name(), "incomplete-") {
+		t.Fatalf("partial copy published as valid: %v %v", entries, err)
+	}
+	dir := filepath.Join(m.opts.RecoveryDir, entries[0].Name())
+	copy(body, "partial")
+	if got, err := os.ReadFile(filepath.Join(dir, "content")); err != nil || !bytes.Equal(got, body) {
+		t.Fatal("lost salvageable bytes", err)
+	}
+	if meta, err := os.ReadFile(filepath.Join(dir, "metadata.json")); err != nil || !bytes.Contains(meta, []byte(io.ErrShortWrite.Error())) {
+		t.Fatal("missing storage error", err)
 	}
 }
