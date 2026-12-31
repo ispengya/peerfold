@@ -1369,6 +1369,17 @@ func (m *FS) Rename(oldPath, newPath string) int {
 	if sourceRevision != nil {
 		m.editBases.Remove(oldClean)
 		m.editBases.Add(newClean, *sourceRevision)
+	} else if resolvedKind == node.KindDir {
+		// Closed editors have no handle to rebind. Move their preconditions
+		// after the owner accepts the rename, even if watch delivery already
+		// moved the subtree in the replica. Keys returns a bounded snapshot.
+		for _, p := range m.editBases.Keys() {
+			if suffix, ok := strings.CutPrefix(p, oldClean+"/"); ok {
+				revision, _ := m.editBases.Peek(p)
+				m.editBases.Remove(p)
+				m.editBases.Add(newClean+"/"+suffix, revision)
+			}
+		}
 	}
 	m.renameMetadataLocked(oldClean, newClean, sourceNode)
 	m.directories.invalidateListings(oldClean)

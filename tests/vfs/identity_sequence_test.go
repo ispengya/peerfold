@@ -143,3 +143,27 @@ func TestSequentialReadRejectsReplacement(t *testing.T) {
 		})
 	}
 }
+
+func TestDirectoryRenameMovesOnlyDescendantEditBases(t *testing.T) {
+	f := &boundaryBackend{}
+	f.nodes = []node.Node{{Path: "/owner/S/old", Kind: node.KindDir}}
+	m := New(f, DefaultOptions())
+	defer m.Close()
+	const old = "/owner/S/old"
+	const dst = "/owner/S/new"
+	m.editBases.Add(dst+"/file", "prior occupant")
+	m.editBases.Add(old+"/file", "original")
+	m.editBases.Add(old+"/sub/file", "nested")
+	m.editBases.Add(old+"er/file", "sibling")
+	if c := m.Rename(old, dst); c != 0 {
+		t.Fatal(c)
+	}
+	for path, want := range map[string]string{dst + "/file": "original", dst + "/sub/file": "nested", old + "er/file": "sibling"} {
+		if got, ok := m.editBases.Peek(path); !ok || got != want {
+			t.Errorf("base for %s: %q, want %q", path, got, want)
+		}
+	}
+	if m.editBases.Len() != 3 {
+		t.Errorf("stale entries on reused path: %v", m.editBases.Keys())
+	}
+}

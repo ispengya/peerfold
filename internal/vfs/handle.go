@@ -123,6 +123,9 @@ type openFile struct {
 // answerable without a separate flag that could drift out of step with the
 // content: the flag and the version are set together, in one place.
 func (o *openFile) markDirty() {
+	// A later read after publication must not complete a digest begun
+	// before this handle changed its own contents.
+	o.readDigest, o.readEnd, o.readStamp = nil, 0, ""
 	o.version++
 	o.dirty = true
 }

@@ -26,6 +26,8 @@ type commitCaller interface {
 	PutConditionalResult(string, io.Reader, bool, string, uint64) (proto.NodeJSON, error)
 	Commit(string, io.Reader, proto.CommitID, string, *proto.PatchRange) (proto.NodeJSON, bool, error)
 	ConfirmCommit(string, proto.CommitID) error
+	Metadata(string) (node.Node, error)
+	ReadStamped(string, int64, int) ([]byte, string, error)
 	Snapshot() ([]node.Node, uint64, error)
 }
 
@@ -33,9 +35,10 @@ type commitCaller interface {
 // and the subsequent status query still use real server and owner sockets.
 type loseReply struct {
 	commitCaller
-	after func()
-	calls int
-	id    proto.CommitID
+	after         func()
+	afterMetadata func() error
+	calls         int
+	id            proto.CommitID
 }
 
 func (c *loseReply) Commit(p string, r io.Reader, id proto.CommitID, mode string, patch *proto.PatchRange) (proto.NodeJSON, bool, error) {
@@ -50,8 +53,17 @@ func (c *loseReply) Commit(p string, r io.Reader, id proto.CommitID, mode string
 	}
 	return proto.NodeJSON{}, true, io.ErrUnexpectedEOF
 }
+
+func (c *loseReply) Metadata(path string) (node.Node, error) {
+	n, err := c.commitCaller.Metadata(path)
+	if err == nil && c.afterMetadata != nil {
+		err = c.afterMetadata()
+	}
+	return n, err
+}
+
 func TestLostCommitReply(t *testing.T) {
-	for _, scenario := range []string{"confirmed", "owner changed"} {
+	for _, scenario := range []string{"confirmed", "growth", "shrink", "owner changed", "changed during confirmation", "metadata failure"} {
 		t.Run(scenario, func(t *testing.T) {
 			_, addr := startServer(t)
 			root := share(t, "S", map[string]string{"file": "original"})
@@ -61,14 +73,20 @@ func TestLostCommitReply(t *testing.T) {
 				t.Fatal(err)
 			}
 			c := &loseReply{commitCaller: mount.NewPooledViewerCaller(v, 2).(commitCaller)}
-			changed := scenario == "owner changed"
-			if changed {
+			changeOwner := func() error { return os.WriteFile(filepath.Join(root, "file"), []byte("external"), 0600) }
+			switch scenario {
+			case "owner changed":
 				c.after = func() {
-					if err := os.WriteFile(filepath.Join(root, "file"), []byte("external"), 0600); err != nil {
+					if err := changeOwner(); err != nil {
 						t.Fatal(err)
 					}
 				}
+			case "changed during confirmation":
+				c.afterMetadata = changeOwner
+			case "metadata failure":
+				c.afterMetadata = func() error { return io.ErrUnexpectedEOF }
 			}
+			failed := c.after != nil || c.afterMetadata != nil
 			opts := mount.DefaultOptions()
 			opts.RecoveryDir = t.TempDir()
 			m := mount.New(c, opts)
@@ -81,7 +99,17 @@ func TestLostCommitReply(t *testing.T) {
 			if code != 0 {
 				t.Fatal(code)
 			}
-			if m.Write(p, []byte("my draft"), 0, fh) != 8 {
+			draft := "my draft"
+			switch scenario {
+			case "growth":
+				draft = "original+draft"
+			case "shrink":
+				draft = "new"
+				if code := m.Truncate(p, 0, fh); code != 0 {
+					t.Fatal(code)
+				}
+			}
+			if m.Write(p, []byte(draft), 0, fh) != len(draft) {
 				t.Fatal("write")
 			}
 			syncCode := m.Fsync(p, false, fh)
@@ -89,27 +117,51 @@ func TestLostCommitReply(t *testing.T) {
 			if pending, err := filepath.Glob(filepath.Join(opts.RecoveryDir, "pending-*")); err != nil || len(pending) != 0 {
 				t.Fatalf("pending=%v err=%v", pending, err)
 			}
-			if (syncCode != 0) != changed || (closeCode != 0) != changed || c.calls != 1 {
+			if (syncCode != 0) != failed || (closeCode != 0) != failed || c.calls != 1 {
 				t.Fatalf("sync=%d close=%d publications=%d", syncCode, closeCode, c.calls)
 			}
-			if changed {
-				checkDiskFile(t, root, "file", "external")
+			if failed {
+				expected := "external"
+				if scenario == "metadata failure" {
+					expected = draft
+				}
+				checkDiskFile(t, root, "file", expected)
+				if m.IOStats().ConfirmedAfterError != 0 {
+					t.Fatal("counted failed confirmation")
+				}
+
 				copies, _ := filepath.Glob(filepath.Join(opts.RecoveryDir, "unsaved-*", "content"))
 				if len(copies) != 1 {
 					t.Fatal(copies)
 				}
-				checkDiskFile(t, filepath.Dir(copies[0]), "content", "my draft")
+				checkDiskFile(t, filepath.Dir(copies[0]), "content", draft)
 			} else {
 				if m.IOStats().ConfirmedAfterError != 1 {
 					t.Fatal(m.IOStats())
 				}
-				checkDiskFile(t, root, "file", "my draft")
+				checkDiskFile(t, root, "file", draft)
+				// No watch or OPEN probe to repair the replica before this read.
+				var st mount.Stat
+				if code := m.Getattr(p, &st, 0); code != 0 || st.Size != int64(len(draft)) {
+					t.Errorf("stat after receipt: code=%d size=%d want=%d", code, st.Size, len(draft))
+				}
+				reader, code := m.Open(p, mount.OReadOnly)
+				if code != 0 {
+					t.Fatal(code)
+				}
+				buf := make([]byte, 32)
+				if n := m.Read(p, buf, 0, reader); n != len(draft) || string(buf[:n]) != draft {
+					t.Errorf("read after receipt: n=%d buf=%q", n, buf)
+				}
+				if code := m.Release(p, reader); code != 0 {
+					t.Fatal(code)
+				}
 				bad := c.id
 				bad.Durable = false
 				if c.ConfirmCommit(p, bad) == nil {
 					t.Fatal("mismatched receipt")
 				}
-				if _, _, err := c.commitCaller.Commit(p, bytes.NewReader([]byte("my draft")), c.id, proto.WriteModePut, nil); err == nil {
+				if _, _, err := c.commitCaller.Commit(p, bytes.NewReader([]byte(draft)), c.id, proto.WriteModePut, nil); err == nil {
 					t.Fatal("duplicate accepted")
 				}
 			}

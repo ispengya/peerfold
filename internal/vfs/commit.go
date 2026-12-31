@@ -5,6 +5,7 @@ import (
 	"io"
 	"log"
 
+	"github.com/ispengya/peerfold/internal/node"
 	"github.com/ispengya/peerfold/internal/proto"
 )
 
@@ -38,7 +39,8 @@ func (m *FS) publishSnapshot(c commitBackend, h *openFile, path string, s *fileS
 		return ack, false, err
 	}
 	if err != nil {
-		if verifyErr := c.ConfirmCommit(path, id); verifyErr != nil {
+		recovered, verifyErr := recoverCommit(c, path, id, s.size)
+		if verifyErr != nil {
 			// An Fsync failure can be followed by Flush and Release. Never resend
 			// an operation that might already have been published.
 			m.mu.Lock()
@@ -48,7 +50,7 @@ func (m *FS) publishSnapshot(c commitBackend, h *openFile, path string, s *fileS
 			log.Printf("mount: unconfirmed save %s operation=%s: %v", path, id.Operation, verifyErr)
 			return proto.NodeJSON{}, true, err
 		}
-		ack = proto.NodeJSON{}
+		ack = recovered
 		m.metrics.confirmed.Add(1)
 	}
 	if patch != nil {
@@ -58,4 +60,31 @@ func (m *FS) publishSnapshot(c commitBackend, h *openFile, path string, s *fileS
 		m.metrics.appendSaved.Add(uint64(saved))
 	}
 	return ack, true, nil
+}
+
+// A receipt alone has no file identity. Recover the attributes lost with the
+// original reply, then verify the receipt against the owner's current bytes.
+// This order also rejects a competing edit during the metadata request.
+// Return the same acknowledgement as Commit so the replica, open descriptors
+// and NFS file ID advance together, without reissuing a write.
+func recoverCommit(c commitBackend, path string, id proto.CommitID, size int64) (proto.NodeJSON, error) {
+	backend, ok := c.(metadataBackend)
+	if !ok {
+		return proto.NodeJSON{}, errStr("cannot recover write attributes")
+	}
+	n, err := backend.Metadata(path)
+	if err != nil {
+		return proto.NodeJSON{}, err
+	}
+	if n.Kind != node.KindFile || n.Size != size {
+		return proto.NodeJSON{}, errStr("file changed before write confirmation")
+	}
+	if err := c.ConfirmCommit(path, id); err != nil {
+		return proto.NodeJSON{}, err
+	}
+	return proto.NodeJSON{
+		Path: n.Path, Kind: uint8(n.Kind), Size: n.Size, Mode: n.Mode, Mtime: n.Mtime,
+		Nlink: n.Nlink, Ino: n.Ino, Dev: n.Dev, Ctime: n.Ctime,
+		Uid: n.Uid, Gid: n.Gid, NoUnixOwner: n.NoUnixOwner,
+	}, nil
 }

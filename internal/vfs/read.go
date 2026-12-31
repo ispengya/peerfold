@@ -260,7 +260,10 @@ func (m *FS) finishRead(fh uint64, off int64, data []byte, size int64, stamp, re
 	if h != nil && h.detached {
 		return -EIO
 	}
-	if h == nil || !h.readOnly {
+	// A clean read-write descriptor can also be closed before an editor
+	// saves. Track the bytes read without advancing h.revision, which still
+	// guards writes on this particular descriptor. Dirty reads are local.
+	if h == nil || !h.isClean() {
 		return n
 	}
 	if m.cache.generation(fh) != generation {

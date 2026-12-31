@@ -431,3 +431,111 @@ func TestClosedDraftAcrossReconnect(t *testing.T) {
 	}
 	checkDiskFile(t, root, "file", "merged!!")
 }
+
+// A closed descriptor can still be the source of an editor's next save.
+// Revalidating attributes must not authorize a draft based on older bytes.
+func TestClosedDraftSaveAfterRead(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		mode                  int
+		moveParent, segmented bool
+	}{
+		{"read-write", mount.OReadWrite, false, false},
+		{"read-write segmented", mount.OReadWrite, false, true},
+		{"parent rename", mount.OReadOnly, true, false},
+		{"read-write parent rename", mount.OReadWrite, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, addr := startServer(t)
+			root := share(t, "S", map[string]string{"dir/sub/file": "original", "tmp": "my draft"})
+			join(t, addr, "owner", "S="+root)
+			m := editMount(t, addr)
+			const prefix = "/owner/S/"
+			name := "dir/sub/file"
+			p := prefix + name
+			fh, c := m.Open(p, tc.mode)
+			if c != 0 {
+				t.Fatal(c)
+			}
+			buf := make([]byte, 8)
+			step := len(buf)
+			if tc.segmented {
+				step = 4
+			}
+			for off := 0; off < len(buf); off += step {
+				if n := m.Read(p, buf[off:off+step], int64(off), fh); n != step {
+					t.Fatal(n)
+				}
+			}
+			if string(buf) != "original" || m.Release(p, fh) != 0 {
+				t.Fatal("initial read", string(buf))
+			}
+			if tc.moveParent {
+				if c := m.Rename(prefix+"dir", prefix+"moved"); c != 0 {
+					t.Fatal("rename directory", c)
+				}
+				name = "moved/sub/file"
+				p = prefix + name
+			}
+			checkDiskFile(t, root, name, "original")
+			if err := os.WriteFile(filepath.Join(root, name), []byte("external"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if c := m.RevalidateOpen(p); c != 0 {
+				t.Fatal(c)
+			}
+			if fh, c := m.Open(p, mount.OReadWrite); c == 0 {
+				m.Release(p, fh)
+				t.Error("opened unseen version for writing")
+			}
+			if c := m.Rename(prefix+"tmp", p); c == 0 {
+				t.Error("replaced unseen version")
+			}
+			checkDiskFile(t, root, name, "external")
+			checkDiskFile(t, root, "tmp", "my draft")
+			fh, c = m.Open(p, mount.OReadOnly)
+			if c != 0 || m.Read(p, buf, 0, fh) != len(buf) || string(buf) != "external" || m.Release(p, fh) != 0 {
+				t.Fatal("reread", c, string(buf))
+			}
+			if c := m.Rename(prefix+"tmp", p); c != 0 {
+				t.Fatal("retry", c)
+			}
+			checkDiskFile(t, root, name, "my draft")
+		})
+	}
+}
+
+// A complete reread can authorize a new editor, but must not rebase an
+// already-open writer on an external change.
+func TestReadWriteRereadKeepsWriterPrecondition(t *testing.T) {
+	_, addr := startServer(t)
+	root := share(t, "S", map[string]string{"file": "original"})
+	join(t, addr, "owner", "S="+root)
+	m := editMount(t, addr)
+	const p = "/owner/S/file"
+	fh, code := m.Open(p, mount.OReadWrite)
+	if code != 0 {
+		t.Fatal(code)
+	}
+	buf := make([]byte, 8)
+	if m.Read(p, buf, 0, fh) != 8 || string(buf) != "original" {
+		t.Fatal("initial read", string(buf))
+	}
+	if err := os.WriteFile(filepath.Join(root, "file"), []byte("external"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if m.RevalidateOpen(p) != 0 || m.Read(p, buf, 0, fh) != 8 || string(buf) != "external" {
+		t.Fatal("reread", string(buf))
+	}
+	if n := m.Write(p, []byte("my draft"), 0, fh); n != 8 {
+		t.Fatal(n)
+	}
+	if m.Release(p, fh) == 0 {
+		t.Fatal("old writer overwrote external edit")
+	}
+	checkDiskFile(t, root, "file", "external")
+	fresh, code := m.Open(p, mount.OReadWrite)
+	if code != 0 || m.Release(p, fresh) != 0 {
+		t.Fatal("fresh writer after reread", code)
+	}
+}
