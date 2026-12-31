@@ -31,7 +31,7 @@ func start(t *testing.T) (*server.Server, string) {
 
 // hello dials, sends one hello, and returns the connection plus the decoded
 // reply. The caller owns the connection.
-func hello(t *testing.T, addr, name, role string, aggregate bool) (net.Conn, proto.Envelope) {
+func hello(t *testing.T, addr, name, role string, aggregate bool, capabilities ...string) (net.Conn, proto.Envelope) {
 	t.Helper()
 	c, err := net.Dial("tcp", addr)
 	if err != nil {
@@ -42,7 +42,7 @@ func hello(t *testing.T, addr, name, role string, aggregate bool) (net.Conn, pro
 	}
 	conn := proto.NewConn(c)
 
-	body, err := json.Marshal(proto.HelloBody{Name: name, Role: role, Aggregate: aggregate})
+	body, err := json.Marshal(proto.HelloBody{Name: name, Role: role, Aggregate: aggregate, Capabilities: capabilities})
 	if err != nil {
 		t.Fatalf("Marshal hello: %v", err)
 	}

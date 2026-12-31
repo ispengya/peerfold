@@ -8,6 +8,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hashicorp/golang-lru/v2/simplelru"
+
 	"github.com/ispengya/peerfold/internal/index"
 	"github.com/ispengya/peerfold/internal/node"
 )
@@ -97,6 +99,7 @@ type FS struct {
 	metadataSync     sync.Mutex
 	metadataFlights  map[string]*metadataFlight // guarded by mu
 	openProbes       chan struct{}
+	openHistory      openHistory // guarded by mu
 	metadata         *index.Index
 	metadataNumbered bool
 	disconnects      chan struct{}
@@ -169,6 +172,12 @@ type FS struct {
 	// old listings until owner updates have caught up.
 	events       map[string]node.Node
 	localCommits map[string]node.Node
+
+	// The last complete read or acknowledged save can outlive its cached
+	// blocks. Watch updates must not authorize overwriting a newer edit.
+	// Guarded by mu. Used only for conditional writes and renames, never to serve reads.
+	session   uint64
+	editBases *simplelru.LRU[string, string]
 
 	// pendingPaths records names this mount itself created but whose owning
 	// client has not pushed them back yet, and what each one is. It exists for
@@ -251,7 +260,14 @@ func New(caller Backend, opts Options) *FS {
 	if prefetch < 1 {
 		prefetch = 1
 	}
+	probes := max(2, readConcurrency(opts))
+	if b, ok := caller.(interface{ ProbeCapacity() int }); ok {
+		probes = max(probes, min(64, b.ProbeCapacity()))
+	}
+	recoverInterrupted(opts.RecoveryDir)
+	bases, _ := simplelru.NewLRU[string, string](16384, nil)
 	return &FS{
+		editBases:       bases,
 		caller:          caller,
 		opts:            opts,
 		files:           map[uint64]*openFile{},
@@ -259,7 +275,7 @@ func New(caller Backend, opts Options) *FS {
 		directories:     newDirectoryCache(opts.ListingTimeout),
 		inflight:        map[chunkKey]*chunkFlight{},
 		metadataFlights: make(map[string]*metadataFlight),
-		openProbes:      make(chan struct{}, max(2, readConcurrency(opts))),
+		openProbes:      make(chan struct{}, probes),
 		prefetchTokens:  make(chan struct{}, prefetch),
 		events:          map[string]node.Node{},
 		localCommits:    map[string]node.Node{},
@@ -335,7 +351,8 @@ type Options struct {
 	// this one hides that. Zero disables the prefetch.
 	ListingPrefetch int
 	// SmallFilePrefetch bounds sibling file bodies warmed after a real read.
-	// Zero disables it; directories alone never trigger content downloads.
+	// Zero also disables small-file prefetch during OPEN. Directory listings
+	// alone never trigger content downloads.
 	SmallFilePrefetch int
 	// RootMode is the permission bits reported for the mount root itself.
 	//

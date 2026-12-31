@@ -109,3 +109,18 @@ func TestValidRelPath(t *testing.T) {
 		}
 	}
 }
+
+func TestAttributeKeyCoversMetadata(t *testing.T) {
+	seen := map[string]bool{}
+	for _, n := range []node.Node{{}, {NoUnixOwner: true}, {Ino: 1}, {Dev: 1}, {Ctime: 1}, {Uid: 1}, {Gid: 1}, {Nlink: 1}, {Kind: node.KindDir}, {Size: 1}, {Mode: 1}, {Mtime: 1}} {
+		k := n.AttributeKey()
+		if k == "" || seen[k] {
+			t.Fatalf("indistinguishable attributes %+v", n)
+		}
+		seen[k] = true
+		n.Path = "owner/S/f"
+		if n.AttributeKey() != k {
+			t.Fatal("key depended on path spelling")
+		}
+	}
+}

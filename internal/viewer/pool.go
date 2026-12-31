@@ -24,6 +24,7 @@ var ErrPoolClosed = errors.New("viewer: connection pool is closed")
 // boundaries unknown, so the only safe recovery is a new connection.
 type ConnPool struct {
 	primary *Viewer
+	probes  probeQueue
 	size    int
 
 	// With two or more connections reserve one for data and writes.

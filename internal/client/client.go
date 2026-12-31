@@ -298,6 +298,7 @@ func (c *Client) onBatchCount(n int) {
 func (c *Client) readLoop() {
 	defer close(c.loopEnded)
 	defer c.files.fs.Close()
+	defer c.files.syncs.wait()
 	var reads sync.WaitGroup
 	defer reads.Wait()
 	defer c.Close()
@@ -331,17 +332,17 @@ func (c *Client) readLoop() {
 			return
 		}
 
-		if env.Kind == proto.KindRead && env.ID != 0 {
+		if (env.Kind == proto.KindRead || env.Kind == proto.KindProbe) && env.ID != 0 {
 			received := time.Now()
 			var req proto.ReadBody
 			decodeErr := json.Unmarshal(env.Body, &req)
 			lane := slots
-			if decodeErr == nil && req.MetadataOnly {
+			if env.Kind == proto.KindProbe || (decodeErr == nil && req.MetadataOnly) {
 				lane = metadataSlots
 				select {
 				case lane <- struct{}{}:
 				default:
-					if err := c.pc.SendReply(proto.Envelope{ID: env.ID, Kind: proto.KindReadOK, Err: "owner metadata requests busy"}, nil); err != nil {
+					if err := c.files.sendReadReply(env.Kind, proto.Envelope{ID: env.ID, Err: "owner metadata requests busy"}, nil); err != nil {
 						c.endLoop(err)
 						return
 					}
@@ -366,7 +367,7 @@ func (c *Client) readLoop() {
 		}
 		if isWriteRequest(env.Kind) && env.ID != 0 {
 			c.beginServe()
-			err := c.files.satisfyWrite(env)
+			err := c.files.satisfyWrite(env, c)
 			c.endServe()
 			if err != nil {
 				debugf("client serving a write: %v", err)

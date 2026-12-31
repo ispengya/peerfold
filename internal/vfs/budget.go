@@ -217,6 +217,26 @@ func (c *chunkCache) bumpLocked(path string) {
 	c.gen[path] = c.nextGen
 }
 
+// A live generation means a reader, a fill or cached blocks already exist.
+func (c *chunkCache) cold(path string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.gen[path] == 0
+}
+
+// OPEN precedes the first read handle. Never overwrite a generation that
+// appeared while the owner was answering, even if its first block is absent.
+func (c *chunkCache) seedSmallFile(path string, body []byte, stamp string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.gen[path] != 0 || len(body) > min(c.global, c.perOpen) {
+		return
+	}
+	c.bumpLocked(path)
+	c.stamps[path] = stamp
+	c.putLocked(blockKey{path: path, gen: c.gen[path]}, body)
+}
+
 // generation returns the current content generation for a handle's path, or 0
 // when the handle is not bound. A fill remembers this value and stores its
 // bytes with putUnitAt, so a change during the fill cannot be overwritten.

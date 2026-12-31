@@ -32,46 +32,40 @@ func (m *FS) prefetchSmallSiblings(current string) {
 		return
 	}
 	dir := path.Dir(current)
-	m.directories.mu.Lock()
-	entry, ok := m.directories.entries[dir]
 	var candidates []string
-	if ok && time.Since(entry.fetched) < m.directories.listingTTL() {
-		if !entry.smallFilesReady {
-			for _, n := range entry.children {
-				if n.Kind == node.KindFile && n.Nlink <= 1 && n.Size > 0 && n.Size <= smallFileLimit {
-					entry.smallFiles = append(entry.smallFiles, n.Path)
-				}
-			}
-			sort.Strings(entry.smallFiles)
-			entry.smallFilesReady = true
-			m.directories.entries[dir] = entry
-		}
-		candidates = entry.smallFiles
-	}
-	m.directories.mu.Unlock()
+	search := current
 	if ix := m.replica(); ix != nil {
-		candidates = nil
-		nodes, err := ix.Children("tree", strings.TrimPrefix(dir, "/"))
-		if err == nil {
-			for _, n := range nodes {
-				if n.Kind == node.KindFile && n.Nlink <= 1 && n.Size > 0 && n.Size <= smallFileLimit {
-					candidates = append(candidates, fusePath(n.Path))
+		candidates = ix.SmallFilePaths("tree", strings.TrimPrefix(dir, "/"), smallFileLimit)
+		search = strings.TrimPrefix(current, "/")
+	} else {
+		m.directories.mu.Lock()
+		entry, ok := m.directories.entries[dir]
+		if ok && time.Since(entry.fetched) < m.directories.listingTTL() {
+			if !entry.smallFilesReady {
+				for _, n := range entry.children {
+					if n.Kind == node.KindFile && n.Nlink <= 1 && n.Size > 0 && n.Size <= smallFileLimit {
+						entry.smallFiles = append(entry.smallFiles, n.Path)
+					}
 				}
+				sort.Strings(entry.smallFiles)
+				entry.smallFilesReady = true
+				m.directories.entries[dir] = entry
 			}
-			sort.Strings(candidates)
+			candidates = entry.smallFiles
 		}
+		m.directories.mu.Unlock()
 	}
 	// Scan forward from the requested name, wrapping once. This avoids warming
 	// the same first few names on every read in a large directory.
-	start := sort.SearchStrings(candidates, current)
+	start := sort.SearchStrings(candidates, search)
 	go func() {
 		defer func() { <-m.prefetchTokens; <-m.directories.smallFileBatch }()
 		tokens := make(chan struct{}, max(1, min(2, m.readConcurrency()/2)))
 		finished := make(chan struct{}, min(limit, len(candidates)))
 		count := 0
-		for i := 0; i < len(candidates) && count < limit; i++ {
-			p := candidates[(start+i)%len(candidates)]
-			if p == current {
+		for i := 0; i < min(len(candidates), limit+1) && count < limit; i++ {
+			p := fusePath(candidates[(start+i)%len(candidates)])
+			if p == current || !m.cache.cold(p) {
 				continue
 			}
 			count++

@@ -28,7 +28,7 @@ const helloTimeout = 30 * time.Second
 // link authorization to complete within the viewer's 30 second call budget.
 const readTimeout = 10 * time.Second
 
-// Attribute probes carry no content and perform no hard-link enumeration.
+// OPEN probes may include a bounded small file and never enumerate aliases.
 // A slow filter must not consume the full range-read budget on every OPEN.
 const metadataTimeout = 2 * time.Second
 
@@ -675,7 +675,12 @@ func (s *Server) serveLoop(name string, c *proto.Conn, onBye func()) {
 			continue
 		}
 
-		if env.Kind == proto.KindRead {
+		if env.Kind == proto.KindProbeOK {
+			s.router.deliverProbe(name, c, env)
+			continue
+		}
+
+		if env.Kind == proto.KindRead || env.Kind == proto.KindProbe {
 			if err := s.replyRead(c, env); err != nil {
 				return
 			}
@@ -717,17 +722,6 @@ func (s *Server) serveLoop(name string, c *proto.Conn, onBye func()) {
 				continue
 			}
 			ownerEvent(env)
-			continue
-		}
-
-		// Any other forwarded kind is a plain answer, so it goes to whoever
-		// asked rather than being answered here. One with no waiter is a peer
-		// answering something it was not asked, which is a protocol error rather
-		// than noise to discard.
-		if isReply(env) {
-			if !s.router.deliver(name, env) {
-				_ = c.Send(proto.Envelope{ID: env.ID, Kind: env.Kind, Err: "unsolicited reply: nothing is waiting for this"})
-			}
 			continue
 		}
 
@@ -992,9 +986,10 @@ func (s *Server) replyList(c *proto.Conn, env proto.Envelope) error {
 }
 
 // replyRead forwards one read request to the client that owns the path and
-// streams that client's answer back.
+// relays that client's answer. A negotiated probe is always one control
+// frame, including when the owner only supports the legacy streaming read.
 //
-// The answer is three parts in the same shape whether the read worked or not: a
+// A regular read answer is three parts in the same shape whether the read worked or not: a
 // control frame, the content as a data stream, and a closing control frame. The
 // control frame is what carries "this file is not available" — the content stream
 // alone cannot say why a read produced nothing, and reporting every failure as an
@@ -1013,10 +1008,16 @@ func (s *Server) replyRead(c *proto.Conn, env proto.Envelope) error {
 	switch err := json.Unmarshal(env.Body, &b); {
 	case err != nil:
 		fail = fmt.Errorf("bad read request: %v", err)
+	case env.Kind == proto.KindProbe && (!c.Supports(proto.CapProbe) || !b.ValidProbe()):
+		fail = errors.New("bad attribute probe")
+	case len(b.Probes) > 0 && (env.Kind != proto.KindProbe || !c.Supports(proto.CapBatchProbe) || !s.router.supports(b.Client, proto.CapBatchProbe)):
+		fail = errors.New(proto.BatchUnavailable)
 	case b.Client == "":
 		fail = errors.New("bad read request: client is required")
 	case b.Off < 0:
 		fail = errors.New("bad read request: offset must not be negative")
+	case b.Receipt != nil && (!b.MetadataOnly || !c.Supports(proto.CapCommit) || !s.router.supports(b.Client, proto.CapCommit)):
+		fail = errors.New(proto.CommitUnavailable)
 	case b.VersionOnly && !s.router.supports(b.Client, proto.CapConditionalWrite):
 		fail = errtoken.With(errtoken.Unsupported, errors.New("owner does not support file revisions"))
 	case b.LinkTarget && !s.router.supports(b.Client, proto.CapSymlink):
@@ -1032,10 +1033,13 @@ func (s *Server) replyRead(c *proto.Conn, env proto.Envelope) error {
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
 		var err error
-		reply, stream, err = s.router.Send(ctx, b.Client, proto.Envelope{Kind: proto.KindRead, Body: env.Body})
+		reply, stream, err = s.router.Send(ctx, b.Client, proto.Envelope{Kind: env.Kind, Body: env.Body})
 		switch {
 		case err != nil:
 			fail = err
+		case stream == nil && env.Kind == proto.KindProbe && reply.Kind == proto.KindProbeOK:
+			reply.ID = env.ID
+			return c.Send(reply)
 		case stream == nil:
 			// The owner answered without announcing content, which is not a read.
 			fail = errors.New("the owner answered a read without announcing any content")
@@ -1051,6 +1055,9 @@ func (s *Server) replyRead(c *proto.Conn, env proto.Envelope) error {
 	if fail != nil {
 		logging.Infof("server: read %s/%s off=%d n=%d took=%s failed: %v",
 			b.Client, b.Path, b.Off, b.N, time.Since(started), fail)
+		if env.Kind == proto.KindProbe {
+			return c.Send(proto.Envelope{ID: env.ID, Kind: proto.KindProbeOK, Err: fail.Error()})
+		}
 		// The head frame is where "no such file" travels, and a failed read is an
 		// empty stream rather than a missing one.
 		if err := c.Send(proto.Envelope{ID: env.ID, Kind: proto.KindReadOK, Err: fail.Error()}); err != nil {
@@ -1060,6 +1067,25 @@ func (s *Server) replyRead(c *proto.Conn, env proto.Envelope) error {
 			return err
 		}
 		return c.Send(proto.Envelope{ID: env.ID, Kind: proto.KindReadOK})
+	}
+
+	// Metadata and revision probes without a body can travel as one write.
+	// Always consume the closing frame and propagate any late owner error.
+	if (b.MetadataOnly && !b.WithSmallFile) || (!b.MetadataOnly && b.VersionOnly && !b.LinkTarget) {
+		for part := range stream {
+			if part.err != nil {
+				reply.Err = part.err.Error()
+			} else if len(part.body) != 0 {
+				reply.Err = "unexpected content in attribute or revision reply"
+			}
+		}
+		reply.ID = env.ID
+		if env.Kind == proto.KindProbe {
+			// The legacy owner stream has been fully checked and drained.
+			reply.Kind = proto.KindProbeOK
+			return c.Send(reply)
+		}
+		return c.SendReply(reply, nil)
 	}
 
 	// The head is written before the content arrives. The router hands the
@@ -1333,6 +1359,19 @@ func (s *Server) replyPut(c *proto.Conn, env proto.Envelope) error {
 		return s.drainThenAnswer(c, env, errors.New("bad write request: client is required"))
 	case b.Path == "":
 		return s.drainThenAnswer(c, env, errors.New("bad write request: path is required"))
+	case b.Operation != "" && (!c.Supports(proto.CapCommit) || !s.router.supports(b.Client, proto.CapCommit)):
+		return s.drainThenAnswer(c, env, errors.New(proto.CommitUnavailable))
+	case b.Mode == proto.WriteModePatch:
+		if b.Operation == "" || b.Patch == nil || b.ExpectedRevision == nil {
+			return s.drainThenAnswer(c, env, errors.New("invalid patch"))
+		}
+	case b.Mode == proto.WriteModeAppend:
+		if !s.router.supports(b.Client, proto.CapAppend) {
+			return s.drainThenAnswer(c, env, errors.New(proto.AppendUnavailable))
+		}
+		if b.ExpectedRevision == nil || *b.ExpectedRevision == "" || b.ResultRevision == "" {
+			return s.drainThenAnswer(c, env, errors.New("missing append revisions"))
+		}
 	case b.Mode != proto.WriteModePut && b.Mode != proto.WriteModeCreate:
 		return s.drainThenAnswer(c, env, fmt.Errorf("bad write request: unknown mode %q", b.Mode))
 	}
@@ -1461,13 +1500,7 @@ func (s *Server) writeAnswerBody(c *proto.Conn, env proto.Envelope, reason error
 	if reason != nil {
 		head.Err = reason.Error()
 	}
-	if err := c.Send(head); err != nil {
-		return err
-	}
-	if err := c.SendData(env.ID, nil); err != nil {
-		return err
-	}
-	return c.Send(head)
+	return c.SendReply(head, nil)
 }
 
 // applyBatch indexes one tree batch for the named client.

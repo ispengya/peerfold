@@ -1,6 +1,8 @@
 package vfs
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"log"
 	"math"
 	"sync"
@@ -28,6 +30,10 @@ const (
 // The check is on the resolved kind, so a symlink is refused earlier, by lookup,
 // with ELOOP.
 func (m *FS) Open(path string, mode int) (uint64, int) {
+	return m.openFile(path, mode, false)
+}
+
+func (m *FS) openFile(path string, mode int, forTruncate bool) (uint64, int) {
 	cleaned, err := Clean(path)
 	if err != nil {
 		return 0, -EINVAL
@@ -90,6 +96,9 @@ func (m *FS) Open(path string, mode int) (uint64, int) {
 	// allows them.
 	h.readOnly = mode != OReadWrite
 	writable := !h.readOnly
+	if forTruncate {
+		m.inheritTruncateRevisionLocked(h)
+	}
 	m.mu.Unlock()
 	if writable {
 		if err := m.ensureRevision(h); err != nil {
@@ -99,7 +108,17 @@ func (m *FS) Open(path string, mode int) (uint64, int) {
 			return 0, errnoFor(err)
 		}
 		if _, ok := m.call().(VersionedBackend); ok {
+			// A prior read may already have the full base of an edit. Only
+			// reuse bytes verified against this writer's fresh content revision.
+			m.mu.Lock()
+			if m.files[fh] == h && h.revisionKnown && !h.loaded && h.isClean() && h.size > 0 && h.size <= cacheBlock && h.size <= int64(h.writeLimit) && h.spool == nil {
+				if data, hit := m.cache.get(fh, 0); hit && int64(len(data)) == h.size && m.fitsMemoryLocked(h, h.size) && contentRevision(data) == h.revision {
+					h.writes[0] = append([]byte(nil), data...)
+					h.loaded = true
+				}
+			}
 			m.cache.invalidate(cleaned)
+			m.mu.Unlock()
 		}
 	}
 	// The kernel has an open handle on this path and will read its attributes
@@ -212,8 +231,13 @@ func (m *FS) Read(path string, buf []byte, off int64, fh uint64) int {
 		// their concatenation if an invalidation separated the samples.
 		current, stamp := m.cache.readVersion(cacheFH)
 		if current == generation {
-			if n > 0 && fh == cacheFH && !t.linked && t.content == nil {
-				return m.finishRead(fh, off, n, t.size, stamp)
+			empty := n == 0 && off == 0 && t.size == 0 && t.kind == node.KindFile
+			if (n > 0 || empty) && fh == cacheFH && !t.linked && t.content == nil {
+				var revision string
+				if off == 0 && int64(n) == t.size && stamp != "" {
+					revision = contentRevision(buf[:n])
+				}
+				return m.finishRead(fh, off, buf[:n], t.size, stamp, revision, current)
 			}
 			return n
 		}
@@ -228,7 +252,8 @@ func (m *FS) Read(path string, buf []byte, off int64, fh uint64) int {
 // the first bytes reached the application. Refuse a different owner stamp,
 // including on retry. A seek, a restart at zero or a completed file ends
 // the sequence. Duplicate watch notifications can change generations alone.
-func (m *FS) finishRead(fh uint64, off int64, n int, size int64, stamp string) int {
+func (m *FS) finishRead(fh uint64, off int64, data []byte, size int64, stamp, revision string, generation uint64) int {
+	n := len(data)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	h := m.files[fh]
@@ -238,8 +263,29 @@ func (m *FS) finishRead(fh uint64, off int64, n int, size int64, stamp string) i
 	if h == nil || !h.readOnly {
 		return n
 	}
+	if m.cache.generation(fh) != generation {
+		return -EIO
+	}
 	if off > 0 && off == h.readEnd && h.readStamp != "" && h.readStamp != stamp {
 		return -EIO
+	}
+	// Only application reads count. A speculative sibling fill must never
+	// authorize a save. A seek or mixed stamp breaks the digest chain.
+	if off == 0 || off != h.readEnd || stamp == "" {
+		h.readDigest = nil
+	}
+	if off == 0 && stamp != "" && int64(n) < size {
+		h.readDigest = sha256.New()
+	}
+	if h.readDigest != nil {
+		h.readDigest.Write(data)
+		if off+int64(n) == size {
+			revision = fmt.Sprintf("%x:%d", h.readDigest.Sum(nil), size)
+			h.readDigest = nil
+		}
+	}
+	if revision != "" {
+		m.editBases.Add(h.path, revision)
 	}
 	h.readEnd, h.readStamp = 0, ""
 	if end := off + int64(n); end < size && stamp != "" {
@@ -314,6 +360,10 @@ func (m *FS) readOnce(t readSnapshot, buf []byte, off int64, fh uint64) int {
 		m.prefetchSmallSiblings(t.path)
 	}
 	unit := m.readChunk()
+	// Match sibling prefetch so a real read can join its in-flight request.
+	if t.size > 0 && t.size <= smallFileLimit {
+		unit = cacheBlock
+	}
 	firstIdx := off / int64(unit)
 	lastIdx := (off + int64(len(requested)) - 1) / int64(unit)
 
@@ -335,26 +385,34 @@ func (m *FS) readOnce(t readSnapshot, buf []byte, off int64, fh uint64) int {
 		took    time.Duration
 		fetched bool
 	}
-	fills := make([]fill, lastIdx-firstIdx+1)
-	sem := make(chan struct{}, m.readConcurrency())
-	var wg sync.WaitGroup
-	for i := range fills {
-		idx := firstIdx + int64(i)
-		if chunk, ok := m.cache.getAt(fh, unit, idx); ok {
-			fills[i].data = chunk
-			continue
-		}
-		wg.Add(1)
-		sem <- struct{}{}
-		go func(slot int, idx int64) {
-			defer wg.Done()
-			defer func() { <-sem }()
-			started := time.Now()
-			data, err := m.fetchChunk(fh, t.path, idx, unit)
-			fills[slot] = fill{data: data, err: err, took: time.Since(started), fetched: true}
-		}(i, idx)
+	fetch := func(idx int64) fill {
+		started := time.Now()
+		data, err := m.fetchChunk(fh, t.path, idx, unit)
+		return fill{data: data, err: err, took: time.Since(started), fetched: true}
 	}
-	wg.Wait()
+	// fetchChunk already checks the cache and shares in-flight reads.
+	// A single unit needs neither a worker nor a semaphore.
+	var fills []fill
+	if firstIdx == lastIdx {
+		fills = []fill{fetch(firstIdx)}
+	} else {
+		fills = make([]fill, lastIdx-firstIdx+1)
+		sem := make(chan struct{}, m.readConcurrency())
+		var wg sync.WaitGroup
+		for i := range fills {
+			idx := firstIdx + int64(i)
+			if chunk, ok := m.cache.getAt(fh, unit, idx); ok {
+				fills[i].data = chunk
+				continue
+			}
+			sem <- struct{}{}
+			wg.Go(func() {
+				defer func() { <-sem }()
+				fills[i] = fetch(idx)
+			})
+		}
+		wg.Wait()
+	}
 
 	total := 0
 	eof := false

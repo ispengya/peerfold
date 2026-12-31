@@ -1,6 +1,7 @@
 package vfs
 
 import (
+	"hash"
 	"io"
 	"log"
 	"os"
@@ -15,25 +16,31 @@ import (
 // openFile is one open handle: the writes it has accumulated but not yet
 // flushed, plus the size and kind it was opened with.
 //
-// Writes accumulate in memory or a local staging file. The wire still carries
-// whole files; publication snapshots remain immutable while new writes arrive.
+// Writes accumulate in memory or a local staging file. Publication snapshots
+// remain immutable while new writes arrive.
 type openFile struct {
-	owner            uint64
-	detached         bool  // a removed ancestor severed this handle
-	readEnd          int64 // next offset in an unfinished sequential read
-	readStamp        string
-	truncateOwner    uint64 // unique held writer associated with an NFS SETATTR
-	committedIno     uint64 // owner replacement acknowledged for this handle
-	directoryEntries []node.Node
-	directoryLoaded  bool
-	linked           bool
-	spool            *os.File
-	spoolDir         string
-	storageErr       error
+	owner                uint64
+	detached             bool  // a removed ancestor severed this handle
+	readEnd              int64 // next offset in an unfinished sequential read
+	readStamp            string
+	readDigest           hash.Hash
+	dirtyStart, dirtyEnd int64
+	fullSnapshot         bool
+	session              uint64
+	truncateOwner        uint64 // unique held writer associated with an NFS SETATTR
+	committedIno         uint64 // owner replacement acknowledged for this handle
+	directoryEntries     []node.Node
+	directoryLoaded      bool
+	linked               bool
+	spool                *os.File
+	spoolDir             string
+	storageErr           error
 	// commitMu orders snapshots and publication for this handle.
 	commitMu         sync.Mutex
 	needsSync        bool
 	conflict         bool
+	journalCleanup   func()
+	failedCommit     *proto.CommitID
 	revision         string
 	revisionKnown    bool
 	recoveredVersion uint64
@@ -139,6 +146,7 @@ func (o *openFile) markFlushed(v uint64) bool {
 	if o.version != v {
 		return false
 	}
+	o.dirtyStart, o.dirtyEnd, o.fullSnapshot = 0, 0, false
 	o.dirtyVersion = v
 	o.dirty = false
 	return true
@@ -158,6 +166,7 @@ func (m *FS) newHandleLocked(path string, kind node.Kind) uint64 {
 	fh := m.nextFh
 	owner, _, _ := strings.Cut(strings.TrimPrefix(path, "/"), "/")
 	m.files[fh] = &openFile{
+		session:    m.session,
 		owner:      m.roots["/"+owner].Ino,
 		path:       path,
 		fh:         fh,
@@ -212,7 +221,11 @@ func (m *FS) flushDurable(fh uint64) int {
 	return m.flushWithDurability(fh, true)
 }
 
-// flushWithDurability uploads one handle's whole buffer and marks it clean.
+type appendBackend interface {
+	AppendConditional(string, io.Reader, bool, string, string, uint64) (proto.NodeJSON, bool, error)
+}
+
+// flushWithDurability publishes one handle's snapshot and marks it clean.
 //
 // It is idempotent, because Fsync, Flush and Release can all arrive for one
 // handle and three whole-file uploads of a 40 MB file is a real cost.
@@ -292,7 +305,7 @@ func (m *FS) flushWithDurability(fh uint64, durable bool) int {
 			return 0
 		}
 	}
-	if m.isDisconnected {
+	if m.isDisconnected || h.session != m.session {
 		// Only a flush with something to send reaches here: a clean handle with
 		// no pending create returned above. That keeps the "an unknown or clean
 		// handle is a success" promise intact -- Release still frees the handle,
@@ -339,11 +352,23 @@ func (m *FS) flushWithDurability(fh uint64, durable bool) int {
 		m.mu.Unlock()
 		return -EIO
 	}
+	if !h.fullSnapshot && h.dirtyEnd > h.dirtyStart {
+		snapshot.patch = &proto.PatchRange{Offset: h.dirtyStart, Length: h.dirtyEnd - h.dirtyStart}
+	}
 	path, version := h.path, h.version
 	expected, known := h.revision, h.revisionKnown
 	c := m.caller
 	m.mu.Unlock()
 
+	operation := newCommitID(h.owner, expected, snapshot.revision, durable)
+	var cleanup func()
+	if _, ok := c.(commitBackend); ok && known && m.opts.RecoveryDir != "" {
+		cleanup, err = stageCommit(m.opts.RecoveryDir, path, operation, snapshot)
+		if err != nil {
+			log.Printf("mount: cannot journal %s: %v", path, err)
+			return -EIO
+		}
+	}
 	started := time.Now()
 	var committed proto.NodeJSON
 	if versioned, ok := c.(interface {
@@ -352,7 +377,21 @@ func (m *FS) flushWithDurability(fh uint64, durable bool) int {
 		if !known {
 			return -EIO
 		}
-		committed, err = versioned.PutConditionalResult(path, snapshot.reader, durable, expected, h.owner)
+		handled := false
+		if backend, ok := c.(commitBackend); ok {
+			committed, handled, err = m.publishSnapshot(backend, h, path, snapshot, operation)
+		}
+		if appender, ok := c.(appendBackend); !handled && err == nil && ok {
+			if suffix, n := snapshot.appendSuffix(expected); suffix != nil {
+				committed, handled, err = appender.AppendConditional(path, suffix, durable, expected, snapshot.revision, h.owner)
+				if handled && err == nil {
+					m.metrics.appendSaved.Add(uint64(n))
+				}
+			}
+		}
+		if !handled && err == nil {
+			committed, err = versioned.PutConditionalResult(path, snapshot.reader, durable, expected, h.owner)
+		}
 	} else if versioned, ok := c.(VersionedBackend); ok {
 		if !known {
 			return -EIO
@@ -363,8 +402,20 @@ func (m *FS) flushWithDurability(fh uint64, durable bool) int {
 	}
 	took := time.Since(started)
 	if err != nil {
+		if cleanup != nil {
+			m.mu.Lock()
+			old := h.journalCleanup
+			h.journalCleanup = cleanup
+			m.mu.Unlock()
+			if old != nil {
+				old()
+			}
+		}
 		log.Printf("mount: flush %s bytes=%d took=%s failed: %v", path, snapshot.size, took, err)
 		return errnoFor(err)
+	}
+	if cleanup != nil {
+		cleanup()
 	}
 	revision := snapshot.revision
 	log.Printf("mount: flush %s bytes=%d took=%s", path, snapshot.size, took)
@@ -399,6 +450,9 @@ func (m *FS) flushWithDurability(fh uint64, durable bool) int {
 			h2.committedIno = committedID
 		}
 		h2.revision, h2.revisionKnown = revision, true
+		if known && revision != "" {
+			m.editBases.Add(path, revision)
+		}
 		h2.markFlushed(version)
 		h2.needsSync = !durable
 		_, versioned := c.(VersionedBackend)
@@ -583,6 +637,28 @@ func (o *openFile) write(off int64, data []byte) int {
 	if code := o.reserveFor(off, len(data)); code != 0 {
 		return code
 	}
+	// Track a conservative envelope of modified bytes. A truncate or an
+	// unknown base forces a complete upload. The owner still verifies both
+	// full revisions before publishing the reconstructed file.
+	lo, hi := off, off+int64(len(data))
+	if o.isClean() && off == 0 && hi == o.size && hi >= 1024 && hi <= cacheBlock && o.spool == nil {
+		if old := o.writes[0]; len(old) == len(data) && contentRevision(old) == o.revision {
+			for lo < hi && old[lo] == data[lo] {
+				lo++
+			}
+			for hi > lo && old[hi-1] == data[hi-1] {
+				hi--
+			}
+		}
+	}
+	if hi > lo {
+		if o.dirtyEnd == 0 {
+			o.dirtyStart = lo
+		} else {
+			o.dirtyStart = min(lo, o.dirtyStart)
+		}
+		o.dirtyEnd = max(hi, o.dirtyEnd)
+	}
 	if o.spool != nil {
 		if _, err := o.spool.WriteAt(data, off); err != nil {
 			o.storageErr = err
@@ -744,6 +820,7 @@ func (o *openFile) truncateTo(size int64) int {
 	if size > int64(o.writeLimit) {
 		return -ENOSPC
 	}
+	o.fullSnapshot = true
 	if o.spool != nil {
 		if err := o.spool.Truncate(size); err != nil {
 			return -ENOSPC

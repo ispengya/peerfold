@@ -8,12 +8,15 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/ispengya/peerfold/internal/errtoken"
 	"github.com/ispengya/peerfold/internal/logging"
 	"github.com/ispengya/peerfold/internal/node"
+	"github.com/ispengya/peerfold/internal/proto"
 )
 
 // FS performs the local filesystem operations the server routes to this
@@ -83,6 +86,15 @@ func (f *FS) rootedPath(share, rel string, follow bool) (*os.Root, string, error
 	if !ok {
 		return nil, "", fmt.Errorf("client: no such share %q", share)
 	}
+	// For ordinary shallow paths the pinned root already anchors the entire
+	// absolute prefix. Recheck each relative component on every operation.
+	// Links and Windows aliases still need the full canonical policy checks.
+	if runtime.GOOS != "windows" && node.ValidRelPath(rel) && strings.Count(rel, "/") <= 3 && plainComponents(root, rel, follow) {
+		if f.shares.Excluded(filepath.Join(configured, rel)) || f.shares.Excluded(filepath.Join(f.realRoot(share), rel)) {
+			return nil, "", tokenForOSError(os.ErrNotExist)
+		}
+		return root, rel, nil
+	}
 	var full string
 	var err error
 	if follow {
@@ -107,6 +119,22 @@ func (f *FS) rootedPath(share, rel string, follow bool) (*os.Root, string, error
 		return nil, "", tokenForOSError(os.ErrNotExist)
 	}
 	return root, name, nil
+}
+
+func plainComponents(root *os.Root, rel string, follow bool) bool {
+	for i := 0; i < len(rel); i++ {
+		if rel[i] == '/' {
+			info, err := root.Lstat(rel[:i])
+			if err != nil || !info.IsDir() {
+				return false
+			}
+		}
+	}
+	if !follow {
+		return true
+	}
+	info, err := root.Lstat(rel)
+	return err == nil && info.Mode()&os.ModeSymlink == 0
 }
 
 // parentRoot pins the destination directory for a whole streamed write. A
@@ -300,7 +328,7 @@ func resolveParent(dir string) (string, error) {
 // means "to the end of the file".
 func (f *FS) ReadAt(share, rel string, off int64, n int) ([]byte, os.FileInfo, error) {
 	for range 3 {
-		data, info, err := f.readRange(share, rel, off, n)
+		data, info, err := f.readRange(share, rel, off, n, false)
 		if !errors.Is(err, errReadChanged) {
 			return data, info, err
 		}
@@ -310,7 +338,7 @@ func (f *FS) ReadAt(share, rel string, off int64, n int) ([]byte, os.FileInfo, e
 
 var errReadChanged = errors.New("client: file changed during read")
 
-func (f *FS) readRange(share, rel string, off int64, n int) ([]byte, os.FileInfo, error) {
+func (f *FS) readRange(share, rel string, off int64, n int, singleLinkOnly bool) ([]byte, os.FileInfo, error) {
 	started := time.Now()
 	var resolved, opened, authorized, read time.Time
 	var links uint32
@@ -362,7 +390,15 @@ func (f *FS) readRange(share, rel string, off int64, n int) ([]byte, os.FileInfo
 	}
 	opened = time.Now()
 	links = metadataLinks(info)
-	if err := f.checkSharedLinks(share, fh, info); err != nil {
+	// A speculative OPEN must never fall into an alias scan if the file
+	// gained a hard link after Lstat. The ordinary READ can authorize it.
+	checkLinks := func(st os.FileInfo) error {
+		if singleLinkOnly {
+			return checkSingleLink(fh, st)
+		}
+		return f.checkSharedLinks(share, fh, st)
+	}
+	if err := checkLinks(info); err != nil {
 		return nil, nil, tokenForOSError(err)
 	}
 
@@ -403,7 +439,7 @@ func (f *FS) readRange(share, rel string, off int64, n int) ([]byte, os.FileInfo
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := f.checkSharedLinks(share, fh, after); err != nil {
+	if err := checkLinks(after); err != nil {
 		return nil, nil, err
 	}
 	end, err := readFileInfo(fh, after)
@@ -520,6 +556,10 @@ func (f *FS) replaceAtomically(share, rel string, sink func(io.Writer) error, ve
 }
 
 func (f *FS) replaceConditional(share, rel string, sink func(io.Writer) error, verify func() error, durable bool, expected *string) error {
+	return f.replaceStream(share, rel, sink, verify, durable, expected, "", nil, nil)
+}
+
+func (f *FS) replaceStream(share, rel string, sink func(io.Writer) error, verify func() error, durable bool, expected *string, resultRevision string, patch *proto.PatchRange, pending *pendingSync) error {
 	parent, base, err := f.parentRoot(share, rel)
 	if err != nil {
 		return err
@@ -555,6 +595,9 @@ func (f *FS) replaceConditional(share, rel string, sink func(io.Writer) error, v
 	// Every failure from here on has to remove the temporary file: a stray
 	// ".name.peerfold.tmp" would be indexed as a file of its own on the next
 	// scan, and the owner never asked for it.
+	if resultRevision != "" {
+		sink = deltaSink(parent, base, *expected, resultRevision, patch, sink)
+	}
 	if err := sink(fh); err != nil {
 		_ = fh.Close()
 		_ = parent.Remove(tmp)
@@ -567,16 +610,22 @@ func (f *FS) replaceConditional(share, rel string, sink func(io.Writer) error, v
 			return fmt.Errorf("client: writing %q: %w", rel, err)
 		}
 	}
-	// Sync before the rename when durability was asked for: a rename that lands
-	// while the bytes are still in a buffer would report a save that a power
-	// loss can turn into a truncated file. An ordinary close does not ask for
-	// it, and skipping two barriers per file is what makes a build of thousands
-	// of small files bearable on Windows.
+	// A returned directory descriptor requires a full device flush after
+	// publication. All other paths sync the staged file here as before.
+	var barrierDir *os.File
 	if durable {
-		if err := fh.Sync(); err != nil {
-			_ = fh.Close()
-			_ = parent.Remove(tmp)
+		barrierDir, err = syncBeforeRename(fh, parent)
+		if err != nil {
+			fh.Close()
+			parent.Remove(tmp)
 			return fmt.Errorf("client: syncing %q: %w", rel, err)
+		}
+		if barrierDir != nil {
+			defer func() {
+				if barrierDir != nil {
+					barrierDir.Close()
+				}
+			}()
 		}
 	}
 	if err := fh.Close(); err != nil {
@@ -622,7 +671,24 @@ func (f *FS) replaceConditional(share, rel string, sink func(io.Writer) error, v
 		_ = parent.Remove(tmp)
 		return fmt.Errorf("client: replacing %q: %w", rel, err)
 	}
-	if durable {
+	if pending != nil && durable {
+		if barrierDir != nil {
+			pending.dir, pending.barrier = barrierDir, true
+			barrierDir = nil
+			return nil
+		}
+		// Windows does not support fsync on directory handles. Retain
+		// syncRoot's platform behavior after the per-file flush there.
+		if runtime.GOOS != "windows" {
+			pending.dir, err = parent.Open(".")
+			return err
+		}
+	}
+	if barrierDir != nil {
+		if err := syncAfterRename(barrierDir); err != nil {
+			return fmt.Errorf("client: syncing published %q: %w", rel, err)
+		}
+	} else if durable {
 		syncRoot(parent)
 	}
 	return nil
@@ -657,7 +723,10 @@ func (f *FS) Create(share, rel string) error {
 		return err
 	}
 	defer parent.Close()
+	// Serialize name reservation with conditional rename, never the upload.
+	f.publishMu.Lock()
 	fh, err := parent.OpenFile(base, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	f.publishMu.Unlock()
 	if err != nil {
 		return tokenForOSError(err)
 	}
@@ -681,7 +750,10 @@ func (f *FS) createFrom(share, rel string, sink func(io.Writer) error, verify fu
 		return err
 	}
 	defer parent.Close()
+	// Serialize name reservation with conditional rename, never the upload.
+	f.publishMu.Lock()
 	fh, err := parent.OpenFile(base, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	f.publishMu.Unlock()
 	if err != nil {
 		return err
 	}

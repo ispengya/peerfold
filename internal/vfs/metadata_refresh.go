@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/ispengya/peerfold/internal/node"
+	"github.com/ispengya/peerfold/internal/proto"
 )
 
 // Only overlapping requests may share an owner sample. A later OPEN must
@@ -38,29 +39,83 @@ type metadataBackend interface {
 	Metadata(string) (node.Node, error)
 }
 
+type openBackend interface {
+	OpenMetadata(string, node.Node, bool) (node.OpenResult, error)
+}
+
+// Interleaved scans can span several directories. During a scan leave disk
+// reads to parallel READs. This history never determines freshness.
+type openHistory struct {
+	recent [8]struct {
+		dir string
+		at  time.Time
+	}
+	next int
+}
+
+func (h *openHistory) scanning(dir string, now time.Time) bool {
+	// A tree search may touch only one small file per directory. A burst
+	// filling the window within 10 ms also indicates an active scan.
+	scan := now.Sub(h.recent[h.next].at) < 10*time.Millisecond
+	for _, r := range h.recent {
+		if r.dir == dir && now.Sub(r.at) < 100*time.Millisecond {
+			scan = true
+			break
+		}
+	}
+	h.recent[h.next].dir, h.recent[h.next].at = dir, now
+	h.next = (h.next + 1) % len(h.recent)
+	return scan
+}
+
+func (m *FS) openHintLocked(path string) (node.Node, bool) {
+	if m.metadata == nil {
+		return node.Node{}, false
+	}
+	if _, pending := m.pendingPaths[path]; pending {
+		return node.Node{}, false
+	}
+	n, ok := m.metadata.Lookup("tree", strings.TrimPrefix(path, "/"))
+	if !ok {
+		return node.Node{}, false
+	}
+	n.Path = path
+	if m.opts.SmallFilePrefetch <= 0 || n.Kind != node.KindFile || n.Nlink != 1 || n.Size <= 0 || n.Size > int64(min(proto.MaxOpenBytes, m.opts.BufferLimit, m.opts.BufferTotal)) {
+		return n, false
+	}
+	dir, _, _ := SplitParent(path)
+	return n, !m.openHistory.scanning(dir, time.Now()) && m.cache.cold(path)
+}
+
 // macOS can serialize OPENs from a process before they reach the server.
 // Bound the entire wait, including pool admission and older servers. Keep
 // the slot and failed flight until the underlying call actually returns.
 // This bounds stuck workers and prevents immediate retries piling up.
 const openProbeTimeout = 1500 * time.Millisecond
 
-func (m *FS) probeOpen(c metadataBackend, path string, f *metadataFlight) (node.Node, error) {
+func (m *FS) probeOpen(c metadataBackend, path string, f *metadataFlight, known node.Node, prefetch bool) (node.OpenResult, error) {
 	select {
 	case m.openProbes <- struct{}{}:
 	default:
-		return node.Node{}, errStr("OPEN metadata busy")
+		return node.OpenResult{}, errStr("OPEN metadata busy")
 	}
 	type result struct {
-		n   node.Node
-		err error
+		open node.OpenResult
+		err  error
 	}
+	m.metrics.openProbes.Add(1)
 	ready := make(chan result)
 	expired := make(chan struct{})
 	go func() {
-		n, err := c.Metadata(path)
+		var r result
+		if backend, ok := c.(openBackend); ok && known.Path != "" {
+			r.open, r.err = backend.OpenMetadata(path, known, prefetch)
+		} else {
+			r.open.Node, r.err = c.Metadata(path)
+		}
 		<-m.openProbes
 		select {
-		case ready <- result{n, err}:
+		case ready <- r:
 		case <-expired:
 			m.mu.Lock()
 			if m.metadataFlights[path] == f {
@@ -71,11 +126,11 @@ func (m *FS) probeOpen(c metadataBackend, path string, f *metadataFlight) (node.
 	}()
 	select {
 	case r := <-ready:
-		return r.n, r.err
+		return r.open, r.err
 	case <-time.After(openProbeTimeout):
 		close(expired)
 		log.Printf("mount: OPEN metadata timeout path=%s after=%s", path, openProbeTimeout)
-		return node.Node{}, errProbeExpired
+		return node.OpenResult{}, errProbeExpired
 	}
 }
 
@@ -108,25 +163,34 @@ func (m *FS) refreshMetadata(path string, mutation bool) int {
 	// which might have observed the pre-mutation object.
 	f := &metadataFlight{done: make(chan struct{})}
 	m.metadataFlights[path] = f
+	var known node.Node
+	var prefetch bool
+	if !mutation {
+		known, prefetch = m.openHintLocked(path)
+	}
 	m.mu.Unlock()
-	var n node.Node
+	var sample node.OpenResult
 	var err error
 	if mutation {
-		n, err = c.Metadata(path)
+		sample.Node, err = c.Metadata(path)
 	} else {
-		n, err = m.probeOpen(c, path, f)
+		sample, err = m.probeOpen(c, path, f, known, prefetch)
 	}
-	n.Path = path
+	sample.Node.Path = path
+	if len(sample.Body) > 0 {
+		m.metrics.openBodies.Add(1)
+		m.metrics.bytes.Add(uint64(len(sample.Body)))
+	}
 	changed := false
 	if err == errProbeExpired {
 		f.code = -EIO
 	} else {
 		m.metadataSync.Lock()
 		m.mu.Lock()
-		f.code, changed = m.installMetadataLocked(f, n, err, mutation)
+		f.code, changed = m.installMetadataLocked(f, sample, err, mutation)
 		m.mu.Unlock()
 		if changed && mutation {
-			m.directories.applyListingEvents([]node.Node{n}, nil)
+			m.directories.applyListingEvents([]node.Node{sample.Node}, nil)
 		}
 		m.metadataSync.Unlock()
 	}
@@ -141,7 +205,8 @@ func (m *FS) refreshMetadata(path string, mutation bool) int {
 
 // The request itself never holds metadataSync or mu. Serialize only the
 // commit with the watcher's replica, directory and content invalidations.
-func (m *FS) installMetadataLocked(f *metadataFlight, n node.Node, err error, mutation bool) (int, bool) {
+func (m *FS) installMetadataLocked(f *metadataFlight, sample node.OpenResult, err error, mutation bool) (int, bool) {
+	n := sample.Node
 	path := n.Path
 	if m.isDisconnected {
 		return -EIO, false
@@ -167,6 +232,11 @@ func (m *FS) installMetadataLocked(f *metadataFlight, n node.Node, err error, mu
 			current.Path = path
 		}
 		if known && current == n {
+			// Only seed an unchanged replica. Otherwise let the invalidation
+			// below retire old handles and fetch fresh bytes on demand.
+			if len(sample.Body) > 0 && len(sample.Body) <= proto.MaxOpenBytes && int64(len(sample.Body)) == n.Size && n.Kind == node.KindFile && n.Nlink == 1 {
+				m.cache.seedSmallFile(path, sample.Body, n.ReadStamp())
+			}
 			return 0, false
 		}
 	}
@@ -185,4 +255,10 @@ func (m *FS) installMetadataLocked(f *metadataFlight, n node.Node, err error, mu
 		delete(m.pendingContent, path)
 	}
 	return 0, true
+}
+
+// RevalidateOpen bridges the interval between an owner-side atomic rename and
+// its watch event. The NFS client uses the OPEN size for mmap and read-ahead.
+func (m *FS) RevalidateOpen(path string) int {
+	return m.refreshMetadata(path, false)
 }

@@ -66,6 +66,13 @@ func (m *FS) CreateWithFlags(path string, mode uint32, access int, exclusive boo
 	if lookupCode == 0 && existing.Nlink > 1 {
 		return 0, -EOPNOTSUPP
 	}
+	m.mu.Lock()
+	observed, _ := m.editBases.Peek(cleaned)
+	session := m.session
+	m.mu.Unlock()
+	if lookupCode == -ENOENT && observed != "" && !exclusive {
+		return 0, -EIO
+	}
 	var created *node.Node
 	if creator, ok := m.call().(interface {
 		CreateFile(string, bool) (node.Node, error)
@@ -94,7 +101,11 @@ func (m *FS) CreateWithFlags(path string, mode uint32, access int, exclusive boo
 	}
 	var revision string
 	versioned, hasVersions := m.call().(VersionedBackend)
-	if hasVersions {
+	if hasVersions && created != nil && created.Kind == node.KindFile && created.Size == 0 {
+		// CREATE (or its EEXIST metadata fallback) observed an empty file.
+		// A later query could adopt someone else's intervening edit as ours.
+		revision = contentRevision(nil)
+	} else if hasVersions {
 		revision, err = versioned.Revision(cleaned)
 		if err != nil {
 			return 0, errnoFor(err)
@@ -105,6 +116,13 @@ func (m *FS) CreateWithFlags(path string, mode uint32, access int, exclusive boo
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if session != m.session || m.isDisconnected {
+		return 0, -EIO
+	}
+	if hasVersions && !exclusive && observed != "" && revision != observed {
+		m.cache.invalidate(cleaned)
+		return 0, -EIO
+	}
 	fh := m.newHandleLocked(cleaned, node.KindFile)
 	h, _ := m.files[fh]
 	h.revision, h.revisionKnown = revision, hasVersions
@@ -163,6 +181,9 @@ func (m *FS) CreateWithFlags(path string, mode uint32, access int, exclusive boo
 	delete(m.events, cleaned)
 	delete(m.localCommits, cleaned)
 	if created != nil {
+		if hasVersions && created.Size == 0 {
+			m.editBases.Add(cleaned, revision)
+		}
 		m.cache.invalidate(cleaned)
 		m.events[cleaned] = *created
 		m.localCommits[cleaned] = *created
@@ -986,6 +1007,7 @@ func (m *FS) Unlink(path string) int {
 	}
 	m.mu.Lock()
 	m.dropHandlesFor(cleaned)
+	m.editBases.Remove(cleaned)
 	// A file this mount created is no longer pending under a name that has
 	// been removed. Without this lookup would go on answering for the deleted
 	// name until the owning client's watcher reported the removal, which is
@@ -1131,7 +1153,8 @@ func (m *FS) Rename(oldPath, newPath string) int {
 	// below settles whether the name exists at all, and the pending table is
 	// consulted too, because a name this mount just created is a real
 	// directory until the owning client reports it.
-	if n, code := m.lookup(newClean); code == 0 && n.Kind == node.KindDir {
+	targetNode, targetCode := m.lookup(newClean)
+	if targetCode == 0 && targetNode.Kind == node.KindDir {
 		return -EISDIR
 	}
 	if _, _, code := m.lookupParent(newClean); code != 0 {
@@ -1145,24 +1168,33 @@ func (m *FS) Rename(oldPath, newPath string) int {
 		if !hasConditional {
 			return -EOPNOTSUPP
 		}
-		source, err := versioned.Revision(oldClean)
+		if targetCode != 0 && targetCode != -ENOENT {
+			return targetCode
+		}
+		targetRevision, err = m.renameTargetRevision(versioned, newClean, targetNode, targetCode == -ENOENT)
 		if err != nil {
 			return errnoFor(err)
 		}
-		target, err := versioned.Revision(newClean)
-		if err != nil {
-			return errnoFor(err)
+		m.mu.Lock()
+		source, observed := m.editBases.Peek(oldClean)
+		m.mu.Unlock()
+		if !observed {
+			source, err = m.renameRevision(versioned, oldClean, sourceNode)
+			if err != nil {
+				return errnoFor(err)
+			}
 		}
-		sourceRevision, targetRevision = &source, &target
+		sourceRevision = &source
 	}
-	// The source's content has to reach the owner before the name does. The
-	// target is flushed as well: its bytes are about to be replaced, and a handle
-	// still holding them would put them back.
+	// Never flush a draft just to immediately overwrite it. Only legacy
+	// backends without conditional rename need the old target flush.
 	if code := m.flushSubtree(oldClean); code != 0 {
 		return code
 	}
-	if code := m.flushPath(newClean); code != 0 {
-		return code
+	if sourceRevision == nil {
+		if code := m.flushPath(newClean); code != 0 {
+			return code
+		}
 	}
 	// Finish all old-path commits before moving the namespace. No save may publish
 	// to the old spelling after this point.
@@ -1171,8 +1203,8 @@ func (m *FS) Rename(oldPath, newPath string) int {
 	m.mu.Lock()
 	// All open writers must agree on the base revision. Map iteration
 	// order must never decide whether a stale editor can replace a file.
-	var openSource, openTarget string
-	var hasSource, hasTarget bool
+	var openSource string
+	var hasSource bool
 	for _, h := range m.files {
 		if h.detached {
 			continue
@@ -1182,14 +1214,12 @@ func (m *FS) Rename(oldPath, newPath string) int {
 		}
 		if !h.readOnly && h.revisionKnown && sourceRevision != nil && (h.path == oldClean || h.path == newClean) {
 			if (h.path == oldClean && hasSource && openSource != h.revision) ||
-				(h.path == newClean && hasTarget && openTarget != h.revision) {
+				(h.path == newClean && *targetRevision != h.revision) {
 				m.mu.Unlock()
 				return -EIO
 			}
 			if h.path == oldClean {
 				openSource, hasSource = h.revision, true
-			} else {
-				openTarget, hasTarget = h.revision, true
 			}
 		}
 		if (h.path == oldClean || strings.HasPrefix(h.path, oldClean+"/") || h.path == newClean) && !h.isClean() {
@@ -1201,9 +1231,6 @@ func (m *FS) Rename(oldPath, newPath string) int {
 
 	if hasSource {
 		sourceRevision = &openSource
-	}
-	if hasTarget {
-		targetRevision = &openTarget
 	}
 	if sourceRevision != nil {
 		size, err := proto.RevisionSize(*sourceRevision)
@@ -1246,10 +1273,7 @@ func (m *FS) Rename(oldPath, newPath string) int {
 	//
 	// A handle on the source keeps its buffer: it holds the very bytes the source
 	// name now carries. A handle on the target loses its buffer, because the file
-	// it described has just been replaced -- the target's own writes were flushed
-	// above, so nothing is lost by discarding them locally, and keeping them would
-	// put the old content back on the next flush. Its cached chunks go with the
-	// buffer for the same reason: they are the replaced file's bytes.
+	// it described has just been replaced. Only discard clean buffers.
 	//
 	// The target handle is left clean rather than marked dirty, so a later read
 	// fetches the new file from the owner instead of materialising an empty
@@ -1341,6 +1365,10 @@ func (m *FS) Rename(oldPath, newPath string) int {
 			m.pendingUploaded[newClean+strings.TrimPrefix(p, oldClean)] = size
 			delete(m.pendingUploaded, p)
 		}
+	}
+	if sourceRevision != nil {
+		m.editBases.Remove(oldClean)
+		m.editBases.Add(newClean, *sourceRevision)
 	}
 	m.renameMetadataLocked(oldClean, newClean, sourceNode)
 	m.directories.invalidateListings(oldClean)

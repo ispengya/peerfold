@@ -4,6 +4,9 @@
 package node
 
 import (
+	"encoding/base64"
+	"encoding/binary"
+	"fmt"
 	"path/filepath"
 	"strings"
 )
@@ -62,6 +65,37 @@ type Node struct {
 	Size  int64
 	Mode  uint32
 	Mtime int64
+}
+
+// ReadStamp identifies a sampled file for range reads. Conditional writes
+// require a separate full-content revision.
+func (n Node) ReadStamp() string {
+	return fmt.Sprintf("stat:%x:%x:%x:%x:%x", n.Dev, n.Ino, n.Size, n.Mtime, n.Ctime)
+}
+
+// AttributeKey encodes all attributes except Path, already in the request.
+// A range stamp alone omits mode, ownership and link count.
+func (n Node) AttributeKey() string {
+	var buf [58]byte
+	b := buf[:0]
+	for _, v := range [...]uint64{n.Dev, n.Ino, uint64(n.Ctime), uint64(n.Mtime), uint64(n.Size)} {
+		b = binary.BigEndian.AppendUint64(b, v)
+	}
+	for _, v := range [...]uint32{n.Uid, n.Gid, n.Nlink, n.Mode} {
+		b = binary.BigEndian.AppendUint32(b, v)
+	}
+	b = append(b, byte(n.Kind))
+	if n.NoUnixOwner {
+		b = append(b, 1)
+	}
+	return base64.RawStdEncoding.EncodeToString(b)
+}
+
+// OpenResult carries fresh attributes and, optionally, the complete contents
+// of that same file. A nil body means the reader must use normal ranged IO.
+type OpenResult struct {
+	Node Node
+	Body []byte
 }
 
 // SplitFirst splits a slash-separated path into its first element and the rest.

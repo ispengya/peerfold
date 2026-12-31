@@ -8,6 +8,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+
+	"github.com/ispengya/peerfold/internal/proto"
 )
 
 func newSpool(dir string) (*os.File, error) {
@@ -74,6 +76,16 @@ func (m *FS) prepareBufferLocked(h *openFile, projected int64) error {
 	if h.spoolDir == "" || h.spool != nil {
 		return nil
 	}
+	if projected < 0 || projected > (1<<62)-1 {
+		return fmt.Errorf("write size overflow")
+	}
+	if m.fitsMemoryLocked(h, projected) {
+		return nil
+	}
+	return h.spill()
+}
+
+func (m *FS) fitsMemoryLocked(h *openFile, projected int64) bool {
 	var total int64
 	for _, other := range m.files {
 		if other == h || other.spool != nil {
@@ -93,21 +105,42 @@ func (m *FS) prepareBufferLocked(h *openFile, projected int64) error {
 	}
 	// Reserve geometric-growth headroom instead of accounting only slice length.
 	if projected < 0 || projected > (1<<62)-1 {
-		return fmt.Errorf("write size overflow")
+		return false
 	}
 	reserve := projected * 2
-	if projected > int64(threshold) || total+reserve > int64(budget) {
-		return h.spill()
-	}
-	return nil
+	return projected <= int64(threshold) && reserve <= int64(budget)-total
 }
 
 type fileSnapshot struct {
-	body     []byte
-	reader   io.ReadSeeker
+	patch  *proto.PatchRange
+	body   []byte
+	reader interface {
+		io.ReadSeeker
+		io.ReaderAt
+	}
 	file     *os.File
 	size     int64
 	revision string
+}
+
+// Verify the prefix on the immutable snapshot, outside FS.mu. ReadAt and
+// SectionReader leave the whole-file reader at zero for older peers.
+func (s *fileSnapshot) appendSuffix(expected string) (io.Reader, int64) {
+	n, err := proto.RevisionSize(expected)
+	if err != nil || n < 1024 || n >= s.size {
+		return nil, 0
+	}
+	if s.file == nil {
+		if contentRevision(s.body[:n]) != expected {
+			return nil, 0
+		}
+		return bytes.NewReader(s.body[n:]), n
+	}
+	hash := sha256.New()
+	if _, err := io.CopyN(hash, io.NewSectionReader(s.file, 0, n), n); err != nil || fmt.Sprintf("%x:%d", hash.Sum(nil), n) != expected {
+		return nil, 0
+	}
+	return io.NewSectionReader(s.file, n, s.size-n), n
 }
 
 func (s *fileSnapshot) close() { discardSpool(s.file) }

@@ -399,6 +399,22 @@ func (c *Conn) SendReply(head Envelope, data []byte) error {
 	if c.werr != nil {
 		return c.werr
 	}
+	// Attribute-only checks and write acknowledgements have an empty stream. Keep
+	// all three frames in one write to the underlying connection.
+	if len(data) == 0 && len(payload) <= 4096 {
+		delete(c.compressSkip, head.ID)
+		frame := make([]byte, 0, 3*frameHeaderLen+2*len(payload)+dataHeaderLen)
+		frame = append(frame, byte(FrameControl))
+		frame = binary.BigEndian.AppendUint32(frame, uint32(len(payload)))
+		frame = append(frame, payload...)
+		control := frame
+		frame = append(frame, byte(FrameData))
+		frame = binary.BigEndian.AppendUint32(frame, dataHeaderLen)
+		frame = binary.BigEndian.AppendUint64(frame, head.ID)
+		frame = append(frame, control...)
+		c.werr = writeCompleteFrame(c.rw, frame)
+		return c.werr
+	}
 	if err := WriteFrame(c.rw, FrameControl, payload); err != nil {
 		c.werr = err
 		return err

@@ -37,3 +37,20 @@ Linux 挂载适配器仍需 FUSE3 编译依赖，运行全量测试时使用 `-t
 - 构建测试覆盖软硬链接、300 文件 npm 离线安装和重装、Maven 全量和增量构建及 JAR 执行。
 
 只运行一项可用 ./tests/nfs4/run.sh -run TestDarwinNFS4GitHidden。常规测试不创建真实挂载。详见 [Mac 挂载记录](../reports/macos-fskit-issues.md)、[Git 元数据副本](../reports/git-metadata.md)及[性能与一致性](../reports/metadata-performance.md)。
+
+## 共享层批量读写与故障注入
+
+统一入口会运行[批量读写测试](../../tests/e2e/shared_workload_test.go)。单独压测时可在仓库根目录运行以下开发测试。
+
+```sh
+PEERFOLD_BULK_FILES=1000 go run ./tools/test -count=1 -v -run 'TestBulkConditionalEdits|TestConcurrentAttributeBatches|TestConcurrentMountRevalidation' ./internal/e2e
+```
+
+文件数为每组数量，范围 1 至 10,000，默认 100。每组使用独立的临时目录、共享端、服务器和连接池。8 个工作线程修改文件，逐个同步、关闭并从共享端磁盘读回核对。日志记录整批用时、单文件 P50 和 P95、增量正文大小、合并的目录同步次数。属性复核另测连接池请求数和挂载核心实际并发读取结果。
+
+- [保存冲突和断线重连](../../tests/e2e/bulk_edit_test.go)覆盖直接保存、截断、临时文件替换、未关写句柄和已关读句柄的草稿。
+- [回包丢失与增量输入校验](../../tests/e2e/shared_workload_test.go)在真实写入完成后丢弃返回值，分别检查回执有效和原机再次编辑。还验证非法增量不会发布。
+- [中断恢复](../../tests/vfs/journal_test.go)让子进程写完待确认记录后退出，检查启动导出、重复启动、正文损坏和不重放。
+- [目录同步](../../tests/client/sync_queue_test.go)注入阻塞和同步失败，检查确认时机、错误传播、目录和屏障边界。
+
+结果解读和平台范围见[共享层批量读写验证](../reports/shared-bulk-commits.md)。

@@ -486,3 +486,28 @@ func TestReplacingDirectoryPrunesOldDescendants(t *testing.T) {
 		}
 	}
 }
+
+func TestSmallFileHintsTrackChanges(t *testing.T) {
+	ix := new(index.Index)
+	linked := file("S/link", 1)
+	linked.Nlink = 2
+	ix.Apply("tree", []node.Node{dir("S"), file("S/b", 1), file("S/a", 2), file("S/large", 3), file("S/empty", 0), linked})
+	paths := ix.SmallFilePaths("tree", "S", 2)
+	if fmt.Sprint(paths) != "[S/a S/b]" {
+		t.Fatal(paths)
+	}
+	if got := ix.SmallFilePaths("tree", "S", 1); fmt.Sprint(got) != "[S/b]" {
+		t.Fatal(got)
+	}
+	ix.Apply("tree", []node.Node{file("S/a", 4)})
+	if got := ix.SmallFilePaths("tree", "S", 2); fmt.Sprint(got) != "[S/b]" {
+		t.Fatal(got)
+	}
+	ix.Remove("tree", "S/b")
+	if got := ix.SmallFilePaths("tree", "S", 2); len(got) != 0 {
+		t.Fatal(got)
+	}
+	if fmt.Sprint(paths) != "[S/a S/b]" {
+		t.Fatal("mutated hints during prefetch", paths)
+	}
+}

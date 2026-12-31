@@ -144,6 +144,15 @@ func (m *FS) adopt(c Backend) {
 	clear(m.pendingUploaded)
 	m.lastSeq = 0
 	clear(m.localCommits)
+	m.session++
+	// Keep the digests of completed reads. An editor may have closed the
+	// descriptor before the disconnect and still hold the draft. These
+	// digests can only reject writes, never validate cached reads.
+	for _, h := range m.files {
+		h.readDigest = nil
+		h.readEnd = 0
+		h.readStamp = ""
+	}
 	m.mu.Unlock()
 
 	// The old connection is finished: its watch loop has been stopped, and the

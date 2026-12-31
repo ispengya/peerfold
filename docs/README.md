@@ -15,6 +15,7 @@
 
 ## 开发与测试
 
+- [现阶段改造总则](./development/mount-principles.md) · Agent 批量读写的一致性和性能验收
 - [架构与开发](./development/architecture.md) · [源码构建](./cli.md#从源码安装与构建) · [桌面端构建与发布](./development/desktop.md) · [测试说明](./development/testing.md)
 - [挂载与读写机制](./cli.md#性能与当前边界) · [macOS 挂载实测](./reports/macos-fskit-issues.md) · [配图说明](./development/illustration.md)
 

@@ -11,30 +11,7 @@ func (m *FS) CommittedInode(fh uint64) uint64 {
 	return 0
 }
 
-// RevalidateOpen bridges the interval between an owner-side atomic rename and
-// its watch event. The NFS client uses the OPEN size for mmap and read-ahead.
-func (m *FS) RevalidateOpen(path string) int {
-	return m.refreshMetadata(path, false)
-}
-
-// SetattrTruncate associates go-nfs's temporary O_WRONLY descriptor with
-// the held NFS open. Without a unique writer, preserve all preconditions.
-func (m *FS) SetattrTruncate(fh uint64) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	h := m.files[fh]
-	if h == nil {
-		return
-	}
-	var writer uint64
-	for id, other := range m.files {
-		if other.detached || id == fh || other.path != h.path || other.readOnly {
-			continue
-		}
-		if writer != 0 || !other.isClean() || !other.revisionKnown || other.revision != h.revision {
-			return
-		}
-		writer = id
-	}
-	h.truncateOwner = writer
+// OpenForTruncate is go-nfs's temporary O_WRONLY descriptor for SETATTR.
+func (m *FS) OpenForTruncate(path string) (uint64, int) {
+	return m.openFile(path, OReadWrite, true)
 }

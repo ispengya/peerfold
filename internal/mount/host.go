@@ -254,6 +254,11 @@ func (h *cgofuseHost) Statfs(path string, st *fuse.Statfs_t) int {
 // for the handle alone and do not for the pair.
 func (h *cgofuseHost) Open(path string, flags int) (int, uint64) {
 	h.trace("Open", path, fmt.Sprintf("flags=%#x", flags))
+	if isReadOnlyFlags(flags) == OReadOnly {
+		if code := h.m.RevalidateOpen(path); code != 0 {
+			return code, noHandle
+		}
+	}
 	handle, code := h.m.Open(path, isReadOnlyFlags(flags))
 	h.trace("Open", path, fmt.Sprintf("status=%d handle=%d", code, failureHandle(code, handle)))
 	if handle == 0 {

@@ -145,3 +145,60 @@ func TestOpenRejectsPreviousSession(t *testing.T) {
 		t.Fatal("previous session overwrote replica")
 	}
 }
+
+type delayedOpenBody struct{ *blockedMetadata }
+
+func (b delayedOpenBody) OpenMetadata(path string, _ node.Node, _ bool) (node.OpenResult, error) {
+	close(b.started)
+	<-b.release
+	return node.OpenResult{Node: node.Node{Path: path, Size: 3, Ino: 11, Nlink: 1}, Body: []byte("old")}, nil
+}
+
+func TestOpenBodyDiscardedAfterInvalidation(t *testing.T) {
+	const p = "/owner/S/slow"
+	b := delayedOpenBody{newBlockedMetadata()}
+	b.nodes[2].Nlink = 1
+	b.nodes[2].Size = 3
+	m := New(b, DefaultOptions())
+	defer m.Close()
+	if err := m.SyncMetadata(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan int, 1)
+	go func() { done <- m.RevalidateOpen(p) }()
+	select {
+	case <-b.started:
+	case <-time.After(time.Second):
+		t.Fatal("OPEN did not request a body")
+	}
+	// Even identical attributes can accompany an explicit content invalidation.
+	m.applyEvent(Batch{Seq: 2, Nodes: []node.Node{b.nodes[2]}})
+	close(b.release)
+	if code := <-done; code != 0 || m.cache.total() != 0 {
+		t.Fatalf("stale OPEN result: code=%d bytes=%d", code, m.cache.total())
+	}
+}
+
+func TestOpenHistoryInterleavedDirectories(t *testing.T) {
+	var history openHistory
+	now := time.Now()
+	for _, d := range []string{"a", "b", "c", "d"} {
+		if history.scanning(d, now) {
+			t.Fatal("unexpected scan", d)
+		}
+	}
+	for _, d := range []string{"a", "b", "c", "d"} {
+		if !history.scanning(d, now.Add(time.Millisecond)) {
+			t.Fatal("missed scan", d)
+		}
+	}
+	if !history.scanning("next", now.Add(2*time.Millisecond)) {
+		t.Fatal("missed cross-directory scan")
+	}
+	if history.scanning("other", now.Add(30*time.Millisecond)) {
+		t.Fatal("sparse read considered part of burst")
+	}
+	if history.scanning("a", now.Add(time.Second)) {
+		t.Fatal("idle scan persisted")
+	}
+}

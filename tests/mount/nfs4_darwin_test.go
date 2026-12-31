@@ -3,6 +3,7 @@ package mount
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -73,6 +74,13 @@ func (c *delayedReadCaller) ReadStamped(path string, off int64, n int) ([]byte, 
 		<-c.resume
 	}
 	return c.viewerCaller.ReadStamped(path, off, n)
+}
+
+// Keep the two failure injection points independent even when small files
+// would normally arrive in the OPEN reply.
+func (c *delayedReadCaller) OpenMetadata(path string, _ node.Node, _ bool) (node.OpenResult, error) {
+	n, err := c.Metadata(path)
+	return node.OpenResult{Node: n}, err
 }
 
 func (c *delayedReadCaller) Metadata(path string) (node.Node, error) {
@@ -304,5 +312,83 @@ func TestDarwinNFS4WriteAndReconnect(t *testing.T) {
 		must(err)
 	case <-time.After(5 * time.Second):
 		t.Fatal("external unmount not detected")
+	}
+}
+
+// Alternate the active mount between batches without waiting for watch
+// delivery. Each close must be visible on disk and after the next handoff.
+func TestDarwinNFS4AlternatingEditors(t *testing.T) {
+	requireNFS(t)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	root := t.TempDir()
+	const count = 50
+	names := make([]string, count)
+	for i := range names {
+		names[i] = fmt.Sprintf("file%03d.txt", i)
+		must(os.WriteFile(filepath.Join(root, names[i]), []byte("start\n"), 0600))
+	}
+	s := server.New("127.0.0.1:0")
+	if s.Addr() == nil {
+		t.Fatal("bind")
+	}
+	go s.Serve()
+	defer s.Close()
+	addr := s.Addr().String()
+	shares, err := client.NewShares([]string{"S=" + root}, nil)
+	must(err)
+	owner, err := client.Dial(client.Options{Server: addr, Name: "owner", Shares: shares})
+	must(err)
+	defer owner.Close()
+	watch, err := owner.StartSync()
+	must(err)
+	defer watch.Close()
+	base := t.TempDir()
+	check := func(p, want string) {
+		t.Helper()
+		data, err := os.ReadFile(p)
+		must(err)
+		if string(data) != want {
+			t.Fatalf("%s: got %q want %q", p, data, want)
+		}
+	}
+	want := "start\n"
+	for turn, label := range []string{"first", "second", "first", "second", "first"} {
+		func() {
+			point := filepath.Join(base, label)
+			v, err := viewer.DialMount(addr, label, point)
+			must(err)
+			stop := mountWithCaller(t, point, NewPooledViewerCaller(v, 4))
+			defer stop()
+			remote := filepath.Join(point, "owner", "S")
+			writer := remote
+			if turn == 2 {
+				writer = root
+			}
+			line := fmt.Sprintf("turn %d\n", turn)
+			for _, name := range names {
+				p := filepath.Join(writer, name)
+				check(p, want)
+				if turn%2 == 0 {
+					f, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0600)
+					must(err)
+					_, err = f.WriteString(line)
+					closeErr := f.Close()
+					must(err)
+					must(closeErr)
+				} else {
+					must(os.WriteFile(p+".tmp", []byte(want+line), 0600))
+					must(os.Rename(p+".tmp", p))
+				}
+				for _, dir := range []string{root, remote} {
+					check(filepath.Join(dir, name), want+line)
+				}
+			}
+			want += line
+		}()
 	}
 }

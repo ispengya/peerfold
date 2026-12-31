@@ -155,6 +155,8 @@ func (fs *nfsFS) OpenFile(p string, flags int, mode os.FileMode) (billy.File, er
 			}
 		}
 		fh, code = fs.m.CreateWithFlags(p, uint32(mode.Perm()), OReadWrite, flags&os.O_EXCL != 0)
+	case flags == os.O_WRONLY:
+		fh, code = fs.m.OpenForTruncate(p)
 	case flags&(os.O_WRONLY|os.O_RDWR) != 0:
 		fh, code = fs.m.Open(p, OReadWrite)
 	default:
@@ -162,9 +164,6 @@ func (fs *nfsFS) OpenFile(p string, flags int, mode os.FileMode) (billy.File, er
 	}
 	if code != 0 {
 		return nil, nfsError(code)
-	}
-	if flags == os.O_WRONLY {
-		fs.m.SetattrTruncate(fh)
 	}
 	f := &nfsFile{m: fs.m, p: p, fh: fh}
 	if flags&os.O_TRUNC != 0 {

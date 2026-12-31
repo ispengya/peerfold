@@ -148,7 +148,12 @@ func (p *ConnPool) ExtraTime(path, which string, value proto.FileTime) error {
 // Metadata returns the owner's current attributes, using the same bounded read
 // protocol as content without requesting file bytes.
 func (v *Viewer) Metadata(path string) (node.Node, error) {
-	var result node.Node
+	r, err := v.openMetadata(path, node.Node{}, false)
+	return r.Node, err
+}
+
+func (v *Viewer) openMetadata(path string, known node.Node, prefetch bool) (node.OpenResult, error) {
+	var result node.OpenResult
 	if err := v.require(proto.CapMetadataSnapshot); err != nil {
 		return result, err
 	}
@@ -157,8 +162,16 @@ func (v *Viewer) Metadata(path string) (node.Node, error) {
 		return result, err
 	}
 	err = v.stream(func() error {
-		body, _ := json.Marshal(proto.ReadBody{Client: client, Path: rest, MetadataOnly: true, N: 0})
-		id, err := v.send(proto.KindRead, body)
+		var key string
+		if !prefetch && known.Path == "/"+path {
+			key = known.AttributeKey()
+		}
+		body, _ := json.Marshal(proto.ReadBody{Client: client, Path: rest, MetadataOnly: true, WithSmallFile: prefetch, IfAttributes: key})
+		kind, want := proto.KindRead, proto.KindReadOK
+		if key != "" && v.pc.Supports(proto.CapProbe) {
+			kind, want = proto.KindProbe, proto.KindProbeOK
+		}
+		id, err := v.send(kind, body)
 		if err != nil {
 			return err
 		}
@@ -166,36 +179,60 @@ func (v *Viewer) Metadata(path string) (node.Node, error) {
 		if err != nil {
 			return err
 		}
-		if head.ID != id || head.Kind != proto.KindReadOK {
+		if head.ID != id || head.Kind != want {
 			return fmt.Errorf("invalid metadata response")
 		}
-		if _, err := v.readContent(id); err != nil {
-			return err
-		}
-		tail, err := v.recv(callTimeout)
-		if err != nil {
-			return err
-		}
-		if tail.ID != id || tail.Kind != proto.KindReadOK {
-			return fmt.Errorf("invalid metadata closing response")
+		var data []byte
+		if kind == proto.KindRead {
+			data, err = v.readContentLimited(id, proto.MaxOpenBytes)
+			if err != nil {
+				return err
+			}
+			tail, err := v.recv(callTimeout)
+			if err != nil {
+				return err
+			}
+			if tail.ID != id || tail.Kind != want {
+				return fmt.Errorf("invalid metadata closing response")
+			}
+			if head.Err == "" {
+				head.Err = tail.Err
+			}
 		}
 		if head.Err != "" {
 			return businessError(head.Err)
 		}
-		if tail.Err != "" {
-			return businessError(tail.Err)
+		if head.Revision == proto.AttributesUnchanged {
+			if key == "" || len(data) != 0 || len(head.Body) != 0 {
+				return fmt.Errorf("unexpected unchanged metadata for %q", path)
+			}
+			result.Node = known
+			result.Node.Path = rest
+			return nil
 		}
 		var n proto.NodeJSON
 		if err := json.Unmarshal(head.Body, &n); err != nil {
 			return err
 		}
-		result = nodeJSONToNodes([]proto.NodeJSON{n})[0]
+		if n.Path != rest || n.Kind > uint8(node.KindSymlink) || n.Size < 0 || (kind == proto.KindProbe && head.Revision != "") {
+			return fmt.Errorf("invalid metadata for %q", path)
+		}
+		result.Node = nodeJSONToNodes([]proto.NodeJSON{n})[0]
+		if len(data) != 0 {
+			if !prefetch || result.Node.Kind != node.KindFile || n.Nlink != 1 || int64(len(data)) != n.Size || head.Revision != result.Node.ReadStamp() {
+				return fmt.Errorf("invalid metadata content for %q", path)
+			}
+			result.Body = data
+		}
 		return nil
 	})
 	return result, err
 }
 
 func (v *Viewer) CreateFile(path string, exclusive bool) (node.Node, error) {
+	if err := v.require(proto.CapConditionalWrite); err != nil {
+		return node.Node{}, err
+	}
 	var result proto.NodeJSON
 	err := v.stream(func() error {
 		return v.putBodyResult(path, strings.NewReader(""), proto.WriteModeCreate, proto.WriteDurabilityRelaxed, nil, &result, 0)
@@ -222,19 +259,31 @@ func (v *Viewer) Chmod(path string, mode uint32) error {
 }
 
 func (p *ConnPool) Metadata(path string) (node.Node, error) {
+	r, err := p.OpenMetadata(path, node.Node{}, false)
+	return r.Node, err
+}
+
+// OpenMetadata uses the same admission limits for probes with and without data.
+func (p *ConnPool) OpenMetadata(path string, known node.Node, prefetch bool) (node.OpenResult, error) {
+	if !prefetch && known.Path == "/"+path && p.primary != nil && p.primary.pc != nil && p.primary.pc.Supports(proto.CapBatchProbe) {
+		return p.queueProbe(path, known)
+	}
+	return p.singleMetadata(path, known, prefetch)
+}
+func (p *ConnPool) singleMetadata(path string, known node.Node, prefetch bool) (node.OpenResult, error) {
 	select {
 	case p.metadataSlots <- struct{}{}:
 		defer func() { <-p.metadataSlots }()
 	case <-p.done:
-		return node.Node{}, ErrPoolClosed
+		return node.OpenResult{}, ErrPoolClosed
 	case <-time.After(500 * time.Millisecond):
-		return node.Node{}, fmt.Errorf("viewer: metadata requests busy")
+		return node.OpenResult{}, fmt.Errorf("viewer: metadata requests busy")
 	}
 	v, err := p.acquire()
 	if err != nil {
-		return node.Node{}, err
+		return node.OpenResult{}, err
 	}
-	n, err := v.Metadata(path)
+	n, err := v.openMetadata(path, known, prefetch)
 	p.release(v, err)
 	return n, err
 }
@@ -255,4 +304,30 @@ func (p *ConnPool) Chmod(path string, mode uint32) error {
 	err = v.Chmod(path, mode)
 	p.release(v, err)
 	return err
+}
+
+// AppendConditional returns handled=false only when a peer explicitly lacks
+// the mode. Timeouts, conflicts and uncertain acknowledgements must never
+// cause a second publication.
+func (p *ConnPool) AppendConditional(path string, r io.Reader, durable bool, expected, result string, owner uint64) (proto.NodeJSON, bool, error) {
+	var ack proto.NodeJSON
+	v, err := p.acquire()
+	if err != nil {
+		return ack, true, err
+	}
+	defer func() { p.release(v, err) }()
+	if !v.pc.Supports(proto.CapAppend) || !v.pc.Supports(proto.CapConditionalWrite) {
+		return ack, false, nil
+	}
+	durability := proto.WriteDurabilityRelaxed
+	if durable {
+		durability = proto.WriteDurabilityDurable
+	}
+	err = v.stream(func() error {
+		return v.sendPut(path, r, proto.WriteModeAppend, durability, &expected, &ack, owner, result)
+	})
+	if remote, ok := err.(*remoteError); ok && remote.message == "write to "+path+": "+proto.AppendUnavailable {
+		return ack, false, nil
+	}
+	return ack, true, err
 }

@@ -32,7 +32,11 @@ const (
 	// connection and are otherwise the same shape: an answer carries no body, but
 	// neither does a request whose body failed to encode.
 	KindReadOK = "read_ok"
-	KindWrite  = "write"
+	// A conditional metadata probe uses ReadBody but has just one reply
+	// control frame, even on error. It never starts a content stream.
+	KindProbe   = "probe"
+	KindProbeOK = "probe_ok"
+	KindWrite   = "write"
 	// KindWriteOK is a client's answer to a write request. Every write — put,
 	// create, mkdir, remove, rename — is answered with this one kind, because
 	// the answer carries nothing but "it worked" or the reason it did not, and
@@ -70,9 +74,7 @@ const (
 	KindByeOK = "bye_ok"
 )
 
-// Write-body modes. A whole-file write-back either replaces what is there or
-// refuses to touch a name that is already taken, and those are the only two
-// things a "put this file" request can mean.
+// Unknown modes must be rejected before publication.
 const (
 	// WriteModePut replaces the target, creating it if it is absent. This is
 	// what `peerfold put` sends.
@@ -81,6 +83,11 @@ const (
 	// --exclusive`, for a caller that must not clobber a file it did not know
 	// was there.
 	WriteModeCreate = "create"
+	// A distinct mode prevents older peers from treating a suffix as a whole file.
+	WriteModePatch    = "patch-conditional"
+	CommitUnavailable = "owner does not support verified-commit-v1"
+	WriteModeAppend   = "append-conditional"
+	AppendUnavailable = "owner does not support append-conditional"
 )
 
 // Roles a client declares in its hello. A viewer dials in to observe the
@@ -198,21 +205,50 @@ type ListOKBody struct {
 	Nodes []NodeJSON `json:"nodes"`
 }
 
+// MaxOpenBytes bounds the optional complete file attached to an OPEN probe.
+const MaxOpenBytes = 16 << 10
+const AttributesUnchanged = "attributes-unchanged"
+
 // ReadBody asks the owning client for a byte range of a file.
 type ReadBody struct {
-	MetadataOnly bool   `json:"metadata_only,omitempty"`
-	LinkTarget   bool   `json:"link_target,omitempty"`
-	VersionOnly  bool   `json:"version_only,omitempty"`
-	Client       string `json:"client"`
-	Path         string `json:"path"`
-	Off          int64  `json:"off"`
+	Probes  []AttributeProbe `json:"probes,omitempty"`
+	Receipt *CommitID        `json:"receipt,omitempty"`
+	// Older owners ignore this hint and send full attributes.
+	IfAttributes string `json:"if_attributes,omitempty"`
+	// WithSmallFile is a hint on a metadata query. Older owners ignore it
+	// and return the usual empty data stream. N remains zero for those peers.
+	WithSmallFile bool   `json:"with_small_file,omitempty"`
+	MetadataOnly  bool   `json:"metadata_only,omitempty"`
+	LinkTarget    bool   `json:"link_target,omitempty"`
+	VersionOnly   bool   `json:"version_only,omitempty"`
+	Client        string `json:"client"`
+	Path          string `json:"path"`
+	Off           int64  `json:"off"`
 	// N is the largest number of bytes wanted, or negative for "to the end of
 	// the file". It is an int rather than an int64 because it reaches the
 	// owner's filesystem layer as a count, not an offset.
 	N int `json:"n"`
 }
 
-// WriteBody announces a whole-file write-back to the owning client. Content
+// ValidProbe also makes it safe to forward the body as a legacy read.
+func (b ReadBody) ValidProbe() bool {
+	if len(b.Probes) > 0 {
+		if len(b.Probes) > MaxProbes || b.Path != "" || b.IfAttributes != "" {
+			return false
+		}
+		for _, p := range b.Probes {
+			if p.Path == "" || len(p.Path) > 4096 || p.Key == "" || len(p.Key) > 128 {
+				return false
+			}
+		}
+	} else if b.Path == "" || b.IfAttributes == "" {
+		return false
+	}
+	return b.Client != "" && b.Receipt == nil && b.MetadataOnly &&
+		!b.WithSmallFile && !b.LinkTarget && !b.VersionOnly && b.Off == 0 && b.N == 0
+}
+
+// WriteBody announces a write-back to the owning client. Content
 // follows as a data stream on the same ID, exactly as a read's content does, so
 // a put does not have to fit in one frame.
 //
@@ -220,12 +256,14 @@ type ReadBody struct {
 // it into a share name and a path within that share the same way it does for a
 // read.
 //
-// Mode is one of the WriteMode values, and it is a single word rather than a
-// boolean because there is no sensible default: a caller has to say whether it
-// means "make this the file's content" or "make this file, and only if it is
-// not already there".
+// Mode distinguishes a complete replacement, exclusive create and verified
+// suffix or range updates.
 type WriteBody struct {
-	ExpectedOwner uint64 `json:"expected_owner,omitempty"`
+	Operation string      `json:"operation,omitempty"`
+	Patch     *PatchRange `json:"patch,omitempty"`
+	// Binds the complete output for append, patch and verified commits.
+	ResultRevision string `json:"result_revision,omitempty"`
+	ExpectedOwner  uint64 `json:"expected_owner,omitempty"`
 	// A non-nil expected revision requires conditional publication. Empty
 	// requires the destination to be absent. Omission preserves CLI overwrite.
 	ExpectedRevision *string `json:"expected_revision,omitempty"`
@@ -242,6 +280,10 @@ type WriteBody struct {
 
 const (
 	CapMetadataSnapshot = "metadata-snapshot-v1"
+	CapBatchProbe       = "batch-probe-v1"
+	CapCommit           = "verified-commit-v1"
+	CapProbe            = "attribute-probe-v1"
+	CapAppend           = "append-conditional-v1"
 	CapConditionalWrite = "conditional-write-v1"
 	CapChtimes          = "chtimes-v1"
 	CapResync           = "resync-v1"
@@ -251,7 +293,7 @@ const (
 )
 
 func Capabilities() []string {
-	return []string{CapMetadataSnapshot, CapConditionalWrite, CapChtimes, CapResync, CapSymlink, CapHardlink, CapExtraTime}
+	return []string{CapBatchProbe, CapCommit, CapMetadataSnapshot, CapProbe, CapConditionalWrite, CapAppend, CapChtimes, CapResync, CapSymlink, CapHardlink, CapExtraTime}
 }
 
 type SymlinkBody struct {

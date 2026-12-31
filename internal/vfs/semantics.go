@@ -18,14 +18,44 @@ func contentRevision(body []byte) string {
 	return proto.ContentRevision(body)
 }
 
+// A SETATTR with a single clean writer can reuse its precondition. The
+// owner still compares the entire file at publication, so a concurrent
+// edit fails the truncate instead of authorizing it with a newer revision.
+func (m *FS) inheritTruncateRevisionLocked(h *openFile) {
+	var writer *openFile
+	for _, other := range m.files {
+		if other == h || other.detached || other.path != h.path || other.readOnly {
+			continue
+		}
+		if writer != nil || !other.isClean() || !other.revisionKnown || other.conflict || other.session != h.session || other.owner != h.owner || other.truncateOwner != 0 {
+			return
+		}
+		writer = other
+	}
+	if writer == nil || writer.revision == "" {
+		return
+	}
+	size, err := proto.RevisionSize(writer.revision)
+	if err != nil {
+		return
+	}
+	h.revision, h.revisionKnown, h.truncateOwner = writer.revision, true, writer.fh
+	h.size, h.contentSize, h.loaded = size, size, size == 0
+}
+
 func (m *FS) ensureRevision(h *openFile) error {
 	m.mu.Lock()
 	c, ok := m.caller.(VersionedBackend)
+	if ok && h.session != m.session {
+		m.mu.Unlock()
+		return fmt.Errorf("writer belongs to a retired session")
+	}
 	if !ok || h.revisionKnown {
 		m.mu.Unlock()
 		return nil
 	}
 	path := h.path
+	observed, _ := m.editBases.Peek(path)
 	m.mu.Unlock()
 	revision, err := c.Revision(path)
 	if err != nil {
@@ -45,8 +75,12 @@ func (m *FS) ensureRevision(h *openFile) error {
 	if h.fh != 0 && m.files[h.fh] != h {
 		return fmt.Errorf("file handle retired while reading revision")
 	}
-	if h.detached || h.path != path {
+	if h.detached || h.path != path || h.session != m.session {
 		return fmt.Errorf("path changed while reading revision")
+	}
+	if observed != "" && observed != revision {
+		m.cache.invalidate(path)
+		return fmt.Errorf("file changed since last complete read, reopen and merge before saving")
 	}
 	if !h.revisionKnown {
 		h.revision, h.revisionKnown = revision, true
@@ -178,4 +212,68 @@ func (m *FS) Chmod(path string, mode uint32, fh uint64) int {
 		hook(cleaned)
 	}
 	return 0
+}
+
+// Capture the expected target before any source flush or remote query. A
+// newer writer appearing during rename must not advance this precondition.
+func (m *FS) renameTargetRevision(backend VersionedBackend, path string, n node.Node, absent bool) (*string, error) {
+	var expected *string
+	if absent {
+		// Require absence at publication, even if a concurrent creator
+		// reaches the owner before the rename request.
+		expected = new(string)
+	}
+	m.mu.Lock()
+	for _, h := range m.files {
+		if h.detached || h.path != path {
+			continue
+		}
+		if !h.isClean() || h.conflict {
+			m.mu.Unlock()
+			return nil, fmt.Errorf("rename: unsaved target")
+		}
+		if h.readOnly {
+			continue
+		}
+		if !h.revisionKnown || (expected != nil && *expected != h.revision) {
+			m.mu.Unlock()
+			return nil, fmt.Errorf("rename: conflicting target revisions")
+		}
+		rev := h.revision
+		expected = &rev
+	}
+	previous, observed := m.editBases.Peek(path)
+	m.mu.Unlock()
+	if absent && observed {
+		return nil, fmt.Errorf("rename: previously observed target disappeared")
+	}
+	if expected != nil {
+		return expected, nil
+	}
+	if observed {
+		return &previous, nil
+	}
+	rev, err := m.renameRevision(backend, path, n)
+	if err == nil && rev == "" {
+		return nil, errNotFound
+	}
+	return &rev, err
+}
+
+// The stamp only selects a complete cached sample. The owner compares the
+// full content digest under its publication lock, even on a cache hit.
+func (m *FS) renameRevision(backend VersionedBackend, path string, n node.Node) (string, error) {
+	if n.Kind == node.KindFile && n.Nlink == 1 && n.Size > 0 && n.Size <= cacheBlock {
+		stamp := n.ReadStamp()
+		c := m.cache
+		c.mu.Lock()
+		gen := c.gen[path]
+		body := c.items[blockKey{path: path, gen: gen}]
+		ok := gen != 0 && c.stamps[path] == stamp && int64(len(body)) == n.Size
+		c.mu.Unlock()
+		if ok {
+			return contentRevision(body), nil
+		}
+	}
+	return backend.Revision(path)
 }

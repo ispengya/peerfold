@@ -50,6 +50,15 @@ func NewPooledViewerCaller(v *viewer.Viewer, readers int) CloseableCaller {
 	return &viewerCaller{v: v, pool: viewer.NewConnPool(v, readers), done: make(chan struct{})}
 }
 
+// ProbeCapacity allows one bounded batch per data connection. The pool
+// still limits simultaneous wire requests independently.
+func (c *viewerCaller) ProbeCapacity() int {
+	if c.pool == nil {
+		return 0
+	}
+	return c.pool.Size() * proto.MaxProbes
+}
+
 // Close releases the pool and the primary connection. It is safe to call after
 // a reconnect replaced this caller: the mount closes the caller it swapped out.
 func (c *viewerCaller) Close() error {
@@ -224,6 +233,14 @@ func (c *viewerCaller) Metadata(path string) (node.Node, error) {
 	return c.v.Metadata(toIndexPath(path))
 }
 
+func (c *viewerCaller) OpenMetadata(path string, known node.Node, prefetch bool) (node.OpenResult, error) {
+	if c.pool != nil {
+		return c.pool.OpenMetadata(toIndexPath(path), known, prefetch)
+	}
+	n, err := c.Metadata(path)
+	return node.OpenResult{Node: n}, err
+}
+
 func (c *viewerCaller) CreateFile(path string, exclusive bool) (node.Node, error) {
 	if c.pool != nil {
 		return c.pool.CreateFile(toIndexPath(path), exclusive)
@@ -236,4 +253,24 @@ func (c *viewerCaller) Chmod(path string, mode uint32) error {
 		return c.pool.Chmod(toIndexPath(path), mode)
 	}
 	return c.v.Chmod(toIndexPath(path), mode)
+}
+
+func (c *viewerCaller) AppendConditional(path string, r io.Reader, durable bool, expected, result string, owner uint64) (proto.NodeJSON, bool, error) {
+	if c.pool == nil {
+		return proto.NodeJSON{}, false, nil
+	}
+	return c.pool.AppendConditional(toIndexPath(path), r, durable, expected, result, owner)
+}
+
+func (c *viewerCaller) Commit(path string, r io.Reader, id proto.CommitID, mode string, patch *proto.PatchRange) (proto.NodeJSON, bool, error) {
+	if c.pool == nil {
+		return proto.NodeJSON{}, false, nil
+	}
+	return c.pool.Commit(toIndexPath(path), r, id, mode, patch)
+}
+func (c *viewerCaller) ConfirmCommit(path string, id proto.CommitID) error {
+	if c.pool == nil {
+		return io.ErrClosedPipe
+	}
+	return c.pool.ConfirmCommit(toIndexPath(path), id)
 }

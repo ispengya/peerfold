@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math/rand/v2"
 	"sync"
@@ -149,31 +150,21 @@ func (r *Router) connOf(name string) (*proto.Conn, bool) {
 	return link.conn, true
 }
 
-// deliver wakes the waiter for a reply that carries no content.
-//
-// It reports whether a waiter existed. A reply with no waiter is a peer
-// answering something it was not asked, which is a protocol error rather than
-// noise to discard.
-func (r *Router) deliver(name string, env proto.Envelope) bool {
+// Only a probe can be settled by a single control frame. A late reply
+// has no stream to drain. Ignore it without disturbing any other waiter.
+func (r *Router) deliverProbe(name string, conn *proto.Conn, env proto.Envelope) {
 	r.mu.Lock()
-	link, ok := r.clients[name]
-	if !ok {
-		r.mu.Unlock()
-		return false
+	defer r.mu.Unlock()
+	link := r.clients[name]
+	if link == nil || link.conn != conn {
+		return
 	}
-	f, ok := link.pending[env.ID]
-	if ok && !f.streaming {
-		// A streaming request stays registered: its content is still on the
-		// wire, and complete is the only thing that may read it, so complete
-		// clears the entry.
-		delete(link.pending, env.ID)
+	f := link.pending[env.ID]
+	if f == nil || f.request.Kind != proto.KindProbe {
+		return
 	}
-	r.mu.Unlock()
-	if !ok {
-		return false
-	}
+	delete(link.pending, env.ID)
 	f.ch <- settled{env: env}
-	return true
 }
 
 // complete handles a reply from an owner whose answer carries content.
@@ -212,8 +203,8 @@ func (r *Router) complete(name string, env proto.Envelope, onEvent func(proto.En
 		return false
 	}
 	f, ok := link.pending[env.ID]
-	if !ok {
-		// The request has already been given up on. The rest of the answer is
+	if !ok || f.request.Kind == proto.KindProbe {
+		// No matching stream is pending. The rest of the answer is
 		// still on the wire, so it is read off before control frames can be read
 		// again.
 		r.mu.Unlock()
@@ -364,33 +355,9 @@ func (r *Router) settle(name string, expected *clientLink, id uint64, reply prot
 
 // isWriteRequest reports whether kind is one of the write requests the server
 // forwards to the client that owns the path.
-//
-// The request kinds must not appear in isReply, and the two must not overlap: a
-// request and its answer are the same shape in both directions, so a kind that
-// matched both would have the server read its own request as the answer to it.
 func isWriteRequest(kind string) bool {
 	switch kind {
 	case proto.KindChmod, proto.KindWrite, proto.KindMkdir, proto.KindRemove, proto.KindRename, proto.KindChtimes, proto.KindSymlink, proto.KindLink:
-		return true
-	}
-	return false
-}
-
-// isReply reports whether env is an answer to a forwarded request rather than a
-// message a client originated on its own.
-//
-// A client originates tree uploads and events; everything else on this
-// connection exists only because the server asked for it, so a kind the server
-// forwards is a reply by construction.
-//
-// The request kinds must not appear here. A request and its answer are the same
-// shape in both directions — a control frame, and for a write a content stream —
-// so classifying a message by what it looks like rather than by which direction
-// it came from reads the owner's answer as a second request. That is exactly
-// what made every read hang before KindReadOK existed.
-func isReply(env proto.Envelope) bool {
-	switch env.Kind {
-	case proto.KindReadOK, proto.KindWriteOK:
 		return true
 	}
 	return false
@@ -402,7 +369,7 @@ func isReply(env proto.Envelope) bool {
 //
 // A KindRead answer is a control frame plus content: the frame comes back here
 // and the content on the returned channel, which is delivered once, after the
-// frame. Any other kind's answer is the envelope itself and the channel is nil.
+// frame. A probe has a nil channel unless translated to a legacy read.
 //
 // The caller supplies ctx, so the deadline is the caller's to choose: a listing
 // can afford to wait far longer than a read a user is staring at.
@@ -415,7 +382,12 @@ func (r *Router) Send(ctx context.Context, client string, env proto.Envelope) (p
 	}
 	link.next++
 	id := link.next
-	f := &forwarded{ch: make(chan settled, 1)}
+	// Select the wire format on the actual link. A reconnect can change
+	// capabilities, and older owners expect a read with an empty stream.
+	if env.Kind == proto.KindProbe && !link.conn.Supports(proto.CapProbe) {
+		env.Kind = proto.KindRead
+	}
+	f := &forwarded{ch: make(chan settled, 1), request: env}
 	var content chan answerContent
 	if env.Kind == proto.KindRead {
 		// A read's content is the answer, and it is handed to the caller to
@@ -487,6 +459,15 @@ func (r *Router) forwardWrite(ctx context.Context, client string, instance uint6
 	if !ok {
 		r.mu.Unlock()
 		return proto.Envelope{}, fmt.Errorf("%w: %q", ErrClientOffline, client)
+	}
+	// Check capabilities on the selected connection too. The owner may
+	// reconnect between validation and forwarding.
+	if env.Kind == proto.KindWrite {
+		var b proto.WriteBody
+		if json.Unmarshal(env.Body, &b) == nil && ((b.Operation != "" && !link.conn.Supports(proto.CapCommit)) || (b.ExpectedRevision != nil && !link.conn.Supports(proto.CapConditionalWrite))) {
+			r.mu.Unlock()
+			return proto.Envelope{}, fmt.Errorf("owner write capabilities changed")
+		}
 	}
 	if instance != 0 && link.instance != instance {
 		r.mu.Unlock()

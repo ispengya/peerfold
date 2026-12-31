@@ -79,6 +79,13 @@ func TestMetadataSaturationKeepsOwnerServing(t *testing.T) {
 	if h, d := reply(); h.ID != 5 || !strings.Contains(h.Err, "busy") || d != "" {
 		t.Fatal(h, d)
 	}
+	probe, _ := json.Marshal(proto.ReadBody{Client: "owner", Path: "S/fast", MetadataOnly: true, IfAttributes: "known"})
+	if err := peer.Send(proto.Envelope{ID: 7, Kind: proto.KindProbe, Body: probe}); err != nil {
+		t.Fatal(err)
+	}
+	if h, err := peer.Recv(); err != nil || h.ID != 7 || h.Kind != proto.KindProbeOK || !strings.Contains(h.Err, "busy") {
+		t.Fatal(h, err)
+	}
 	request(6, false)
 	if h, d := reply(); h.ID != 6 || h.Err != "" || d != "ok" {
 		t.Fatal(h, d)

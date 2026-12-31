@@ -437,6 +437,8 @@ func (m *FS) addNotifyLocked(set map[string]struct{}, p string) {
 // Keep detached descriptors until Release can recover any unsaved bytes.
 // A later publication under the same name is a different namespace.
 func (m *FS) retireRootLocked(root string) {
+	// Keep observed digests as write preconditions even if the same name
+	// is later re-advertised. Only a complete read can refresh a draft base.
 	for _, h := range m.files {
 		if h.detached || (h.path != root && !strings.HasPrefix(h.path, root+"/")) {
 			continue

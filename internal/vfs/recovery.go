@@ -21,7 +21,7 @@ func (m *FS) preserveFailedClose(fh uint64) error {
 	}
 	m.mu.Lock()
 	h := m.files[fh]
-	if h == nil || h.isClean() {
+	if h == nil || h.isClean() || (h.recovered && h.recoveredVersion == h.version) {
 		m.mu.Unlock()
 		return nil
 	}
@@ -32,28 +32,42 @@ func (m *FS) preserveFailedClose(fh uint64) error {
 	}
 	defer snapshot.close()
 	path, version, expected := h.path, h.version, h.revision
+	failed := h.failedCommit
 	storageError := ""
 	if h.storageErr != nil {
 		storageError = h.storageErr.Error()
 	}
 	m.mu.Unlock()
 	dir := m.opts.RecoveryDir
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return err
-	}
-	info, err := os.Lstat(dir)
-	if err != nil {
-		return err
-	}
-	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("unsafe recovery directory")
-	}
-	root, err := os.OpenRoot(dir)
+	root, err := openRecovery(dir)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
 	name := "unsaved-" + rand.Text()
+	if err := writeRecovery(root, name, snapshot.reader, map[string]any{"path": path, "expected_revision": expected, "result_revision": snapshot.revision, "unconfirmed_commit": failed, "saved_at": time.Now().UTC(), "storage_error": storageError}); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	changed := m.files[fh] != h || h.version != version
+	var cleanup func()
+	if !changed {
+		h.recoveredVersion, h.recovered = version, true
+		cleanup = h.journalCleanup
+		h.journalCleanup = nil
+	}
+	m.mu.Unlock()
+	if cleanup != nil {
+		cleanup()
+	}
+	log.Printf("mount: unsaved contents for %s preserved at %s", path, filepath.Join(dir, name))
+	if changed {
+		return fmt.Errorf("handle changed while preserving unsaved contents")
+	}
+	return nil
+}
+
+func writeRecovery(root *os.Root, name string, body io.Reader, record any) error {
 	if err := root.Mkdir(name, 0700); err != nil {
 		return err
 	}
@@ -66,7 +80,7 @@ func (m *FS) preserveFailedClose(fh uint64) error {
 	if err != nil {
 		return err
 	}
-	_, err = io.Copy(file, snapshot.reader)
+	_, err = io.Copy(file, body)
 	if err == nil {
 		err = file.Sync()
 	}
@@ -81,7 +95,7 @@ func (m *FS) preserveFailedClose(fh uint64) error {
 	if err != nil {
 		return err
 	}
-	err = json.NewEncoder(metadata).Encode(map[string]any{"path": path, "expected_revision": expected, "saved_at": time.Now().UTC(), "storage_error": storageError})
+	err = json.NewEncoder(metadata).Encode(record)
 	if err == nil {
 		err = metadata.Sync()
 	}
@@ -98,16 +112,6 @@ func (m *FS) preserveFailedClose(fh uint64) error {
 			_ = f.Sync()
 			_ = f.Close()
 		}
-	}
-	m.mu.Lock()
-	changed := m.files[fh] != h || h.version != version
-	if !changed {
-		h.recoveredVersion, h.recovered = version, true
-	}
-	m.mu.Unlock()
-	log.Printf("mount: unsaved contents for %s preserved at %s", path, filepath.Join(dir, name))
-	if changed {
-		return fmt.Errorf("handle changed while preserving unsaved contents")
 	}
 	return nil
 }

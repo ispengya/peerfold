@@ -55,7 +55,10 @@ type Index struct {
 	//
 	// The empty directory path addresses the top level, whose children are the
 	// clients' share roots.
-	kids map[string]map[string]map[string]struct{}
+	kids     map[string]map[string]map[string]struct{}
+	hints    [8]*siblingHints
+	nextHint uint64
+	changes  uint64
 }
 
 // NewSized reserves space for a single client's snapshot. Treat the remote
@@ -73,6 +76,8 @@ func NewSized(client string, count int) *Index {
 // path would let a later subtree removal reach outside the subtree it names.
 func (ix *Index) Apply(client string, nodes []node.Node) {
 	ix.mu.Lock()
+	ix.changes++
+	clear(ix.hints[:])
 	defer ix.mu.Unlock()
 	hint := min(len(nodes), 1<<20)
 	for _, n := range nodes {
@@ -169,6 +174,8 @@ func (ix *Index) dropKidLocked(client, dir, p string) {
 // RemoveClient is what drops a whole client.
 func (ix *Index) Remove(client, path string) {
 	ix.mu.Lock()
+	ix.changes++
+	clear(ix.hints[:])
 	defer ix.mu.Unlock()
 	ix.removeLocked(client, path)
 }
@@ -225,6 +232,8 @@ func (ix *Index) removeOneLocked(client string, m map[string]attributes, path st
 // RemoveClient drops every node belonging to client.
 func (ix *Index) RemoveClient(client string) {
 	ix.mu.Lock()
+	ix.changes++
+	clear(ix.hints[:])
 	defer ix.mu.Unlock()
 	delete(ix.clients, client)
 	delete(ix.kids, client)
@@ -407,4 +416,44 @@ func (ix *Index) LinkedPeers(client, path, prefix string) []node.Node {
 		}
 	}
 	return peers
+}
+
+type siblingHints struct {
+	client, dir string
+	maxSize     int64
+	paths       []string
+}
+
+// SmallFilePaths returns sorted, read-only prefetch hints. Never use these
+// paths to resolve a lookup. Skip speculation in very large directories.
+func (ix *Index) SmallFilePaths(client, dir string, maxSize int64) []string {
+	ix.mu.RLock()
+	for _, h := range ix.hints {
+		if h != nil && h.client == client && h.dir == dir && h.maxSize == maxSize {
+			ix.mu.RUnlock()
+			return h.paths
+		}
+	}
+	kids := ix.kids[client][dir]
+	if len(kids) == 0 || len(kids) > 32768 {
+		ix.mu.RUnlock()
+		return nil
+	}
+	generation := ix.changes
+	files := ix.clients[client]
+	paths := make([]string, 0, len(kids))
+	for p := range kids {
+		if n := files[p]; n.Kind == node.KindFile && n.Nlink <= 1 && n.Size > 0 && n.Size <= maxSize {
+			paths = append(paths, p)
+		}
+	}
+	ix.mu.RUnlock()
+	sort.Strings(paths)
+	ix.mu.Lock()
+	if generation == ix.changes {
+		ix.hints[ix.nextHint%uint64(len(ix.hints))] = &siblingHints{client, dir, maxSize, paths}
+		ix.nextHint++
+	}
+	ix.mu.Unlock()
+	return paths
 }

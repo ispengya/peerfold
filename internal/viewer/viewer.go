@@ -3,6 +3,7 @@
 package viewer
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -613,6 +614,10 @@ func (v *Viewer) readRequestKind(path string, off int64, n int, versionOnly, lin
 // successful answer. Every failure travels in the head frame instead, so there is
 // nothing here to tell apart.
 func (v *Viewer) readContent(id uint64) ([]byte, error) {
+	return v.readContentLimited(id, -1)
+}
+
+func (v *Viewer) readContentLimited(id uint64, limit int) ([]byte, error) {
 	defer v.conn.SetReadDeadline(time.Time{})
 	var body []byte
 	for {
@@ -626,7 +631,15 @@ func (v *Viewer) readContent(id uint64) ([]byte, error) {
 		if done {
 			return body, nil
 		}
-		body = append(body, chunk...)
+		if limit >= 0 && len(chunk) > limit-len(body) {
+			return nil, fmt.Errorf("viewer: response exceeds %d bytes", limit)
+		}
+		// RecvDataEvent returns owned bytes. Most file reads fit one frame.
+		if body == nil {
+			body = chunk
+		} else {
+			body = append(body, chunk...)
+		}
 	}
 }
 
@@ -687,11 +700,18 @@ func (v *Viewer) putBodyExpected(path string, r io.Reader, mode, durability stri
 	return v.putBodyResult(path, r, mode, durability, expected, nil, 0)
 }
 func (v *Viewer) putBodyResult(path string, r io.Reader, mode, durability string, expected *string, result *proto.NodeJSON, owner uint64) error {
+	return v.sendPut(path, r, mode, durability, expected, result, owner, "")
+}
+
+func (v *Viewer) sendPut(path string, r io.Reader, mode, durability string, expected *string, result *proto.NodeJSON, owner uint64, appendRevision string) error {
 	client, rest, err := splitWritePath("write", path)
 	if err != nil {
 		return err
 	}
-	body, err := json.Marshal(proto.WriteBody{ExpectedOwner: owner, Client: client, Path: rest, Mode: mode, Durability: durability, ExpectedRevision: expected})
+	return v.sendWriteBody(path, r, proto.WriteBody{ResultRevision: appendRevision, ExpectedOwner: owner, Client: client, Path: rest, Mode: mode, Durability: durability, ExpectedRevision: expected}, result)
+}
+func (v *Viewer) sendWriteBody(path string, r io.Reader, req proto.WriteBody, result *proto.NodeJSON) error {
+	body, err := json.Marshal(req)
 	if err != nil {
 		return fmt.Errorf("viewer: encode write: %w", err)
 	}
@@ -882,7 +902,24 @@ func (v *Viewer) awaitWriteResult(id uint64, what string, result *proto.NodeJSON
 // The reader is never collected first: one chunk is read from r and one frame is
 // written, so the memory a put needs does not grow with the file.
 func (v *Viewer) sendContent(id uint64, r io.Reader) error {
-	buf := make([]byte, proto.MaxChunk)
+	// In-memory snapshots and strings have an exact remaining length.
+	// Leave streaming readers on full chunks, even if they expose a Len
+	// that only describes the bytes currently buffered.
+	size := proto.MaxChunk
+	switch src := r.(type) {
+	case *io.SectionReader:
+		size = int(min(int64(size), max(1, src.Size())))
+	case *bytes.Reader:
+		size = min(size, src.Len())
+	case *strings.Reader:
+		size = min(size, src.Len())
+	case *bytes.Buffer:
+		size = min(size, src.Len())
+	}
+	if size == 0 {
+		return v.pc.SendData(id, nil)
+	}
+	buf := make([]byte, size)
 	for {
 		n, err := r.Read(buf)
 		if n > 0 {

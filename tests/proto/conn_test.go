@@ -626,3 +626,66 @@ func TestConcurrentOwnerRepliesStayContiguous(t *testing.T) {
 		}
 	}
 }
+
+func TestEmptyReplyOneWritePreservesFrames(t *testing.T) {
+	w := &recordingWriter{}
+	sender := proto.NewConn(duplex{w: w})
+	head := proto.Envelope{ID: 42, Kind: proto.KindReadOK, Revision: "v1"}
+	if err := sender.SendReply(head, nil); err != nil {
+		t.Fatal(err)
+	}
+	if w.count() != 1 {
+		t.Fatalf("writes = %d", w.count())
+	}
+	reader := bytes.NewReader(w.snapshot()[0])
+	payload, err := json.Marshal(head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []struct {
+		kind proto.FrameKind
+		data []byte
+	}{{proto.FrameControl, payload}, {proto.FrameData, []byte{0, 0, 0, 0, 0, 0, 0, 42}}, {proto.FrameControl, payload}} {
+		k, b, e := proto.ReadFrame(reader)
+		if e != nil || k != want.kind || !bytes.Equal(b, want.data) {
+			t.Fatalf("frame %d: %v %q %v", i, k, b, e)
+		}
+	}
+	if reader.Len() != 0 {
+		t.Fatal("trailing data")
+	}
+	broken := &failingWriter{accept: 3}
+	conn := proto.NewConn(duplex{w: broken})
+	if err := conn.SendReply(head, nil); !errors.Is(err, io.ErrShortWrite) {
+		t.Fatal(err)
+	}
+	if err := conn.Send(head); err == nil || broken.calls != 1 {
+		t.Fatal("short write did not poison connection")
+	}
+}
+
+func TestBatchProbeBounds(t *testing.T) {
+	sample := proto.AttributeProbe{Path: "S/f", Key: "key"}
+	all := make([]proto.AttributeProbe, proto.MaxProbes)
+	for i := range all {
+		all[i] = sample
+	}
+	req := proto.ReadBody{Client: "owner", MetadataOnly: true, Probes: all}
+	if !req.ValidProbe() {
+		t.Fatal("valid batch refused")
+	}
+	for _, change := range []func(*proto.ReadBody){
+		func(b *proto.ReadBody) { b.Probes = append(b.Probes, sample) },
+		func(b *proto.ReadBody) { b.Probes = []proto.AttributeProbe{{Path: "S/f"}} },
+		func(b *proto.ReadBody) { b.Path = "S/f" },
+		func(b *proto.ReadBody) { b.WithSmallFile = true },
+		func(b *proto.ReadBody) { b.Receipt = &proto.CommitID{} },
+		func(b *proto.ReadBody) { b.N = 1 },
+	} {
+		bad := req
+		change(&bad)
+		if bad.ValidProbe() {
+			t.Fatalf("invalid request %+v", bad)
+		}
+	}
+}
