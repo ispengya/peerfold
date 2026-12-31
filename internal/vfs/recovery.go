@@ -21,7 +21,16 @@ func (m *FS) preserveFailedClose(fh uint64) error {
 	}
 	m.mu.Lock()
 	h := m.files[fh]
-	if h == nil || h.isClean() || (h.recovered && h.recoveredVersion == h.version) {
+	m.mu.Unlock()
+	if h == nil {
+		return nil
+	}
+	// Release, disconnect and unmount can race to preserve the same edit.
+	// Serialize with publication, then recheck the handle and version.
+	h.commitMu.Lock()
+	defer h.commitMu.Unlock()
+	m.mu.Lock()
+	if m.files[fh] != h || h.isClean() || (h.recovered && h.recoveredVersion == h.version) {
 		m.mu.Unlock()
 		return nil
 	}

@@ -106,7 +106,8 @@ func TestFullDiskMount(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			n, werr := f.Write(bytes.Repeat([]byte("D"), 256<<10))
+			draft := bytes.Repeat([]byte("D"), 256<<10)
+			n, werr := f.Write(draft)
 			serr, cerr := f.Sync(), f.Close()
 			t.Logf("write=%d err=%v sync=%v close=%v", n, werr, serr, cerr)
 			if werr == nil && serr == nil && cerr == nil {
@@ -115,6 +116,15 @@ func TestFullDiskMount(t *testing.T) {
 			stop()
 			if got, err := os.ReadFile(disk); err != nil || string(got) != "original" {
 				t.Errorf("owner changed: %d bytes, err=%v", len(got), err)
+			}
+			if target == "owner" {
+				copies, err := filepath.Glob(filepath.Join(opts.RecoveryDir, "unsaved-*", "content"))
+				if err != nil || len(copies) != 1 {
+					t.Fatalf("recovery copies %v err=%v", copies, err)
+				}
+				if got, err := os.ReadFile(copies[0]); err != nil || !bytes.Equal(got, draft) {
+					t.Fatalf("recovered %d bytes: %v", len(got), err)
+				}
 			}
 			if target == "recovery" {
 				entries, err := os.ReadDir(dir)
