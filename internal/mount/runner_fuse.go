@@ -23,7 +23,6 @@ func mountArgs(opts Options) []string {
 		"-o", "attr_timeout=" + secs(opts.AttrTimeout),
 		"-o", "entry_timeout=" + secs(opts.EntryTimeout),
 		"-o", "negative_timeout=0",
-		"-o", "use_ino",
 	}
 	// Platform options go last so a platform that needs to override one of the
 	// shared options above can -- the FUSE option parsers let the last

@@ -1,9 +1,8 @@
-//go:build linux
+//go:build linux && fuse3
 
 package mount
 
-// platformMountArgs is empty on Linux: the kernel applies the mode Getattr
-// reports directly, and there is no Windows DACL to synthesise.
+// libfuse3 rejects -o use_ino. newHost sets it via SetUseIno instead.
 func platformMountArgs() []string {
 	return nil
 }

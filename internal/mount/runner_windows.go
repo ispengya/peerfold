@@ -25,7 +25,7 @@ import (
 func platformMountArgs() []string {
 	// Have WinFsp map the mounting token, not the remote Unix UID,
 	// to the local owner SID. This does not alter the owner's disk ACL.
-	return []string{"-o", "uid=-1", "-o", "FileSecurity=D:P(A;;FA;;;WD)"}
+	return []string{"-o", "use_ino", "-o", "uid=-1", "-o", "FileSecurity=D:P(A;;FA;;;WD)"}
 }
 
 // prepareMountPoint makes sure the mount point does NOT exist.
